@@ -35,8 +35,33 @@ if typ.TYPE_CHECKING:
 
     from cuprum.byte_streams import ByteChunk
 
+#: Child shared by deadline and BDD tests of EOF before process exit.
+CLOSED_OUTPUT_CHILD = (
+    "import os, sys\n"
+    "sys.stdout.buffer.write(b'out')\n"
+    "sys.stdout.buffer.flush()\n"
+    "sys.stderr.buffer.write(b'err')\n"
+    "sys.stderr.buffer.flush()\n"
+    "originals = []\n"
+    "if os.name == 'nt':\n"
+    "    import _winapi, msvcrt\n"
+    "    slots = (_winapi.STD_OUTPUT_HANDLE, _winapi.STD_ERROR_HANDLE)\n"
+    "    for fd, slot in enumerate(slots, 1):\n"
+    "        originals.append((_winapi.GetStdHandle(slot), msvcrt.get_osfhandle(fd)))\n"
+    "null = os.open(os.devnull, os.O_WRONLY)\n"
+    "os.dup2(null, 1)\n"
+    "os.dup2(null, 2)\n"
+    "if os.name == 'nt':\n"
+    "    for original, crt in originals:\n"
+    "        if original not in (0, -1) and original != crt:\n"
+    "            _winapi.CloseHandle(original)\n"
+    "os.close(null)\n"
+    "sys.stdin.buffer.read()\n"
+)
+
 __all__ = [
     "BOUND",
+    "CLOSED_OUTPUT_CHILD",
     "PAYLOAD",
     "STDERR_FIRST",
     "collector",

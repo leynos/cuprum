@@ -20,8 +20,13 @@ from cuprum.unittests._byte_stream_drain_support import (
 )
 from cuprum.unittests._byte_stream_drain_support import start_held as _start_held
 from cuprum.unittests._live_byte_stream_support import _PYTHON
+from tests.helpers.live_byte_drain_scenarios import (
+    CLOSED_OUTPUT_CHILD as _CLOSED_OUTPUT_CHILD,
+)
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum import ByteChunk
 
 #: A child that keeps its output open while the timeout expires during drain.
@@ -32,18 +37,10 @@ _SLOW_CHILD = (
     "time.sleep(30)\n"
 )
 
-#: A child whose descriptors end while its stdin keeps the process alive.
-_CLOSED_OUTPUT_CHILD = (
-    "import os, sys\n"
-    "sys.stdout.buffer.write(b'out')\n"
-    "sys.stdout.buffer.flush()\n"
-    "sys.stderr.buffer.write(b'err')\n"
-    "sys.stderr.buffer.flush()\n"
-    "null = os.open(os.devnull, os.O_WRONLY)\n"
-    "os.dup2(null, 1)\n"
-    "os.dup2(null, 2)\n"
-    "sys.stdin.buffer.read()\n"
-)
+
+async def _with_watchdog(operation: cabc.Awaitable[None]) -> None:
+    """Bound readiness as well as the deadline and owned cleanup under test."""
+    await asyncio.wait_for(operation, _AWAIT_TIMEOUT_S)
 
 
 def test_outer_timeout_expires_during_a_pending_drain() -> None:
@@ -54,12 +51,14 @@ def test_outer_timeout_expires_during_a_pending_drain() -> None:
         handle = await _PYTHON("-c", _SLOW_CHILD).start_bytes(
             context=ExecutionContext(cancel_grace=0.2)
         )
+        deadline = asyncio.timeout(None)
         entered = asyncio.Event()
         stopped = asyncio.Event()
 
         async def blocking(_chunk: ByteChunk) -> None:
             """Hold the drain until its worker is cancelled."""
             entered.set()
+            deadline.reschedule(asyncio.get_running_loop().time() + 0.5)
             try:
                 await asyncio.Event().wait()
             finally:
@@ -67,9 +66,8 @@ def test_outer_timeout_expires_during_a_pending_drain() -> None:
 
         async def bounded_drain() -> None:
             """Run the documented outer-timeout recipe around the drain."""
-            async with asyncio.timeout(0.5):
-                async with handle:
-                    await handle.drain(stdout=blocking)
+            async with deadline, handle:
+                await handle.drain(stdout=blocking)
 
         with pytest.raises(TimeoutError):
             await bounded_drain()
@@ -84,11 +82,11 @@ def test_outer_timeout_expires_during_a_pending_drain() -> None:
             "expiry must release stderr's claim"
         )
 
-    asyncio.run(scenario())
+    asyncio.run(_with_watchdog(scenario()))
 
 
 def test_outer_timeout_covers_drain_and_subsequent_wait() -> None:
-    """One outer timeout remains active across ``drain()`` and ``wait()``."""
+    """Expiry after a successful drain cancels the pending wait."""
 
     async def scenario() -> None:
         """Drain closed outputs, then let the same timeout expire during wait."""
@@ -97,15 +95,16 @@ def test_outer_timeout_covers_drain_and_subsequent_wait() -> None:
             context=ExecutionContext(cancel_grace=0.2),
         )
         recorded: list[StreamClosures] = []
+        deadline = asyncio.timeout(None)
 
         async def bounded_interaction() -> None:
-            """Drain and then wait inside one outer timeout budget."""
-            async with asyncio.timeout(0.5):
-                async with handle:
-                    closures = await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
-                    recorded.append(closures)
-                    assert handle.result is None, "drain must not settle before wait"
-                    await handle.wait()
+            """Arm the short deadline once both outputs have ended."""
+            async with deadline, handle:
+                closures = await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
+                deadline.reschedule(asyncio.get_running_loop().time() + 0.5)
+                recorded.append(closures)
+                assert handle.result is None, "drain must not settle before wait"
+                await handle.wait()
 
         try:
             with pytest.raises(TimeoutError):
@@ -122,7 +121,7 @@ def test_outer_timeout_covers_drain_and_subsequent_wait() -> None:
         finally:
             release()
 
-    asyncio.run(scenario())
+    asyncio.run(_with_watchdog(scenario()))
 
 
 _BUDGET_S = 3.0
@@ -141,22 +140,27 @@ def test_one_outer_timeout_budget_is_shared_by_drain_and_wait() -> None:
         )
         recorded: list[StreamClosures] = []
         drain_returned = 0.0
-        started = loop.time()
+        started = 0.0
+        deadline = asyncio.timeout(None)
 
         async def hold_first_chunk(_chunk: ByteChunk) -> None:
             """Hold the drain for a substantial part of the outer budget."""
+            nonlocal started
+            if deadline.when() is not None:
+                return
+            started = loop.time()
+            deadline.reschedule(started + _BUDGET_S)
             await asyncio.sleep(_DRAIN_HOLD_S)
 
         async def bounded_interaction() -> None:
-            """Drain and then wait inside one outer timeout budget."""
+            """Arm the short deadline once both outputs have ended."""
             nonlocal drain_returned
-            async with asyncio.timeout(_BUDGET_S):
-                async with handle:
-                    closures = await handle.drain(stdout=hold_first_chunk)
-                    recorded.append(closures)
-                    drain_returned = loop.time()
-                    assert handle.result is None, "drain must not settle before wait"
-                    await handle.wait()
+            async with deadline, handle:
+                closures = await handle.drain(stdout=hold_first_chunk)
+                recorded.append(closures)
+                drain_returned = loop.time()
+                assert handle.result is None, "drain must not settle before wait"
+                await handle.wait()
 
         try:
             with pytest.raises(TimeoutError):
@@ -185,4 +189,4 @@ def test_one_outer_timeout_budget_is_shared_by_drain_and_wait() -> None:
         finally:
             release()
 
-    asyncio.run(scenario())
+    asyncio.run(_with_watchdog(scenario()))

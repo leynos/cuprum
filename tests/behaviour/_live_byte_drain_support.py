@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import os
 import sys
 import typing as typ
+
+import pytest
 
 from cuprum import (
     ExecutionContext,
@@ -32,6 +35,9 @@ from cuprum import (
 )
 from tests.helpers.live_byte_drain_scenarios import (
     BOUND as _BOUND,
+)
+from tests.helpers.live_byte_drain_scenarios import (
+    CLOSED_OUTPUT_CHILD as _HELD_CLOSED_OUTPUTS,
 )
 from tests.helpers.live_byte_drain_scenarios import (
     PAYLOAD,
@@ -89,18 +95,6 @@ _BOTH_SHORT = (
     "sys.stdout.buffer.flush()\n"
     "sys.stderr.buffer.write(b'err')\n"
     "sys.stderr.buffer.flush()\n"
-    "sys.stdin.buffer.read()\n"
-)
-
-_HELD_CLOSED_OUTPUTS = (
-    "import os, sys\n"
-    "sys.stdout.buffer.write(b'out')\n"
-    "sys.stdout.buffer.flush()\n"
-    "sys.stderr.buffer.write(b'err')\n"
-    "sys.stderr.buffer.flush()\n"
-    "null = os.open(os.devnull, os.O_WRONLY)\n"
-    "os.dup2(null, 1)\n"
-    "os.dup2(null, 2)\n"
     "sys.stdin.buffer.read()\n"
 )
 
@@ -205,6 +199,8 @@ def child_held_closed_outputs() -> Child:
     Child
         The child whose streams end while stdin keeps it alive.
     """
+    if observe_exit(os.getpid()) is ExitObservation.UNOBSERVABLE:
+        pytest.skip("this host cannot observe whether a process is running")
     return Child(_HELD_CLOSED_OUTPUTS)
 
 
