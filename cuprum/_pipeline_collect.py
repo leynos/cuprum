@@ -23,6 +23,7 @@ import time
 import typing as typ
 
 from cuprum._idle_heartbeat import _stop_idle_monitor
+from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchPlan
 from cuprum._pipeline_records import (
     _PipelineOutputs,
     _PipelineSpawnResult,
@@ -303,7 +304,10 @@ async def _collect_pipeline_inputs(
     pipe_tasks = _create_pipe_tasks(
         spawn.processes,
         observations=spawn.stages.observations,
-        native_pump_cleanup_grace=config.ctx.native_pump_cleanup_grace,
+        dispatch=_PumpStreamDispatchPlan(
+            stream_backend=spawn.stream_backend,
+            cleanup_grace_s=config.ctx.native_pump_cleanup_grace,
+        ),
     )
     try:
         wait_result = await _await_pipeline_wait_result(

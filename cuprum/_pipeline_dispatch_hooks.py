@@ -31,6 +31,8 @@ from cuprum._streams_pump import _pump_stream
 if typ.TYPE_CHECKING:
     import asyncio
 
+    from cuprum._backend import StreamBackend
+
     class _PythonPump(typ.Protocol):
         """Callable that carries a hop for the pure-Python pump path."""
 
@@ -61,6 +63,7 @@ class _PumpStreamDispatchDependencies:
 class _PumpStreamDispatchPlan:
     """Optional backend, dependencies, and transfer settings for dispatch."""
 
+    stream_backend: StreamBackend | None = None
     pipeline_backend: PipelinePumpBackend | None = None
     dependencies: _PumpStreamDispatchDependencies = dc.field(
         default_factory=_PumpStreamDispatchDependencies

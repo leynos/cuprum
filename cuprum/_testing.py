@@ -10,23 +10,20 @@ depend on incidental re-exports from public modules like ``cuprum.sh``.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import typing as typ
 
 from cuprum import _pipeline_collect
 from cuprum._backend import _check_rust_available, set_rust_availability_for_testing
 from cuprum._context_policy import _merge_env
 from cuprum._pipeline_config import _prepare_pipeline_config
-from cuprum._pipeline_dispatch_hooks import (
-    _PumpStreamDispatchDependencies,
-    make_pump_dispatch_plan,
-)
+from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchDependencies
 from cuprum._pipeline_internals import (
     _MIN_PIPELINE_STAGES,
     _collect_hooks,
     _enforce_allowlist,
     _run_pipeline,
 )
-from cuprum._pipeline_native_pump_types import _DEFAULT_NATIVE_PUMP_CLEANUP_GRACE
 from cuprum._pipeline_records import _StageWaitContext
 from cuprum._pipeline_spawn import _spawn_pipeline_processes
 from cuprum._pipeline_streams import _pump_stream_dispatch
@@ -47,6 +44,7 @@ from cuprum.sh import _resolve_timeout
 if typ.TYPE_CHECKING:
     import asyncio
 
+    from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchPlan
     from cuprum._pipeline_pump_entry import PipelinePumpBackend
     from cuprum._pipeline_types import _StageObservation
 
@@ -87,17 +85,17 @@ def install_pump_dispatch_overrides(
     def create_with_overrides(
         processes: list[asyncio.subprocess.Process],
         observations: tuple[_StageObservation, ...] = (),
-        native_pump_cleanup_grace: float = _DEFAULT_NATIVE_PUMP_CLEANUP_GRACE,
+        *,
+        dispatch: _PumpStreamDispatchPlan,
     ) -> list[asyncio.Task[None]]:
         """Create pipe tasks with the test's explicit dispatch values."""
         return original(
             processes,
             observations,
-            native_pump_cleanup_grace,
-            dispatch=make_pump_dispatch_plan(
+            dispatch=dc.replace(
+                dispatch,
                 pipeline_backend=pipeline_backend,
-                dependencies=dependencies,
-                cleanup_grace_s=native_pump_cleanup_grace,
+                dependencies=dependencies or dispatch.dependencies,
             ),
         )
 

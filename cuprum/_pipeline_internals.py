@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from cuprum._backend import get_stream_backend
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._context_policy import (
     _collect_hooks as _collect_hooks,
@@ -266,6 +267,7 @@ async def _spawn_and_drive_pipeline(
             pending_tasks=pending_tasks,
         )
         _emit_plan_events_and_run_before_hooks(observations)
+        stream_backend = get_stream_backend()
         spawned = await _spawn_pipeline_processes(
             parts,
             config,
@@ -273,6 +275,7 @@ async def _spawn_and_drive_pipeline(
         )
         spawn = dc.replace(
             spawned,
+            stream_backend=stream_backend,
             stages=_StageWaitContext(
                 started_at=spawned.stages.started_at,
                 wall_clock_started_at=spawned.stages.wall_clock_started_at,

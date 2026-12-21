@@ -22,6 +22,7 @@ from cuprum.sh import Pipeline, PipelineResult, RunOutputOptions, SafeCmd
 from tests.helpers.catalogue import python_catalogue
 
 if typ.TYPE_CHECKING:
+    from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchPlan
     from cuprum.events import ExecEvent
 
 # A nested pair describes how the leaves are bracketed; a leaf is its index.
@@ -287,10 +288,10 @@ def test_pipeline_propagates_cancelled_pipe_task(
         _processes: object,
         *,
         observations: object = (),
-        native_pump_cleanup_grace: float = 0.5,
+        dispatch: _PumpStreamDispatchPlan,
     ) -> list[asyncio.Task[None]]:
         """Inject the cancelled pipe task at the pipeline creation boundary."""
-        del observations, native_pump_cleanup_grace
+        del observations, dispatch
         return [asyncio.create_task(cancelled_pipe_task())]
 
     monkeypatch.setattr(
@@ -317,10 +318,10 @@ def test_pipeline_ignores_broken_pipe_task(
         _processes: object,
         *,
         observations: object = (),
-        native_pump_cleanup_grace: float = 0.5,
+        dispatch: _PumpStreamDispatchPlan,
     ) -> list[asyncio.Task[None]]:
         """Inject the expected broken-pipe task at the creation boundary."""
-        del observations, native_pump_cleanup_grace
+        del observations, dispatch
         return [asyncio.create_task(broken_pipe_task())]
 
     monkeypatch.setattr(
