@@ -48,31 +48,46 @@ def _release_everything(readers: tuple[ByteStreamReader, ...]) -> None:
         reader._claim = _StreamClaim.FREE
 
 
+class _NonAtomicMachine(_ClaimMachine):
+    """Inject non-atomic acquisition into the correspondence harness."""
+
+    claim_for_drain = staticmethod(_non_atomic_claim)
+
+
+class _ReleaseOnRefusalMachine(_ClaimMachine):
+    """Inject destructive refusal into the correspondence harness."""
+
+    claim_for_drain = staticmethod(_release_after_refusal)
+
+
+class _StaleReleaseMachine(_ClaimMachine):
+    """Inject unconditional release into the correspondence harness."""
+
+    release_drain_claims = staticmethod(_release_everything)
+
+
 def test_the_model_rejects_non_atomic_acquisition() -> None:
     """A partial claim left by a refused drain fails the correspondence check."""
-    machine = _ClaimMachine()
+    machine = _NonAtomicMachine()
     machine.apply_take_manual("stderr")
-    vars(machine)["claim_for_drain"] = _non_atomic_claim
     with pytest.raises(AssertionError, match="refused drain must leave"):
         machine.apply_claim_drain()
 
 
 def test_the_model_rejects_release_after_refusal() -> None:
     """Clearing claims on a refusal fails the correspondence check."""
-    machine = _ClaimMachine()
+    machine = _ReleaseOnRefusalMachine()
     machine.apply_take_manual("stdout")
-    vars(machine)["claim_for_drain"] = _release_after_refusal
     with pytest.raises(AssertionError, match="refused drain must leave"):
         machine.apply_claim_drain()
 
 
 def test_the_model_rejects_a_stale_double_release() -> None:
     """A second drain release that clears a new manual claim is rejected."""
-    machine = _ClaimMachine()
+    machine = _StaleReleaseMachine()
     assert not machine.apply_claim_drain(), "the first acquisition must succeed"
     machine.apply_release_drain()
     machine.apply_take_manual("stdout")
-    vars(machine)["release_drain_claims"] = _release_everything
     with pytest.raises(AssertionError, match="stdout claim drifted"):
         machine.apply_release_drain()
 

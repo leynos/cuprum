@@ -101,6 +101,7 @@ def test_settlement_race_publishes_truncation_and_shares_the_result() -> None:
     async def scenario() -> None:
         """Race settlement against a drain blocked on its consumer."""
         released = asyncio.Event()
+        entered = asyncio.Event()
         seen = bytearray()
         calls = 0
 
@@ -109,6 +110,7 @@ def test_settlement_race_publishes_truncation_and_shares_the_result() -> None:
             nonlocal calls
             calls += 1
             seen.extend(chunk.data)
+            entered.set()
             await released.wait()
 
         handle = await _PYTHON("-c", _CODE).start_bytes(max_buffered_bytes=512)
@@ -116,6 +118,7 @@ def test_settlement_race_publishes_truncation_and_shares_the_result() -> None:
         async with handle:
             try:
                 running = asyncio.ensure_future(handle.drain(stdout=blocking))
+                await asyncio.wait_for(entered.wait(), _AWAIT_TIMEOUT_S)
                 await _wait_until_backpressured(handle)
                 model.start_drain()
                 model.deliver("stdout")

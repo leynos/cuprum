@@ -346,6 +346,14 @@ needed no budget increase, and the split-module style there is reused here.
   increase, which is why this plan's budgets are set from a real survey rather
   than a guess.
 
+- A further CLI review identified test isolation and readiness gaps. The repair
+  uses static model fault subclasses, preserves pre-existing allocation tracing
+  and measures growth from its baseline, arms expiry on consumer readiness, and
+  synchronizes callback entry before the settlement race. The shared
+  closed-output child now closes separate inherited Windows standard handles.
+  Its BDD builder checks process-observation support before spawning. The
+  delivery ledger records gate and review results for each candidate.
+
 ## Decision log
 
 - Decision: add `RunningBytesCommand.drain()` rather than a module-level
