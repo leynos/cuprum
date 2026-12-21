@@ -25,6 +25,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._delivery_admission import _WorkerPool
+    from cuprum._delivery_settlement import _DeliverySettlement
+    from cuprum._sink_lifecycle import _SinkBracket
     from cuprum._stream_drain_state import _RelayDiagnostics
 
 _DELIVERY_DRAIN_GRACE_S = 0.25
@@ -132,6 +134,7 @@ class _DeliveryWorker:
     _failures: list[_DeliveryFailure]
     _undelivered_by_target: list[_UndeliveredBytes]
     _close_result: _DeliveryCloseResult | None
+    settlement: _DeliverySettlement | None
     _diagnostics_reported: bool
 
     def __init__(
@@ -157,6 +160,7 @@ class _DeliveryWorker:
         self._undelivered_by_target = []
         self._close_result = None
         self._diagnostics_reported = False
+        self.settlement = None
         self._thread = pool.start(self._run)
 
     @property
@@ -221,10 +225,17 @@ class _DeliveryWorker:
                 return self._close_result
             self._closing = True
             self._condition.notify_all()
-        self.thread.join(grace)
+        if self.settlement is None:
+            self.thread.join(grace)
+        else:
+            self.settlement.drained.wait(self.settlement.remaining(grace))
         with self._condition:
             worker_stopped_early = self._active_item is not None
-            if self.thread.is_alive() or worker_stopped_early:
+            if (
+                not self.settlement.drained.is_set()
+                if self.settlement
+                else self.thread.is_alive()
+            ) or worker_stopped_early:
                 self._abandoned = True
                 if self._active_item is not None:
                     self._add_undelivered(
@@ -251,6 +262,14 @@ class _DeliveryWorker:
 
     def _run(self) -> None:
         """Write queued items in FIFO order until close or permanent failure."""
+        try:
+            self._drain()
+        finally:
+            if self.settlement is not None:
+                self.settlement.run()
+
+    def _drain(self) -> None:
+        """Deliver data until settlement or a sink failure."""
         while (item := self._next_item()) is not None:
             try:
                 self._deliver(item)
@@ -303,7 +322,9 @@ class _DeliveryWorker:
                     typ.cast("typ.BinaryIO", target).write(item.payload.value)
                 else:
                     typ.cast("typ.IO[str]", destination).write(item.payload.value)
-            if item.flush:
+            with self._condition:
+                should_flush = item.flush and not self._abandoned
+            if should_flush:
                 destination.flush()
 
     def _discard_queued(self) -> None:
@@ -349,7 +370,7 @@ def _new_delivery_worker(
     stdout_destination: _DeliveryDestination,
     stderr_destination: _DeliveryDestination,
     *,
-    operation_lock: threading.Lock | None = None,
+    bracket: _SinkBracket,
 ) -> _DeliveryWorker:
     """Build the shared worker from enabled options and resolved sinks.
 
@@ -369,8 +390,6 @@ def _new_delivery_worker(
         },
         max_queued_bytes=delivery.max_queued_bytes,
     )
-    if operation_lock is not None:
-        # The worker has no queued writes until setup returns, so the run's
-        # bracket can safely supply the lock shared with session finalization.
-        worker._operation_lock = operation_lock
+    worker._operation_lock = bracket.writer_lock
+    bracket.attach_worker(worker)
     return worker

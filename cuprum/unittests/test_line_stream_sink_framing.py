@@ -348,14 +348,7 @@ def test_timed_out_stream_annotates_timeout(
 
 
 def test_bounded_delivery_closes_the_session_off_loop() -> None:
-    """A bounded line stream finalizes its session on the delivery closer.
-
-    The unbounded close runs inline on the event loop. Bounded delivery
-    instead starts a daemon closer and waits only for the drain grace, so a
-    held close proves both branches: the stream finishes while the close is
-    still blocked, and the close runs on the closer thread rather than the
-    loop's.
-    """
+    """The stream returns while its delivery worker is still inside close."""
     command, allowlist = _python_command("print('done')")
     release = threading.Event()
     session = _BlockingCloseSession(release)
@@ -372,10 +365,9 @@ def test_bounded_delivery_closes_the_session_off_loop() -> None:
         try:
             _, result = await asyncio.wait_for(_drain(command, output), timeout=2.0)
             started = await asyncio.to_thread(session.close_started.wait, 2.0)
-            assert started, "the bounded closer must enter the session close"
-            assert session.close_thread == "cuprum-output-session-close", (
-                "a bounded run must close its session on the closer thread, not "
-                f"the event loop; got {session.close_thread!r}"
+            assert started, "the delivery worker must enter the session close"
+            assert session.close_thread == "cuprum-output-delivery", (
+                f"expected the admitted delivery worker, got {session.close_thread!r}"
             )
             assert session.closed == 0, (
                 "the stream must return before the held close finishes"

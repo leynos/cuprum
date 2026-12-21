@@ -11,6 +11,7 @@ import sys
 import threading
 import typing as typ
 
+from benchmarks.delivery_adapters import _adapter_trial
 from benchmarks.delivery_workloads import (
     _WATCHDOG_MARGIN_S,
     _command_trial,
@@ -70,38 +71,9 @@ def _measure_queues(args: argparse.Namespace) -> list[dict[str, object]]:
     return results
 
 
-def main(argv: cabc.Sequence[str] | None = None) -> None:
-    """Write a JSON report for the serial presentation measurement sweep.
-
-    Parameters
-    ----------
-    argv : Sequence[str] | None, default=None
-        Command-line arguments, with ``None`` reading the process arguments.
-
-    Raises
-    ------
-    ValueError
-        If the backend is unknown, a queue cannot admit a chunk or a wait
-        exceeds platform limits.
-
-    Notes
-    -----
-    Backend selection propagates ``ImportError`` when the requested Rust
-    extension is unavailable. Controlled operations propagate ``TimeoutError``
-    if the watchdog expires.
-    """
-    args = _parser().parse_args(argv)
-    if max(args.chunk_bytes) > min(args.capacities):
-        message = "every queue capacity must fit the largest chunk"
-        raise ValueError(message)
-    maximum = threading.TIMEOUT_MAX - _WATCHDOG_MARGIN_S
-    if any(not 0 <= grace <= maximum for grace in args.graces):
-        message = f"settlement allowances must be between zero and {maximum}"
-        raise ValueError(message)
-    backend = get_stream_backend()
-    memory = [_worker_memory(count) for count in args.workers]
-    queue_results = _measure_queues(args)
-    command_results = [
+def _measure_commands(args: argparse.Namespace) -> list[dict[str, object]]:
+    """Compare cold and warm public calls under each presentation mode."""
+    return [
         {
             "temperature": "cold" if trial == 0 else "warm",
             **_command_trial(mode, 1048576, capacity),
@@ -110,6 +82,42 @@ def main(argv: cabc.Sequence[str] | None = None) -> None:
         for mode in ("capture-only", "inline", "bounded")
         for trial in range(args.trials)
     ]
+
+
+def _validated_args(argv: cabc.Sequence[str] | None) -> argparse.Namespace:
+    """Reject impossible combinations before measuring any scenario."""
+    args = _parser().parse_args(argv)
+    if max(args.chunk_bytes) > min(args.capacities):
+        message = "every queue capacity must fit the largest chunk"
+        raise ValueError(message)
+    maximum = threading.TIMEOUT_MAX - _WATCHDOG_MARGIN_S
+    if any(not 0 <= grace <= maximum for grace in args.graces):
+        message = f"settlement allowances must be between zero and {maximum}"
+        raise ValueError(message)
+    return args
+
+
+def main(argv: cabc.Sequence[str] | None = None) -> None:
+    """Write a JSON report for the serial presentation measurement sweep.
+
+    Parameters
+    ----------
+    argv : Sequence[str] | None, default=None
+        Command-line arguments, with ``None`` reading the process arguments.
+
+    Notes
+    -----
+    Invalid backends, undersized queues and waits beyond platform limits
+    raise ``ValueError``.
+    Backend selection propagates ``ImportError`` when the requested Rust
+    extension is unavailable. Controlled operations propagate ``TimeoutError``
+    if the watchdog expires.
+    """
+    args = _validated_args(argv)
+    backend = get_stream_backend()
+    memory = [_worker_memory(count) for count in args.workers]
+    queue_results = _measure_queues(args)
+    command_results = _measure_commands(args)
     report = {
         "schema_version": 1,
         "host": platform.platform(),
@@ -119,6 +127,11 @@ def main(argv: cabc.Sequence[str] | None = None) -> None:
         "memory": memory,
         "queue": queue_results,
         "commands": command_results,
+        "adapters": [
+            _adapter_trial(capacity, chunk_bytes, 32)
+            for capacity in args.capacities
+            for chunk_bytes in args.chunk_bytes
+        ],
         "limitations": [
             "Memory is process-local Linux RSS/virtual and traced Python allocations.",
             (

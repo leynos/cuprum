@@ -3794,7 +3794,9 @@ they are occupied, bounded setup raises `RuntimeError` before spawning. An
 abandoned writer holds its slot until the thread exits. The source-byte limit
 also bounds the number of waiting items. A separate retained-size check can
 reject expanded text. Results retain one loss record per stream, category and
-drain even if an echo observer sees many dropped chunks.
+drain even if an echo observer sees many dropped chunks. If a text decoder
+buffers more than one read of incomplete input (normally 64 KiB), bounded
+delivery reports `DROPPED` and stops mirroring that stream. Capture continues.
 
 The opening frame is the exception. A session writes and flushes its group
 opening before the child starts, on the task that opens the run, so it is
@@ -3821,12 +3823,13 @@ later return.
 
 When a presentation sink is active, its closing frame is serialized behind the
 delivery worker's last active write and its close runs off the execution loop.
-The run waits only for the configured delivery grace. If a destination write
-never returns, the closing frame may remain unfinished rather than race that
-write; any background finalizer remains a daemon thread. If that finalizer
-still has queued GitHub Actions failure annotations when the interpreter exits,
-those annotations are lost; the lease release and group close share the same
-bounded-delivery policy.
+The drain and close share the configured delivery grace. A deferred GitHub
+Actions annotation keeps its worker slot until the shared group retires. If a
+destination write never returns, the closing frame may remain unfinished rather
+than race that write; any background finalizer remains a daemon thread. If that
+finalizer still has queued GitHub Actions failure annotations when the
+interpreter exits, those annotations are lost; the lease release and group
+close share the same bounded-delivery policy.
 
 #### Diagnose a shielded destination
 

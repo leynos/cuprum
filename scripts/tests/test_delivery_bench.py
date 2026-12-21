@@ -7,6 +7,7 @@ from unittest import mock
 
 import pytest
 
+from benchmarks.delivery_adapters import _adapter_trial
 from benchmarks.delivery_bench import _parser, main
 from benchmarks.delivery_workloads import (
     _command_trial,
@@ -110,3 +111,15 @@ def test_missing_backend_fails_before_measurement() -> None:
     ):
         main([])
     measure.assert_not_called()
+
+
+@pytest.mark.parametrize("chunks", [1, 32, 1024])
+def test_adapter_retention_stays_bounded_for_unterminated_lines(chunks: int) -> None:
+    """Longer child lines must not retain more than the configured prefix."""
+    result = _adapter_trial(64, 128, chunks)
+    assert result["partial_line_retained_bytes"] == 64, "prefix must fill its bound"
+    assert result["finished_line_bytes"] <= 64, "marker and ending must share the bound"
+    assert result["line_dropped_source_bytes"] > 0, "oversized source must report loss"
+    assert result["escaped_title_characters"] == 3 * 64, (
+        "escaping has threefold expansion"
+    )

@@ -204,9 +204,12 @@ stack and allocator reservations and is distinct from resident memory.
 Controlled sinks retain no adapter data. Adapter retention is explicitly zero
 in those trials. The measurements exclude caller destination buffers and
 child-process memory. Arbitrary destination allocation cannot be bounded by a
-presentation queue. Measure affected adapters separately before selecting a
-production memory envelope. All queue values refer to original source bytes.
-The controlled ASCII workload has equal source and encoded payload sizes.
+presentation queue. The separate `adapters` rows measure partial-line
+retention, completed line size and escaping expansion for each capacity and
+chunk size. Each trial feeds 32 chunks without a terminator to the production
+limiter, finishes the line and escapes a title of percent signs. All queue
+values refer to original source bytes. The controlled ASCII workload has equal
+source and encoded payload sizes.
 
 Use `DELIVERY_BENCH_ARGS` to narrow or extend the sweep, for example
 `make delivery-bench DELIVERY_BENCH_ARGS='--trials 1 --workers 1 4'`. Finite,

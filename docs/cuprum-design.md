@@ -1711,6 +1711,37 @@ Bridging bytebudget, qubit-budget or budget-context would require a native
 adapter and a second implementation for Python-only installations, without
 replacing the synchronized queue transition or observing Python thread exit.
 
+For a run with a session, `_DeliverySettlement` connects the drain and the
+bracket. The worker signals drain completion, then waits for the terminal
+outcome outside all writer locks. The bracket transfers the session once. Both
+waits use one monotonic expiry. A deferred GitHub Actions annotation keeps that
+worker charged until its lease retires, as described in
+[ADR-0013](adrs/adr-0013-opt-in-github-actions-presentation-sink.md). The final
+holder already has its own worker, so release needs no spare slot.
+
+The delivery benchmark also exercises the production line limiter with an
+unterminated child line and measures workflow-command title escaping. A
+configured line bound L retains at most L source bytes plus one pending CR per
+stream. Completing a line copies that prefix and constructs a payload whose
+marker and terminator share L. Python bytearray allocation slack, object
+headers and transient copies remain separate from this logical bound. With no
+line limiter the adapter forwards chunks without accumulating a line. Its
+incremental decoder can still retain incomplete input before queue admission;
+bounded delivery limits that pending input to one configured read. An oversized
+sequence resets the decoder and disables the mirror for that drain. This avoids
+resuming a stateful encoding mid-sequence. Partial-line source and loss counts
+saturate at the unsigned 64-bit maximum.
+
+Workflow-command data and property escaping expand each input character to at
+most three characters. Intermediate replacement strings coexist during
+construction. Caller-provided titles and argv titles have caller-selected size,
+and redaction runs before escaping. These metadata and callback costs are
+distinct from the worker payload queue. The bounded lifecycle must account for
+generated frames before claiming a complete presentation memory bound. The
+benchmark reports logical prefix bytes and escaped title characters, including
+a four-byte-per-character payload estimate, without treating either measurement
+as the allocator's resident footprint.
+
 Output ownership also has a process-level complement outside any run. CPython
 flushes `sys.stdout` and `sys.stderr` after every `atexit` callback, so a
 reader that leaves before shutdown makes the final flush fail and replaces the

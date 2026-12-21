@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import dataclasses as dc
+import io
 
 import pytest
 
+from cuprum._bounded_delivery import _DeliveryWorker
 from cuprum._delivery_counters import _DELIVERY_COUNTER_MAX, _saturating_add
 from cuprum._delivery_lifecycle import _record_delivery_event
+from cuprum._echo_truncation import _EchoLineLimiter
+from cuprum._stream_config import _StreamConfig
+from cuprum._stream_drain_loop import _build_drain_state
 from cuprum._stream_drain_state import _RelayDiagnostics
+from cuprum._stream_echo import _echo_chunk, _flush_echo_decoder
 from cuprum.echo_events import (
     EchoErrorCategory,
     EchoEvent,
@@ -170,3 +176,51 @@ def test_coalesced_delivery_counters_saturate_independently() -> None:
     assert diagnostics._coalesced_dropped_bytes[key] == _DELIVERY_COUNTER_MAX, (
         "dropped-byte count should saturate without integer wrap"
     )
+
+
+def test_unterminated_line_saturates_through_a_discarded_ending() -> None:
+    """An oversized line and discarded CRLF cannot overflow either count."""
+    limiter = _EchoLineLimiter(1)
+    limiter.bound_line(b"x")
+    limiter._source_line_bytes = _DELIVERY_COUNTER_MAX - 1
+    limiter.bound_line(b"more")
+    assert limiter._source_line_bytes == _DELIVERY_COUNTER_MAX, (
+        "an unterminated line must retain only a fixed-size source count"
+    )
+    line = limiter.finish_line(
+        ending=b"\r\n", encoding="utf-8", errors="replace", is_text_sink=True
+    )
+    assert line.source_bytes == _DELIVERY_COUNTER_MAX, "the ending must not wrap"
+    assert line.dropped_bytes == _DELIVERY_COUNTER_MAX, "loss must also saturate"
+    assert not limiter.has_line_bytes, "the next line must start empty"
+
+
+def test_incomplete_shift_sequence_cannot_grow_across_reads() -> None:
+    """Stop only presentation when UTF-7 retains more than one read."""
+    sink = io.StringIO()
+    worker = _DeliveryWorker({EchoStream.STDOUT: sink}, 4)
+    try:
+        config = _StreamConfig(
+            capture=None,
+            echo_output=True,
+            sink=sink,
+            encoding="utf-7",
+            errors="strict",
+            read_size=4,
+            delivery=worker,
+        )
+        state = _build_drain_state(config, on_chunk=None, relay_diagnostics=None)
+        _echo_chunk(state, b"+AAA")
+        assert not state.echo_guard.disabled, "one complete read may stay pending"
+        _echo_chunk(state, b"AAAA")
+        assert state.echo_guard.disabled, "the second incomplete read exceeds the bound"
+        assert state.echo_decoder is not None, "a text sink needs a decoder"
+        assert not state.echo_decoder.getstate()[0], "release the oversized sequence"
+        _echo_chunk(state, b"-later")
+        _flush_echo_decoder(state)
+        assert state.relay_diagnostics.fallbacks == [
+            _fallback(EchoStream.STDOUT, EchoErrorCategory.DROPPED)
+        ], "report the disabled mirror once"
+    finally:
+        worker.close()
+    assert not sink.getvalue(), "never restart decoding in the middle of a sequence"

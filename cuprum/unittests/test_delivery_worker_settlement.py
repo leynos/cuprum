@@ -1,0 +1,61 @@
+"""One admitted worker owns finalization through actual termination."""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from cuprum._bounded_delivery import _DeliveryWorker
+from cuprum._delivery_admission import _WorkerPool
+from cuprum._sink_lifecycle import _SinkBracket
+from cuprum.events import TerminalOutcome
+from cuprum.sinks.base import SessionOutcome
+from cuprum.unittests._sink_test_support import BlockedSink
+
+
+class _Session:
+    """Hold finalization until the destination lease can settle."""
+
+    def __init__(self) -> None:
+        """Create explicit entry and release coordination."""
+        self.log = BlockedSink()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.closes = 0
+
+    def close(self, outcome: SessionOutcome) -> None:
+        """Record the owner and wait for controlled eventual completion."""
+        self.closes += 1
+        self.thread = threading.current_thread()
+        self.entered.set()
+        if not self.release.wait(5):
+            message = "test finalization watchdog"
+            raise TimeoutError(message)
+
+
+def test_original_worker_stays_charged_until_finalization_exits() -> None:
+    """Public abandonment cannot free capacity while a lease retains work."""
+    pool = _WorkerPool(1)
+    worker = _DeliveryWorker({}, 1, pool=pool)
+    session = _Session()
+    bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=0.0)
+    bracket.attach_worker(worker)
+    outcome = SessionOutcome(outcome=TerminalOutcome.EXIT_ZERO, exit_code=0)
+    try:
+        worker.close(0)
+        bracket.close_bounded(outcome=outcome)
+        assert session.entered.wait(2), "the owner must begin finalization"
+        assert session.thread is worker.thread, "finalization must reuse the worker"
+        with pytest.raises(RuntimeError, match="capacity"):
+            pool.start(lambda: None)
+        bracket.close_bounded(outcome=outcome)
+        assert session.closes == 1, "repeated close must retain one owner"
+    finally:
+        session.release.set()
+        worker.thread.join(2)
+    assert not worker.thread.is_alive(), "the original worker must eventually exit"
+    replacement = pool.start(lambda: None)
+    replacement.join(2)
+    assert not replacement.is_alive(), "actual exit must restore capacity"

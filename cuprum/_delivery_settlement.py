@@ -1,0 +1,73 @@
+"""One worker's eventual finalization and shared settlement allowance."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+import typing as typ
+from concurrent import futures
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+class _DeliverySettlement:
+    """Keep terminal work on the admitted worker until its actual exit."""
+
+    def __init__(self) -> None:
+        """Create a pending finalization handoff without starting a thread."""
+        self.drained = threading.Event()
+        self.requested = threading.Event()
+        self._finished: futures.Future[BaseException | None] = futures.Future()
+        self._lock = threading.Lock()
+        self._expiry: float | None = None
+        self._finalize: cabc.Callable[[], None] | None = None
+
+    def remaining(self, grace: float) -> float:
+        """Start the absolute allowance once and consume its remainder."""
+        with self._lock:
+            now = time.monotonic()
+            if self._expiry is None:
+                self._expiry = now + grace
+            return min(grace, max(0.0, self._expiry - now))
+
+    def request(self, finalize: cabc.Callable[[], None], grace: float) -> None:
+        """Transfer one terminal operation to the original worker."""
+        self.remaining(grace)
+        with self._lock:
+            if self.requested.is_set():
+                return
+            self._finalize = finalize
+            self.requested.set()
+
+    def run(self) -> None:
+        """Wait outside writer locks, finalize once, and retain errors."""
+        self.drained.set()
+        self.requested.wait()
+        failure = None
+        try:
+            if self._finalize is not None:
+                self._finalize()
+        except BaseException as error:  # ruff: ignore[blind-except] - report worker failures.
+            failure = error
+        finally:
+            self._finalize = None
+            self._finished.set_result(failure)
+
+    async def await_close(self, grace: float) -> None:
+        """Observe completion without cancelling the worker on timeout."""
+        done, _ = await asyncio.wait(
+            {asyncio.wrap_future(self._finished)}, timeout=self.remaining(grace)
+        )
+        if done:
+            self.wait_close(0.0)
+
+    def wait_close(self, grace: float) -> None:
+        """Propagate a completed close error within the remaining allowance."""
+        try:
+            failure = self._finished.result(timeout=self.remaining(grace))
+        except TimeoutError:
+            return
+        if failure is not None:
+            raise failure

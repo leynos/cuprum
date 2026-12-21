@@ -91,6 +91,20 @@ def _write_chunk(
     return 0
 
 
+def _discard_oversized_sequence(state: _DrainState) -> int:
+    """Stop the mirror if an incomplete sequence outgrows one source read."""
+    decoder = state.echo_decoder
+    if decoder is None:
+        return 0
+    pending = len(decoder.getstate()[0])
+    if pending <= state.config.read_size:
+        return 0
+    # Resuming mid-sequence could reinterpret subsequent bytes as plain text.
+    state.echo_guard.disabled = True
+    decoder.reset()
+    return pending
+
+
 def _enqueue_delivery(
     delivery: _DeliveryWorker,
     state: _DrainState,
@@ -98,6 +112,9 @@ def _enqueue_delivery(
     source_bytes: int,
 ) -> int:
     """Queue a prepared echo payload while preserving source-byte accounting."""
+    overflow = _discard_oversized_sequence(state)
+    if overflow:
+        return max(overflow, source_bytes)
     return delivery.enqueue(
         state.config.stream,
         _DeliveryPayload(value=value, source_bytes=source_bytes),

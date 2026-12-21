@@ -96,7 +96,7 @@ def _build_subprocess_execution(
             delivery,
             stdout_destination,
             stderr_destination,
-            operation_lock=sink_bracket.writer_lock,
+            bracket=sink_bracket,
         )
     )
     try:

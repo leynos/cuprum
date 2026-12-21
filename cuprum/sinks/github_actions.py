@@ -75,8 +75,9 @@ from cuprum.sinks._github_actions_titles import (
 )
 
 if typ.TYPE_CHECKING:
-    from cuprum.sinks.base import SessionOutcome, SessionStart
+    import threading
 
+    from cuprum.sinks.base import SessionOutcome, SessionStart
 
 __all__ = ["GitHubActionsSession", "GitHubActionsSink"]
 
@@ -158,6 +159,7 @@ class GitHubActionsSession:
         self._emit_annotation = annotation.emit_annotation
         self._leases = leases if leases is not None else _default_leases()
         self._closed = False
+        self._settled: threading.Event | None = None
         token = _new_stop_token()
         self._stop_token = token
         if not annotation.emit_group:
@@ -212,11 +214,8 @@ class GitHubActionsSession:
     def close(self, outcome: SessionOutcome) -> None:
         """Close the group, release the lease, and annotate failures.
 
-        Idempotent: only the first call writes. A grouped close releases this
-        session's share of the destination lease; the final holder writes the
-        release and ``::endgroup::``, then publishes every deferred failure
-        annotation, including its own. A non-zero exit therefore annotates
-        exactly once, after the release.
+        Only the first call writes. The final holder releases the lease and
+        publishes every deferred failure annotation once, in close order.
         """
         if self._closed:
             return
@@ -225,22 +224,15 @@ class GitHubActionsSession:
             self._annotation_label, outcome, emit=self._emit_annotation
         )
         if self._emit_group:
-            # Release the lease before the endgroup: the runner must interpret
-            # the group close itself, and resumes on reading the token as a
-            # command. A non-final holder writes nothing and defers its
-            # annotation to the final close.
-            self._leases.release(
+            # The final holder resumes interpretation and publishes annotations.
+            self._settled = self._leases.release(
                 self._log,
-                closing=(
-                    f"::{self._stop_token}::\n",
-                    f"{_ENDGROUP}\n",
-                ),
+                closing=(f"::{self._stop_token}::\n", f"{_ENDGROUP}\n"),
                 annotation=annotation,
                 write=self._write_frames,
             )
-            return
-        if annotation is not None:
-            self._leases.annotate(
+        elif annotation is not None:
+            self._settled = self._leases.annotate(
                 self._log,
                 annotation=annotation,
                 write=self._write_frames,
@@ -389,3 +381,9 @@ class GitHubActionsSink:
             ),
             leases=self.leases,
         )
+
+
+def _wait_for_annotations(session: object) -> None:
+    """Keep the original delivery worker charged until the lease retires."""
+    if isinstance(session, GitHubActionsSession) and session._settled is not None:
+        session._settled.wait()

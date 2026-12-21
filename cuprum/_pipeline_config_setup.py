@@ -44,7 +44,7 @@ def _build_pipeline_delivery_worker(
         delivery,
         sink_bracket.resolve_destination(stdout_sink),
         sink_bracket.resolve_destination(stderr_sink),
-        operation_lock=sink_bracket.writer_lock,
+        bracket=sink_bracket,
     )
 
 

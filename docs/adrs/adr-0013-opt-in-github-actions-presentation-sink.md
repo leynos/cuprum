@@ -423,3 +423,23 @@ nor `##[`, and the runner rejects it. That marker is lost, not delayed; the
 stream stays stopped until a separate valid resume command arrives, which the
 adapter cannot produce after it has closed the session. This amendment neither
 introduces nor addresses that behaviour.
+
+## Amendment on 2026-12-21
+
+Bounded delivery retains the original worker's ownership after a session
+transfers its failure annotation to the shared lease. The private
+`_close_owned_session` adapter waits for the lease's settlement notification
+after releasing the grouped holder share and every coordinator lock. The final
+holder remains able to release the stop-commands lease and publish all
+annotations in close order. Successful retirement signals settlement after
+publication. Failed retirement clears retained blocks and signals settlement
+before reporting the existing categorical failure.
+
+This notification belongs to the lease generation, so a later session on the
+same destination cannot adopt an earlier session's pending ownership. An
+original worker may remain charged indefinitely when another holder never
+closes or a sink never returns. The shared worker bound therefore covers
+deferred annotations from bounded runs even after public completion. The inline
+`close()` route keeps its existing synchronous publication and deferred return
+semantics. Its callers retain responsibility for their own concurrency. This
+amendment adds no annotation dropping policy or independent finalizer.

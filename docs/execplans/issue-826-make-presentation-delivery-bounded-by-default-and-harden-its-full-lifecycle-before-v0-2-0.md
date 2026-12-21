@@ -81,15 +81,32 @@ and operating-system reaping remain outside hard timing guarantees.
 
 The shared GitHub Actions lease can retain deferred annotations across
 successive runs behind one open group. ADR-0013 guarantees one annotation per
-failed run. Resolve the admission policy before completing adapter bounds or
-promoting the default. No change to that guarantee is assumed.
+failed run. The original worker now retains its existing charge through
+deferred publication or failed retirement. This preserves that guarantee
+without adding a second admission policy.
 
 The #821 clock currently starts immediately before spawn, after preparation.
 Bounded opening must spend this same budget. Lading at `03efff6` already
 selects explicit inline delivery in [its facade capture path][lading]. This
 source inspection leaves prerelease execution outstanding.
 
+- 2026-12-21. Adapter audit found bounded partial-line prefixes and at most
+  threefold workflow escaping expansion. Added production-adapter measurements
+  to the benchmark and three long-line regression cases. Decoder pending input,
+  caller-sized metadata and redaction remain upstream of queue admission and
+  need separate lifecycle accounting. The new focused benchmark tests passed
+  (19 tests); full gates remain with the supervisor.
+
+- 2026-12-21. Reproduced counter growth and retained UTF-7 shift sequences.
+  Saturate source counters and stop a bounded mirror beyond one pending read.
+  The focused diagnostics and truncation tests passed (37 cases).
+
 ## Decision log
+
+- 2026-12-21. Bring the worker-to-bracket handoff forward from M2 to M1.
+  Otherwise a completed worker could free a permit while its deferred
+  annotation remained live. Wait only after releasing the holder share and
+  coordinator locks. Keep pre-spawn opening and lazy admission in M2.
 
 - 2026-12-16. Adapt the existing ordered queue and use one interpreter-wide
   `threading.BoundedSemaphore` for all loops and runs sharing the module.
