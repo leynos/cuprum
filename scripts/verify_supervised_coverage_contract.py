@@ -20,8 +20,6 @@ import time
 import typing as typ
 from pathlib import Path
 
-# Sibling import: the workflow runs this file by path, so `scripts/` is
-# sys.path[0] and the package name does not resolve from a wheel install.
 from supervised_contract_inherit import (
     is_running as _is_running,
 )
@@ -30,6 +28,10 @@ from supervised_contract_inherit import (
 )
 from supervised_contract_inherit import run_with_inherited_output
 from supervised_contract_inherit import supervised_context as _context
+
+# Sibling import: the workflow runs this file by path, so `scripts/` is
+# sys.path[0] and the package name does not resolve from a wheel install.
+from supervised_coverage_contract_child import _CHILD
 
 from cuprum import (
     Program,
@@ -46,82 +48,6 @@ if typ.TYPE_CHECKING:
 _EXPECTED_PERCENT = 87.5
 _TOLERANCE = 1e-9
 _FAILURE_STATUS = 7
-
-_CHILD = """
-import contextlib
-import json
-import os
-import select
-import signal
-import sys
-import time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-ready_read, ready_write = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.close(ready_read)
-    os.setsid()
-    with open(os.environ["WORKER_MARKER"], "w", encoding="utf-8") as handle:
-        handle.write(str(os.getpid()))
-    ready_mode = os.environ.get("WORKER_READY_MODE", "ready")
-    if ready_mode == "ready":
-        os.write(ready_write, b"1")
-        os.close(ready_write)
-    elif ready_mode == "stall":
-        time.sleep(60)
-    else:
-        os._exit(0)
-    while True:
-        time.sleep(60)
-pidfd = os.pidfd_open(pid) if hasattr(os, "pidfd_open") else None
-os.close(ready_write)
-ready_timeout = float(os.environ.get("READINESS_TIMEOUT_S", "5.0"))
-ready, _, _ = select.select([ready_read], [], [], ready_timeout)
-ready_byte = os.read(ready_read, 1) if ready else b""
-os.close(ready_read)
-if ready_byte != b"1":
-    if not ready:
-        reason = f"worker did not signal readiness within {ready_timeout:g}s"
-    elif ready_byte == b"":
-        reason = "worker exited before signalling readiness"
-    else:
-        reason = f"worker signalled unexpected readiness byte {ready_byte!r}"
-    with contextlib.suppress(ProcessLookupError):
-        if pidfd is None:
-            # An unreaped direct child's PID cannot be reused.
-            os.kill(pid, signal.SIGKILL)
-        else:
-            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
-    with contextlib.suppress(ChildProcessError):
-        os.waitpid(pid, 0)
-    if pidfd is not None:
-        os.close(pidfd)
-    print(reason, file=sys.stderr, flush=True)
-    raise SystemExit(1)
-if pidfd is not None:
-    os.close(pidfd)
-if os.environ.get("WRITE_REPORT") == "1":
-    fmt = os.environ.get("GC_COVERAGE_FORMAT", "json")
-    formats = {
-        "lcov": "TN:\\nSF:sample.py\\nLF:8\\nLH:7\\nend_of_record\\n",
-        "cobertura": '<coverage line-rate="0.875"><packages/></coverage>\\n',
-    }
-    with open(os.environ["GC_COVERAGE_OUTPUT"], "w", encoding="utf-8") as handle:
-        if fmt == "json":
-            json.dump({"percent": 87.5, "files": ["sample.py"]}, handle)
-        else:
-            handle.write(formats[fmt])
-print("coverage: 87.5%", flush=True)
-print("coverage-note", file=sys.stderr, flush=True)
-if os.environ.get("CHILD_STATUS") == "7":
-    sys.exit(7)
-if os.environ.get("CHILD_SIGNAL") == "1":
-    os.kill(os.getpid(), signal.SIGKILL)
-if os.environ.get("CHILD_SLEEP") == "1":
-    while True:
-        time.sleep(60)
-sys.exit(0)
-"""
 
 
 def _python_command() -> SafeCmdBuilder:

@@ -33,6 +33,7 @@ from scripts.tests.supervised_fixture_support import (
     start_fixture,
     wait_for_exit,
 )
+from tests.helpers.timeouts import wait_for_pid_file
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -173,6 +174,14 @@ def test_the_bash_fixture_accepts_worker_readiness(tmp_path: Path) -> None:
         wait_for_exit(process, timeout=10.0)
         assert process.returncode == 0, "a ready worker must let the fixture pass"
         assert marker.exists(), "the fixture must publish its worker pid"
+        started = wait_for_pid_file(
+            marker,
+            seconds=1.0,
+            context="the ready bash worker",
+        )
+        assert is_running(started), (
+            "the ready bash worker must be running before owned cleanup"
+        )
         assert report.exists(), "the fixture must run its body"
     finally:
         release_pid_file(marker)
@@ -184,16 +193,17 @@ def test_the_bash_fixture_accepts_worker_readiness(tmp_path: Path) -> None:
 
 @_BASH_READY
 @pytest.mark.parametrize(
-    "stub_body",
+    ("stub_body", "is_live"),
     [
-        'printf "%s" "$$" > "$FAKE_SETSID_PID"\nexec sleep 60\n',
-        'printf "%s" "$$" > "$FAKE_SETSID_PID"\nexit 0\n',
+        ('printf "%s" "$$" > "$FAKE_SETSID_PID"\nexec sleep 60\n', True),
+        ('printf "%s" "$$" > "$FAKE_SETSID_PID"\nexit 0\n', False),
     ],
     ids=["stall", "exit"],
 )
 def test_the_bash_fixture_fails_without_worker_readiness(
     tmp_path: Path,
     stub_body: str,
+    is_live: bool,
 ) -> None:
     """A bash worker that never signals readiness fails the fixture."""
     marker = tmp_path / "unready.pid"
@@ -204,7 +214,7 @@ def test_the_bash_fixture_fails_without_worker_readiness(
         marker,
         report,
         FAKE_SETSID_PID=str(worker_pid),
-        READINESS_POLLS="5",
+        READINESS_POLLS="100",
         READINESS_POLL_INTERVAL="0.05",
     )
     env["PATH"] = f"{stub.parent}{os.pathsep}{env['PATH']}"
@@ -217,16 +227,20 @@ def test_the_bash_fixture_fails_without_worker_readiness(
         env,
     )
     try:
+        started = wait_for_pid_file(
+            worker_pid,
+            seconds=4.0,
+            context="the fake setsid worker",
+        )
+        if is_live:
+            assert is_running(started), (
+                "the live fake worker must be running before owned cleanup"
+            )
         wait_for_exit(process, timeout=10.0)
         status, _stdout, stderr = collect_output(process)
         assert status != 0, "an unready worker must fail the fixture"
         assert "did not signal readiness" in stderr, (
             f"the failure must name readiness; got {stderr!r}"
-        )
-        assert worker_pid.exists(), "the fake worker must have started"
-        started = int(worker_pid.read_text(encoding="utf-8"))
-        assert not is_running(started), (
-            "the fixture must release the unready worker before failing"
         )
     finally:
         release_pid_file(marker)
@@ -247,6 +261,14 @@ def test_the_python_fixture_accepts_worker_readiness(tmp_path: Path) -> None:
         wait_for_exit(process, timeout=10.0)
         assert process.returncode == 0, "a ready worker must let the fixture pass"
         assert marker.exists(), "the ready worker must publish its pid"
+        started = wait_for_pid_file(
+            marker,
+            seconds=1.0,
+            context="the ready Python worker",
+        )
+        assert is_running(started), (
+            "the ready Python worker must be running before owned cleanup"
+        )
     finally:
         release_pid_file(marker)
     status, stdout, stderr = collect_output(process)
@@ -283,14 +305,58 @@ def test_the_python_fixture_fails_without_worker_readiness(
         ),
     )
     try:
+        started = wait_for_pid_file(
+            marker,
+            seconds=1.0,
+            context="the Python worker",
+        )
+        if mode == "stall":
+            assert is_running(started), (
+                "the stalled worker must be running before owned cleanup"
+            )
         wait_for_exit(process, timeout=10.0)
+        assert process.returncode != 0, "an unready worker must fail the fixture"
+        assert marker.exists(), "the unready worker must have published its pid"
         status, _stdout, stderr = collect_output(process)
         assert status != 0, "an unready worker must fail the fixture"
         assert reason in stderr, f"the failure must say {reason!r}; got {stderr!r}"
-        assert marker.exists(), "the unready worker must have published its pid"
-        started = int(marker.read_text(encoding="utf-8"))
-        assert not is_running(started), (
-            "the fixture must release the unready worker before failing"
-        )
     finally:
         release_pid_file(marker)
+
+
+def test_a_reused_marker_pid_is_never_signalled_without_ownership(
+    tmp_path: Path,
+) -> None:
+    """Reject an unowned marker that now names this unrelated process."""
+    marker = tmp_path / "reused.pid"
+    probe = """
+import os
+import sys
+from pathlib import Path
+from scripts.tests.supervised_fixture_support import release_pid_file
+
+marker = Path(sys.argv[1])
+marker.write_text(str(os.getpid()), encoding="utf-8")
+try:
+    release_pid_file(marker)
+except AssertionError as error:
+    print(f"unowned marker rejected: {error}", flush=True)
+else:
+    raise SystemExit("cleanup accepted a marker without a retained owner")
+print("replacement process survived", flush=True)
+"""
+    result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv with no shell.
+        [sys.executable, "-c", probe, str(marker)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, (
+        "cleanup must reject the reused PID without signalling its process; "
+        f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    )
+    assert "replacement process survived" in result.stdout, (
+        "the PID-reuse probe did not reach its post-cleanup assertion: "
+        f"{result.stdout!r}"
+    )

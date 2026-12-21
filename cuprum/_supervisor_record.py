@@ -33,21 +33,15 @@ import typing as typ
 from cuprum._cleanup_windows import _observation_clock
 from cuprum._rusage import ChildResourceUsage
 from cuprum._supervised_cleanup_report import report_supervised_final
-from cuprum._supervisor_diagnostics import (
-    _has_cleanup_diagnostics,
-    _log_supervisor_failed,
-)
+from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics
 from cuprum._supervisor_errors import (
     _SUPERVISED_CLEANUP_ALLOWANCE_S,
     _SupervisedStatusMissingError,
 )
-from cuprum._supervisor_protocol import (
-    _Exited,
-    _Failure,
-    _Final,
-    _ProtocolError,
-    _Started,
-    decode_record,
+from cuprum._supervisor_protocol import _Exited, _Failure, _Final
+from cuprum._supervisor_record_reader import (
+    _Record,
+    _SupervisorRecordReader,
 )
 
 if typ.TYPE_CHECKING:
@@ -56,9 +50,6 @@ if typ.TYPE_CHECKING:
 
     from cuprum._pipeline_types import _StageObservation
     from cuprum._supervisor_channel import _AsyncFrameReader
-
-# One decoded record, or ``None`` at end of stream or after a decode failure.
-type _Record = _Exited | _Failure | _Final | _Started | None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -119,7 +110,7 @@ class _SupervisorRecord:
         self.escalated = False
         self.cleanup_incomplete = False
         self.final_error: BaseException | None = None
-        self._reader = reader
+        self._record_reader = _SupervisorRecordReader(pid=pid, reader=reader)
         self._control = control
         self._delegate = delegate
 
@@ -158,8 +149,12 @@ class _SupervisorRecord:
             time. No command status, usage, cleanup state, or retained exit
             report is changed.
         """
-        record, error = await self._read_next_record()
-        return _ExitReport(record=record, error=error, read_at=self.clock())
+        result = await self._record_reader.read_next()
+        return _ExitReport(
+            record=result.record,
+            error=result.error,
+            read_at=self.clock(),
+        )
 
     def publish_exit_report(self, report: _ExitReport) -> int:
         """Publish a previously read exit report on this record owner.
@@ -301,31 +296,10 @@ class _SupervisorRecord:
 
     async def next_record(self) -> _Record:
         """Read one record and retain channel or decode failures on this owner."""
-        record, error = await self._read_next_record()
-        if error is not None:
-            self.final_error = error
-        return record
-
-    async def _read_next_record(self) -> tuple[_Record, BaseException | None]:
-        """Decode one channel message without changing record-owner state."""
-        try:
-            message = await self._reader.next_message()
-        except (_ProtocolError, OSError) as error:
-            return None, error
-        if message is None:
-            return None, None
-        try:
-            record = decode_record(message)
-        except _ProtocolError as error:
-            return None, error
-        if isinstance(record, _Failure):
-            _log_supervisor_failed(
-                self.pid,
-                stage=record.stage,
-                errno=record.errno,
-                message=record.message,
-            )
-        return record, None
+        result = await self._record_reader.read_next()
+        if result.error is not None:
+            self.final_error = result.error
+        return result.record
 
     async def read_final(self) -> _Final | None:
         """Read records until the final cleanup record or end of stream."""

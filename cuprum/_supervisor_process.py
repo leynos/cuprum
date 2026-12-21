@@ -25,7 +25,6 @@ import signal as signal_module
 import typing as typ
 
 from cuprum._process_owner_seams import _OutputTransportOwner
-from cuprum._supervisor_channel import send_terminate_request
 from cuprum._supervisor_errors import (
     _SUPERVISED_CLEANUP_ALLOWANCE_S as _SUPERVISED_CLEANUP_ALLOWANCE_S,
 )
@@ -38,6 +37,7 @@ from cuprum._supervisor_pipes import (
     _read_stream,
 )
 from cuprum._supervisor_record import _SupervisorRecord
+from cuprum._supervisor_signal_routing import _route_supervisor_signal
 from cuprum._supervisor_teardown import (
     settle_cleanup,
 )
@@ -279,22 +279,12 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         ------
         ValueError
             If *signal* is neither ``SIGTERM`` nor ``SIGKILL``.
-        """
-        if signal not in {signal_module.SIGTERM, signal_module.SIGKILL}:
-            msg = (
-                "ProcessGroupPolicy.SUPERVISE_DESCENDANTS can deliver only "
-                f"SIGTERM and SIGKILL, not signal {signal}"
-            )
-            raise ValueError(msg)
-        force = signal == signal_module.SIGKILL
-        try:
-            send_terminate_request(self._control, force=force)
-        except OSError:
-            with contextlib.suppress(OSError):
-                if force:
-                    self._delegate.kill()
-                else:
-                    self._delegate.terminate()
+        """  # ruff: ignore[docstring-extraneous-exception] - the routing unit validates it.
+        _route_supervisor_signal(
+            signal,
+            control=self._control,
+            delegate=self._delegate,
+        )
 
     @typ.override
     def terminate(self) -> None:
