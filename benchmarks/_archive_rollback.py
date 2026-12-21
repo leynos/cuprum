@@ -25,7 +25,7 @@ from benchmarks._archive_ownership import (
 )
 from benchmarks._archive_recovery import (
     RollbackIncompleteError,
-    raise_incomplete,
+    persist_incomplete_recovery,
 )
 from benchmarks._archive_restore import (
     _BackupRead,
@@ -370,7 +370,7 @@ def recover_publication(
     RollbackIncompleteError
         If any destination could not be settled, or an interruption stopped
         recovery. Staging and the manifests that describe it are retained.
-    """  # ruff: ignore[docstring-extraneous-exception] - raised by raise_incomplete.
+    """  # ruff: ignore[docstring-extraneous-exception] - raised by this function.
     if token_factory is not None:
         context = dc.replace(context, token_factory=token_factory)
     state = _RollbackState()
@@ -394,5 +394,6 @@ def recover_publication(
             _sync_rollback_directories(record, state, context)
         except BaseException as sync_error:  # ruff: ignore[blind-except] - must retain staging.
             state.failures.append(sync_error)
-        raise_incomplete(record, state, context)
+        error = persist_incomplete_recovery(record, state, context)
+        raise error from context.cause
     finalize_recovery(record, state, context)

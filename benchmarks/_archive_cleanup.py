@@ -1,9 +1,8 @@
-"""Cleanup helpers for benchmark artefact publication.
+"""Verified removal of destination-local recovery backups.
 
-These helpers remove payload temporaries, destination-local backups, and the
-directories that publication created when a run fails or completes. Backups
-are removed only after their recorded inode identity and parent directory are
-verified through the pinned output root.
+The filesystem adapter checks each backup's recorded inode and parent before
+removal. Individual refusals emit adapter diagnostics, while batch removal
+returns failure details for the durability orchestrator to report.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ import typing as typ
 
 from benchmarks._archive_fs import identity
 from benchmarks._archive_state import _BackupOwner, _signature_of
-from benchmarks._archive_sync import _sync_directories
 from benchmarks._archive_walk import open_existing_parent
 
 if typ.TYPE_CHECKING:
@@ -23,34 +21,6 @@ if typ.TYPE_CHECKING:
     import pathlib as pth
 
 _logger = logging.getLogger(__name__)
-
-
-def create_output_root(output_dir: pth.Path) -> pth.Path:
-    """Create *output_dir*, syncing the parents of every new directory.
-
-    Parameters
-    ----------
-    output_dir : pathlib.Path
-        Directory to create, including any missing ancestors.
-
-    Returns
-    -------
-    pathlib.Path
-        The resolved output directory.
-
-    Raises
-    ------
-    OSError
-        If a directory cannot be created or synced after creation.
-    """  # ruff: ignore[docstring-extraneous-exception] - creation and sync propagate.
-    missing = {
-        path.parent for path in (output_dir, *output_dir.parents) if not path.exists()
-    }
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_root = output_dir.resolve()
-    missing.add(output_root)
-    _sync_directories(missing)
-    return output_root
 
 
 def _unlink_backup_entry(parent_fd: int, name: str) -> None:
@@ -205,16 +175,15 @@ def discard_backups(
     owners: cabc.Mapping[pth.Path, _BackupOwner],
     output_fd: int,
     output_root: pth.Path,
-) -> dict[pth.Path, pth.Path]:
+) -> dict[pth.Path, tuple[pth.Path, Exception | None]]:
     """Remove recovery backups, returning those that remain.
 
     Parameters
     ----------
     backups : collections.abc.Mapping[pathlib.Path, pathlib.Path]
         Destinations mapped to their recovery backups. A backup that cannot
-        be verified or removed is reported through the module logger and kept
-        in the returned mapping so its destination is not lost when a manifest
-        is removed.
+        be verified or removed is retained in the returned mapping, with any
+        ordinary exception, for the caller to report.
     owners : collections.abc.Mapping[pathlib.Path, _BackupOwner]
         Recorded identities and parent directories, keyed by destination.
     output_fd : int
@@ -224,10 +193,11 @@ def discard_backups(
 
     Returns
     -------
-    dict[pathlib.Path, pathlib.Path]
-        Destinations whose backup could not be removed, mapped to the backup.
+    dict[pathlib.Path, tuple[pathlib.Path, Exception or None]]
+        Destinations mapped to retained backups and any inspection or removal
+        exception. The caller owns batch logging and recovery policy.
     """
-    failed: dict[pth.Path, pth.Path] = {}
+    failed: dict[pth.Path, tuple[pth.Path, Exception | None]] = {}
     for destination, backup in backups.items():
         owner = owners.get(destination, _BackupOwner(None, None))
         try:
@@ -238,46 +208,8 @@ def discard_backups(
                 output_root=output_root,
             )
         except (OSError, ValueError) as exc:
-            failed[destination] = backup
-            _logger.warning(
-                "cannot remove recovery backup %s for destination %s: %s",
-                backup,
-                destination,
-                exc,
-            )
+            failed[destination] = (backup, exc)
             continue
         if not removed:
-            failed[destination] = backup
-            _logger.warning(
-                "cannot remove recovery backup %s for destination %s",
-                backup,
-                destination,
-            )
+            failed[destination] = (backup, None)
     return failed
-
-
-def missing_directories(
-    directory: pth.Path,
-    *,
-    output_root: pth.Path,
-) -> set[pth.Path]:
-    """Return the ancestors of *directory* that do not exist yet.
-
-    Parameters
-    ----------
-    directory : pathlib.Path
-        Deepest directory whose ancestors are checked.
-    output_root : pathlib.Path
-        Resolved root that bounds the ancestor search.
-
-    Returns
-    -------
-    set[pathlib.Path]
-        Missing ancestor directories.
-    """
-    missing: set[pth.Path] = set()
-    current = directory
-    while current != output_root and not current.exists():
-        missing.add(current)
-        current = current.parent
-    return missing

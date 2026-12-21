@@ -16,12 +16,16 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from benchmarks._archive_cleanup import missing_directories
-from benchmarks._archive_manifests import existing_backups
+from benchmarks._archive_fs import identity
+from benchmarks._archive_manifests import ManifestTarget, existing_backups
 from benchmarks._archive_naming import random_sibling_name
 from benchmarks._archive_ownership import _classify_ownership
 from benchmarks._archive_state import _FileSignature, _signature_of
 from benchmarks._artefact_member_staging import _require_single_component
+from cuprum.unittests._benchmark_publication_test_support import (
+    ANCHORED_ONLY,
+    parent_descriptor,
+)
 
 # Signatures from a small integer pool so generated cases collide often
 # enough to exercise the equality branches rather than always differing.
@@ -135,6 +139,7 @@ def test_foreign_requires_a_backup_and_absences_without_one(
 _BACKUP_STATUSES = (
     "regular-matching",
     "regular-other",
+    "regular-unrecorded",
     "symlink",
     "directory",
     "missing",
@@ -162,11 +167,10 @@ _SUPPORTED_BACKUP_STATUSES = tuple(
 
 
 @st.composite
-def _backup_cases(draw: st.DrawFn) -> tuple[list[str], bool]:
-    """Generate backup entry states and whether recorded identities are used."""
+def _backup_cases(draw: st.DrawFn) -> list[str]:
+    """Generate entry states for descriptor-anchored backup inspection."""
     count = draw(st.integers(min_value=0, max_value=4))
-    statuses = [draw(st.sampled_from(_SUPPORTED_BACKUP_STATUSES)) for _ in range(count)]
-    return statuses, draw(st.booleans())
+    return [draw(st.sampled_from(_SUPPORTED_BACKUP_STATUSES)) for _ in range(count)]
 
 
 def _create_backup(
@@ -188,6 +192,8 @@ def _create_backup(
         backup.symlink_to(target)
         return
     backup.write_bytes(b"backup")
+    if status == "regular-unrecorded":
+        return
     signature = _signature_of(backup.lstat())
     if status == "regular-other":
         signature = _FileSignature(
@@ -222,8 +228,6 @@ def _build_backup_case(
 def _expected_backup_partition(
     mapping: dict[pth.Path, pth.Path],
     statuses: list[str],
-    *,
-    use_signatures: bool,
 ) -> tuple[set[pth.Path], set[pth.Path]]:
     """Return the destinations expected present and uninspectable."""
     present: set[pth.Path] = set()
@@ -232,10 +236,8 @@ def _expected_backup_partition(
         match status:
             case "regular-matching":
                 present.add(destination)
-            case "regular-other" if use_signatures:
+            case "regular-other" | "regular-unrecorded":
                 uninspectable.add(destination)
-            case "regular-other":
-                present.add(destination)
             case "symlink" | "directory":
                 uninspectable.add(destination)
             case "missing":
@@ -243,20 +245,27 @@ def _expected_backup_partition(
     return present, uninspectable
 
 
-def _assert_backup_partition(statuses: list[str], *, use_signatures: bool) -> None:
+def _assert_backup_partition(statuses: list[str]) -> None:
     """Assert inspected and uninspectable backups partition the input."""
     with tempfile.TemporaryDirectory() as tmp:
         mapping, signatures = _build_backup_case(pth.Path(tmp), statuses)
-        present, uninspectable = existing_backups(
-            mapping,
-            signatures=signatures if use_signatures else None,
-        )
+        with parent_descriptor(pth.Path(tmp)) as root_fd:
+            present, uninspectable = existing_backups(
+                mapping,
+                signatures=signatures,
+                target=ManifestTarget(
+                    pth.Path(tmp),
+                    root_fd,
+                    identity(root_fd),
+                    token_factory=lambda _length: "inspection-token",
+                ),
+                parent_identities=dict.fromkeys(mapping, identity(root_fd)),
+            )
         present_set = set(present)
-        uninspectable_set = set(uninspectable)
-        assert present_set.isdisjoint(uninspectable_set), (
+        assert present_set.isdisjoint(uninspectable.keys()), (
             "a backup cannot be both confirmed present and uninspectable"
         )
-        assert present_set | uninspectable_set <= set(mapping), (
+        assert present_set | uninspectable.keys() <= set(mapping), (
             "only inspected inputs may be reported"
         )
         missing = {
@@ -264,13 +273,12 @@ def _assert_backup_partition(statuses: list[str], *, use_signatures: bool) -> No
             for destination, status in zip(mapping, statuses, strict=True)
             if status == "missing"
         }
-        assert present_set | uninspectable_set | missing == set(mapping), (
+        assert present_set | uninspectable.keys() | missing == set(mapping), (
             "present, uninspectable, and confirmed-missing must partition input"
         )
         expected_present, expected_uninspectable = _expected_backup_partition(
             mapping,
             statuses,
-            use_signatures=use_signatures,
         )
         assert present_set == expected_present, (
             f"unexpected present backups for statuses {statuses!r}"
@@ -278,56 +286,17 @@ def _assert_backup_partition(statuses: list[str], *, use_signatures: bool) -> No
         assert present == {
             destination: mapping[destination] for destination in expected_present
         }, f"each present destination must map to its own backup: {present!r}"
-        assert uninspectable_set == expected_uninspectable, (
+        assert uninspectable.keys() == expected_uninspectable, (
             f"unexpected uninspectable backups for statuses {statuses!r}"
         )
 
 
+@ANCHORED_ONLY
 @settings(max_examples=40, deadline=None)
-@given(case=_backup_cases())
-def test_existing_backups_partitions_each_destination(
-    case: tuple[list[str], bool],
-) -> None:
-    """Inspected and uninspectable backups partition all present entries."""
-    statuses, use_signatures = case
-    _assert_backup_partition(statuses, use_signatures=use_signatures)
-
-
-@settings(max_examples=40, deadline=None)
-@given(
-    depth=st.integers(min_value=1, max_value=4),
-    created=st.integers(min_value=0, max_value=4),
-)
-def test_missing_directories_reports_absent_paths_under_root(
-    depth: int,
-    created: int,
-) -> None:
-    """Reported directories lie under the root and do not exist."""
-    created = min(created, depth)
-    names = ("alpha", "beta", "gamma", "delta")
-    with tempfile.TemporaryDirectory() as tmp:
-        output_root = (pth.Path(tmp) / "output").resolve()
-        output_root.mkdir()
-        parts = names[:depth]
-        for index in range(created):
-            output_root.joinpath(*parts[: index + 1]).mkdir()
-        target = output_root.joinpath(*parts)
-
-        missing = missing_directories(target, output_root=output_root)
-
-        for path in missing:
-            assert path.is_relative_to(output_root), (
-                f"{path} must lie under {output_root}"
-            )
-            assert not path.exists(), f"{path} must not exist"
-        expected = {
-            output_root.joinpath(*parts[:index])
-            for index in range(created + 1, depth + 1)
-        }
-        assert missing == expected, (
-            f"depth={depth}, created={created} should report {expected!r}, "
-            f"got {missing!r}"
-        )
+@given(statuses=_backup_cases())
+def test_existing_backups_partitions_each_destination(statuses: list[str]) -> None:
+    """Anchored inspection partitions entries and retains every failed probe."""
+    _assert_backup_partition(statuses)
 
 
 @settings(max_examples=100, deadline=None)

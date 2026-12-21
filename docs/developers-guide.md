@@ -5097,34 +5097,43 @@ cannot transfer ownership to the substitute inode. If closing the buffered copy
 sink fails while another error is active, the close failure is attached to that
 error.
 
-`ManifestTarget` pins the output-root descriptor for `write_backup_manifest`,
-`write_unresolved_manifest`, and `existing_backups`. Backup inspection verifies
-the recorded parent identity before it treats a missing basename as absent.
-Ownership classification uses `_classify_ownership`, `leaf_signature`, and
-`_still_owned` to recheck the entry immediately before each rollback mutation.
-`recover_publication` orchestrates those restores and removals. When rollback
-cannot finish, `raise_incomplete` raises `RollbackIncompleteError` chained to
-the publication failure. It retains `backup/manifest.json` and
+`ManifestTarget` pins the output-root descriptor for `write_backup_manifest` and
+`write_unresolved_manifest`. The read-only `existing_backups` API is
+implemented in `benchmarks/_archive_backup_inspection.py` and re-exported by
+`benchmarks/_archive_manifests.py` for compatibility. It requires the pinned
+`ManifestTarget`, recorded backup signatures, and parent identities. It returns
+present backups and a per-destination mapping of inspection exceptions. A
+present backup without a recorded signature is uninspectable.
+Descriptor-anchored recovery verifies each recorded parent identity before it
+treats a missing basename as absent. Ownership classification uses
+`_classify_ownership`, `leaf_signature`, and `_still_owned` to recheck the
+entry immediately before each rollback mutation. `recover_publication`
+orchestrates those restores and removals. When rollback cannot finish,
+`persist_incomplete_recovery` writes best-effort diagnostics and returns a
+`RollbackIncompleteError` value. The rollback caller raises that value from the
+original publication failure. It retains `backup/manifest.json` and
 `backup/unresolved.json` when possible. The manifests can be stale or missing
 if their writes or syncs fail, and they are diagnostic records rather than
 inputs to a recovery command.
 
 The durability pass uses `finalize_recovery` to sync rollback changes before
 cleanup and `discard_settled_backups` to remove backups after the restored
-outputs are durable. Directory sync reopens and checks identities below the
-pinned root, and is a no-op on Windows. Restore temporaries are verified before
-installation. Created directories are removed only while their identities are
-unchanged and they are empty. Cleanup continues through independent removal and
-sync failures, then reports incomplete recovery while retaining staging.
-Disposal failures already collected remain in that report if a later disposal
-is interrupted.
+outputs are durable. Batch cleanup returns failure details to the caller, which
+logs retained backup and destination pairs. Lower-level I/O adapters also keep
+their operation-specific warnings. Directory sync reopens and checks identities
+below the pinned root, and is a no-op on Windows. Restore temporaries are
+verified before installation. Cleanup removes created directories only while
+identity is unchanged and the directory is empty. It continues through
+independent removal and sync failures, then reports incomplete recovery while
+retaining staging. Disposal failures already collected remain in that report if
+a later disposal is interrupted.
 
 - The transaction's generated properties live in
   `cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
   `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
   they cover ownership classification, backup inspection partitioning, missing
-  directory reporting, single-component validation, and commit/rollback
-  invariants under generated failure points.
+  single-component validation, and commit/rollback invariants under generated
+  failure points.
 
 Content validation finishes before publication starts. A publication error can
 still leave earlier files replaced; the transaction attempts to restore them

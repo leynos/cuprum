@@ -25,7 +25,6 @@ from hypothesis import strategies as st
 import benchmarks._archive_commit as commit_module
 import benchmarks._archive_durability as durability_module
 import benchmarks._archive_fs as archive_fs
-import benchmarks._archive_publication as publication_module
 import benchmarks._archive_rollback as rollback_module
 import benchmarks._archive_rollback_sync as rollback_sync_module
 from benchmarks._archive_rollback import RollbackIncompleteError
@@ -36,6 +35,7 @@ from cuprum.unittests._artefact_archive_support import (
 from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
 )
+from cuprum.unittests._benchmark_publication_hooks import patch_install, real_install
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -222,7 +222,6 @@ def _patch_commit_publish(
     """Install commit publish, mode, and sync tracing wrappers."""
     real_apply_mode = commit_module._apply_staged_mode
     real_sync = commit_module._sync_verified_directories
-    real_install = publication_module.Publisher.install
 
     def apply_staged_mode(
         output: StagedOutput,
@@ -242,7 +241,6 @@ def _patch_commit_publish(
 
     def install(
         request: _InstallRequest,
-        *,
         source_fd: int,
         destination_fd: int,
     ) -> None:
@@ -276,11 +274,7 @@ def _patch_commit_publish(
         "_sync_verified_directories",
         sync_directories,
     )
-    monkeypatch.setattr(
-        publication_module.Publisher,
-        "install",
-        staticmethod(install),
-    )
+    patch_install(monkeypatch, install)
 
 
 def _patch_rollback_outputs(

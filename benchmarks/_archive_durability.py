@@ -11,6 +11,7 @@ ordinary staging cleanup.
 
 from __future__ import annotations
 
+import logging
 import typing as typ
 
 from benchmarks._archive_cleanup import (
@@ -18,12 +19,14 @@ from benchmarks._archive_cleanup import (
     discard_backups,
 )
 from benchmarks._archive_directory_cleanup import remove_created_directories
-from benchmarks._archive_recovery import raise_incomplete
+from benchmarks._archive_recovery import persist_incomplete_recovery
 from benchmarks._archive_rollback_sync import _sync_rollback_directories
 from benchmarks._archive_state import _BackupOwner
 from benchmarks._archive_sync import _sync_verified_directories
 
 __all__ = ["discard_settled_backups", "finalize_recovery"]
+
+_logger = logging.getLogger(__name__)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -116,8 +119,8 @@ def discard_settled_backups(
     A backup path can also be a member's destination, so a backup is skipped
     when this run published that path. Removing it would delete the member that
     was just published there. A backup that cannot be removed stays in
-    *record* and is reported with its destination by
-    :func:`benchmarks._archive_cleanup.discard_backups`.
+    *record*. This orchestration boundary reports each retained backup
+    and its destination after the removal adapter returns its failure detail.
 
     Parameters
     ----------
@@ -150,10 +153,25 @@ def discard_settled_backups(
         output_fd=output_fd,
         output_root=output_root,
     )
+    _log_discard_failures(failed)
     for destination in pending:
         if destination not in failed:
             _forget_backup(record, destination)
-    return failed
+    return {destination: backup for destination, (backup, _) in failed.items()}
+
+
+def _log_discard_failures(
+    failed: cabc.Mapping[pth.Path, tuple[pth.Path, Exception | None]],
+) -> None:
+    """Report batch removal failures at the cleanup orchestration boundary."""
+    for destination, (backup, error) in failed.items():
+        detail = f": {error}" if error is not None else ""
+        _logger.warning(
+            "cannot remove recovery backup %s for destination %s%s",
+            backup,
+            destination,
+            detail,
+        )
 
 
 def _created_parent_identity(
@@ -306,6 +324,18 @@ def _clean_up_after_rollback(
     return errors
 
 
+def _record_cleanup_failures(
+    record: _PublishRecord,
+    state: _RollbackState,
+    context: _RecoveryContext,
+) -> None:
+    """Append cleanup errors or interruptions to rollback state."""
+    try:
+        state.failures.extend(_clean_up_after_rollback(record, context))
+    except BaseException as exc:  # ruff: ignore[blind-except] - interruptions must retain staging.
+        state.failures.append(exc)
+
+
 def finalize_recovery(
     record: _PublishRecord,
     state: _RollbackState,
@@ -314,9 +344,9 @@ def finalize_recovery(
     """Sync a complete rollback, clean up, and retain staging on any failure.
 
     Every cleanup step is guarded so an interruption, a failed parent sync, or
-    a backup that cannot be discarded is recorded and reported through
-    :func:`raise_incomplete`, retaining staging with the backups that remain
-    after whatever cleanup already completed.
+    a backup that cannot be discarded is recorded. Incomplete recovery persists
+    its manifests before the ``RollbackIncompleteError`` is raised, retaining
+    staging with the backups that remain after completed cleanup.
     """
     try:
         _sync_rollback_directories(record, state, context)
@@ -325,15 +355,11 @@ def finalize_recovery(
         # durable; their backups are safe to drop, and the rest stay because
         # the refreshed manifest must still name them.
         _discard_after_sync(record, state, context)
-        raise_incomplete(record, state, context)
+        error = persist_incomplete_recovery(record, state, context)
+        raise error from context.cause
     _discard_after_sync(record, state, context)
+    if not state.failures:
+        _record_cleanup_failures(record, state, context)
     if state.failures:
-        raise_incomplete(record, state, context)
-    try:
-        cleanup_errors = _clean_up_after_rollback(record, context)
-    except BaseException as exc:  # ruff: ignore[blind-except] - interruptions must retain staging.
-        state.failures.append(exc)
-        raise_incomplete(record, state, context)
-    if cleanup_errors:
-        state.failures.extend(cleanup_errors)
-        raise_incomplete(record, state, context)
+        error = persist_incomplete_recovery(record, state, context)
+        raise error from context.cause

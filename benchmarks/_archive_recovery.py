@@ -211,7 +211,7 @@ def _refresh_backup_manifest(
     note_failure: _NoteFailure,
     manifest_fd: int | None,
 ) -> tuple[bool, tuple[pth.Path, ...]]:
-    """Rewrite the backup manifest, returning its status and uninspectable set.
+    """Rewrite the backup manifest and return inspection failures by destination.
 
     Inspection is separate from writing so a failed write still preserves any
     destinations whose backups could not be inspected.
@@ -223,7 +223,7 @@ def _refresh_backup_manifest(
         backups could not be inspected.
     """
     try:
-        present, uninspectable = existing_backups(
+        present, inspection_failures = existing_backups(
             record.backups,
             signatures=record.backup_signatures,
             target=_manifest_target(context),
@@ -232,6 +232,9 @@ def _refresh_backup_manifest(
     except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
         note_failure("backup inspection", exc)
         return False, tuple(record.backups)
+    for destination, exc in inspection_failures.items():
+        note_failure(f"backup inspection for {destination}", exc)
+    uninspectable = tuple(inspection_failures)
     if manifest_fd is None:
         return False, uninspectable
     try:
@@ -295,12 +298,12 @@ def _write_unresolved_manifest(
         note_failure("unresolved manifest", exc)
 
 
-def raise_incomplete(
+def persist_incomplete_recovery(
     record: _PublishRecord,
     state: _RollbackState,
     context: _RecoveryContext,
-) -> typ.NoReturn:
-    """Retain staging and raise the incomplete-rollback error.
+) -> RollbackIncompleteError:
+    """Persist recovery manifests and return the incomplete-rollback error.
 
     Parameters
     ----------
@@ -311,10 +314,11 @@ def raise_incomplete(
     context : _RecoveryContext
         The staging tree, output root, and originating failure.
 
-    Raises
-    ------
+    Returns
+    -------
     RollbackIncompleteError
-        Always, chained to the originating publication failure.
+        The recovery report, ready for the caller to raise from the original
+        publication failure after best-effort manifest writes and probes.
     """
     pending = set(record.published) - state.resolved
     unresolved = state.removals | state.unknown | state.failed | pending
@@ -323,12 +327,10 @@ def raise_incomplete(
         """Record a failed bookkeeping step without abandoning recovery."""
         state.failures.append(_as_oserror(operation, exc))
 
-    # Every bookkeeping step below must still raise the incomplete-rollback
-    # error so staging is retained, but a failure must not silently disappear
-    # from the report: an unwritten manifest leaves whatever was on disk,
-    # possibly listing backups that rollback has already discarded.
+    # A bookkeeping failure must not silently disappear from the report: an
+    # unwritten manifest leaves whatever was on disk, possibly listing backups
+    # that rollback has already discarded.
     refreshed = False
-    uninspectable: tuple[pth.Path, ...] = ()
     manifest_fd = _manifest_directory_for_recovery(
         record,
         context,
@@ -365,9 +367,9 @@ def raise_incomplete(
         manifest_written=refreshed,
         note_failure=note_failure,
     )
-    raise RollbackIncompleteError(
+    return RollbackIncompleteError(
         context.staging_dir,
         unresolved=unresolved,
         failures=state.failures,
         manifest=manifest_state,
-    ) from context.cause
+    )

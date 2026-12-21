@@ -5,14 +5,25 @@ from __future__ import annotations
 import os
 import typing as typ
 
+import pytest
+
 from benchmarks._archive_fs import identity
 from benchmarks._archive_manifests import ManifestTarget, existing_backups
+from benchmarks._archive_state import _signature_of
 from cuprum.unittests._benchmark_publication_test_support import ANCHORED_ONLY
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
 
 pytestmark = ANCHORED_ONLY
+
+
+@pytest.fixture
+def backup_root(tmp_path: pth.Path) -> pth.Path:
+    """Create the output root used by descriptor-anchored inspections."""
+    root = tmp_path / "output"
+    root.mkdir()
+    return root
 
 
 def _target(root: pth.Path, root_fd: int) -> ManifestTarget:
@@ -23,60 +34,60 @@ def _target(root: pth.Path, root_fd: int) -> ManifestTarget:
 
 
 def test_backup_inspection_rejects_replaced_ancestor(
-    tmp_path: pth.Path,
+    backup_root: pth.Path,
 ) -> None:
     """A symlink replacement of a recorded backup parent stays unknown."""
-    root = tmp_path / "output"
-    root.mkdir()
-    parent = root / "nested"
+    parent = backup_root / "nested"
     parent.mkdir()
     backup = parent / "a.backup"
     backup.write_bytes(b"old")
-    destination = root / "nested" / "a.json"
+    destination = backup_root / "nested" / "a.json"
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
     expected_parent = identity(parent_fd)
     os.close(parent_fd)
-    moved = root / "moved"
+    moved = backup_root / "moved"
     parent.rename(moved)
     parent.symlink_to(moved, target_is_directory=True)
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    root_fd = os.open(backup_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        present, uninspectable = existing_backups(
+        present, failures = existing_backups(
             {destination: backup},
-            target=_target(root, root_fd),
+            signatures={destination: _signature_of(backup.lstat())},
+            target=_target(backup_root, root_fd),
             parent_identities={destination: expected_parent},
         )
     finally:
         os.close(root_fd)
     assert not present, "a backup under a substituted parent is never trusted"
-    assert uninspectable == (destination,), "the moved backup remains unresolved"
+    assert isinstance(failures[destination], (OSError, ValueError)), (
+        "the parent replacement's inspection failure is retained"
+    )
 
 
 def test_backup_inspection_distinguishes_missing_parent_from_basename(
-    tmp_path: pth.Path,
+    backup_root: pth.Path,
 ) -> None:
     """Only a missing basename below a verified parent counts as absent."""
-    root = tmp_path / "output"
-    root.mkdir()
-    valid_parent = root / "valid"
+    valid_parent = backup_root / "valid"
     valid_parent.mkdir()
-    missing_parent = root / "missing"
+    missing_parent = backup_root / "missing"
     missing_basename = valid_parent / "gone.backup"
     missing_ancestor_backup = missing_parent / "gone.backup"
     parent_fd = os.open(valid_parent, os.O_RDONLY | os.O_DIRECTORY)
     valid_identity = identity(parent_fd)
     os.close(parent_fd)
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    root_fd = os.open(backup_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        present, uninspectable = existing_backups(
+        present, failures = existing_backups(
             {
-                root / "valid" / "present.json": missing_basename,
-                root / "missing" / "missing.json": missing_ancestor_backup,
+                backup_root / "valid" / "present.json": missing_basename,
+                backup_root / "missing" / "missing.json": missing_ancestor_backup,
             },
-            target=_target(root, root_fd),
+            signatures={},
+            target=_target(backup_root, root_fd),
             parent_identities={
-                root / "valid" / "present.json": valid_identity,
-                root / "missing" / "missing.json": (
+                backup_root / "valid" / "present.json": valid_identity,
+                backup_root / "missing" / "missing.json": (
                     valid_identity[0],
                     valid_identity[1] + 1,
                 ),
@@ -85,6 +96,9 @@ def test_backup_inspection_distinguishes_missing_parent_from_basename(
     finally:
         os.close(root_fd)
     assert not present, "neither missing backup is reported as present"
-    assert uninspectable == (root / "missing" / "missing.json",), (
+    assert set(failures) == {backup_root / "missing" / "missing.json"}, (
         "a missing parent is unresolved while a verified missing basename is settled"
+    )
+    assert isinstance(failures[backup_root / "missing" / "missing.json"], OSError), (
+        "the changed parent is reported as an OS error"
     )

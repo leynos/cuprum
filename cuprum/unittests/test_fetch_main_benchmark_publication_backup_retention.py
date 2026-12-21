@@ -18,13 +18,19 @@ from contextlib import AbstractContextManager, contextmanager
 import pytest
 
 import benchmarks._archive_cleanup as cleanup_module
-from benchmarks._archive_cleanup import discard_backup, discard_backups
+from benchmarks._archive_cleanup import discard_backup
+from benchmarks._archive_durability import discard_settled_backups
 from benchmarks._archive_fs import (
     closing_descriptor,
     identity,
     operations_available,
 )
-from benchmarks._archive_state import _BackupOwner, _FileSignature, _signature_of
+from benchmarks._archive_state import (
+    _BackupOwner,
+    _FileSignature,
+    _PublishRecord,
+    _signature_of,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -229,42 +235,39 @@ def _refuse_parent(
     return fail_parent
 
 
-def _owners_for(
-    backups: dict[pth.Path, pth.Path],
-    parent: tuple[int, int],
-) -> dict[pth.Path, _BackupOwner]:
-    """Build backup owners for *backups* keyed by destination below *parent*."""
-    return {
-        destination: _BackupOwner(_signature_of(backup.lstat()), parent)
-        for destination, backup in backups.items()
-    }
-
-
 @pytest.fixture
-def backup_inventory(
-    tmp_path: pth.Path,
-) -> dict[pth.Path, pth.Path]:
-    """Create two destination-local backups for cleanup continuation tests."""
+def backup_record(tmp_path: pth.Path) -> _PublishRecord:
+    """Record two owned backups for cleanup continuation tests."""
     first = tmp_path / "first.backup"
     second = tmp_path / "second.backup"
     first.write_text("first", encoding="utf-8")
     second.write_text("second", encoding="utf-8")
-    return {
+    backups = {
         tmp_path / "first.json": first,
         tmp_path / "second.json": second,
     }
+    with _open_output_root(tmp_path) as output_fd:
+        parent = identity(output_fd)
+    return _PublishRecord(
+        backups=backups,
+        backup_signatures={
+            destination: _signature_of(backup.lstat())
+            for destination, backup in backups.items()
+        },
+        backup_parents=dict.fromkeys(backups, parent),
+    )
 
 
 @_ANCHORED_ONLY
-def test_discard_backups_continues_after_a_parent_lookup_failure(
+def test_settled_backup_cleanup_continues_after_parent_lookup_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
-    backup_inventory: dict[pth.Path, pth.Path],
+    backup_record: _PublishRecord,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """One unreadable backup parent must not strand the remaining backups."""
-    first_destination, first = next(iter(backup_inventory.items()))
-    _second_destination, second = list(backup_inventory.items())[1]
+    first_destination, first = next(iter(backup_record.backups.items()))
+    _second_destination, second = list(backup_record.backups.items())[1]
     real_open = cleanup_module.open_existing_parent
     monkeypatch.setattr(
         cleanup_module,
@@ -272,21 +275,24 @@ def test_discard_backups_continues_after_a_parent_lookup_failure(
         _refuse_parent(real_open, first),
     )
 
-    with _open_output_root(tmp_path) as output_fd:
-        owners = _owners_for(backup_inventory, identity(output_fd))
-        with caplog.at_level(logging.WARNING):
-            failed = discard_backups(
-                backup_inventory,
-                owners=owners,
-                output_fd=output_fd,
-                output_root=tmp_path,
-            )
+    with (
+        _open_output_root(tmp_path) as output_fd,
+        caplog.at_level(logging.WARNING),
+    ):
+        failed = discard_settled_backups(
+            backup_record,
+            output_fd=output_fd,
+            output_root=tmp_path,
+        )
 
     assert failed == {first_destination: first}, (
         "only the backup whose parent lookup failed must remain"
     )
     assert first.exists(), "the unreadable backup must be retained"
     assert not second.exists(), "the next backup must still be removed"
+    assert any(
+        record.name == discard_settled_backups.__module__ for record in caplog.records
+    ), "the cleanup caller must own the batch warning"
     reported = [record.getMessage() for record in caplog.records]
     detail = (
         "the original failure must name the backup, destination, and cause; "

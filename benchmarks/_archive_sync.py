@@ -52,33 +52,6 @@ def _sync_directory_descriptor(descriptor: int, *, directory: pth.Path) -> None:
         os.fsync(readable)
 
 
-def _sync_directory(directory: pth.Path) -> None:
-    """Sync *directory* so a completed rename is durable where supported.
-
-    Windows has no directory fsync and is skipped. On macOS, ``fsync`` does
-    not flush the drive cache; the guarantee is the strongest the platform's
-    file API offers, not an absolute power-loss guarantee.
-    """
-    if os.name == "nt":
-        return
-    descriptor = os.open(directory, _SYNC_OPEN_FLAGS)
-    with closing_descriptor(descriptor):
-        os.fsync(descriptor)
-
-
-def _sync_directories(directories: cabc.Iterable[pth.Path]) -> None:
-    """Sync each directory, deepest first.
-
-    Callers omit parents removed by the same pass before calling.
-    """
-    for directory in sorted(
-        set(directories),
-        key=lambda path: len(path.parts),
-        reverse=True,
-    ):
-        _sync_directory(directory)
-
-
 def _sync_verified_directory(
     root_fd: int,
     parts: cabc.Sequence[str],

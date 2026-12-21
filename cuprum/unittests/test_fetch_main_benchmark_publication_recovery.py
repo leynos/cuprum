@@ -17,7 +17,6 @@ import pytest
 
 import benchmarks._archive_backup_copy as backup_copy_module
 import benchmarks._archive_cleanup as cleanup_module
-import benchmarks._archive_manifests as manifests_module
 import benchmarks._archive_recovery as recovery_module
 from benchmarks._archive_ownership import leaf_signature as _real_leaf_signature
 from benchmarks._archive_restore import (
@@ -441,7 +440,10 @@ def test_inaccessible_backup_is_retained(
         ),
     )
 
-    monkeypatch.setattr(manifests_module, "open_existing_parent", _fail_backup_parent)
+    monkeypatch.setattr(
+        "benchmarks._archive_backup_inspection.open_existing_parent",
+        _fail_backup_parent,
+    )
 
     with pytest.raises(
         RollbackIncompleteError,
@@ -455,9 +457,11 @@ def test_inaccessible_backup_is_retained(
 
     # An uninspectable backup is never presented as confirmed present; the
     # destination stays unresolved so the operator is told to check it.
-    assert output_dir / "a.json" in excinfo.value.unresolved, (
-        "the uninspectable backup's destination must be reported unresolved"
-    )
+    assert output_dir / "a.json" in excinfo.value.unresolved, "backup unresolved"
+    assert any(
+        str(output_dir / "a.json") in failure and "backup parent unavailable" in failure
+        for failure in excinfo.value.failures
+    ), "the inspection error and destination must survive in the report"
     staging = _single_staging_dir(output_dir)
     unresolved = json.loads(
         (staging / "backup" / "unresolved.json").read_text(encoding="utf-8")
@@ -699,9 +703,12 @@ def _assert_unresolved_manifest(
 def _report_everything_uninspectable(
     backups: cabc.Mapping[pth.Path, pth.Path],
     **_kwargs: object,
-) -> tuple[dict[pth.Path, pth.Path], tuple[pth.Path, ...]]:
+) -> tuple[dict[pth.Path, pth.Path], dict[pth.Path, Exception]]:
     """Report no backup as confirmed present and all as uninspectable."""
-    return {}, tuple(backups)
+    return {}, {
+        destination: ValueError("backup intentionally uninspectable")
+        for destination in backups
+    }
 
 
 def test_uninspectable_backup_is_written_to_the_unresolved_manifest(
