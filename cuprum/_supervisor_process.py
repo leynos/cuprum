@@ -186,13 +186,8 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """
         self._record.start_cleanup(self._read_final)
 
-    async def wait_for_exit(self) -> int:
-        """Read the command's exit status without starting cleanup.
-
-        This is the query half of the handle: it reads the exit or final
-        record and publishes the status and usage, but leaves the supervisor
-        unreaped until :meth:`start_cleanup` or :meth:`wait` requests
-        settlement.
+    async def read_and_publish_exit(self) -> int:
+        """Read the exit channel and publish status without starting cleanup.
 
         Returns
         -------
@@ -200,13 +195,17 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             The command's recorded exit status.
         """
         if self._exit_task is None:
-            self._exit_task = asyncio.create_task(self._record.read_exit())
+            self._exit_task = asyncio.create_task(self._record.read_and_publish_exit())
         return await asyncio.shield(self._exit_task)
+
+    # The protocol-facing name remains the generic adapter to the explicit
+    # record-publication operation.
+    wait_for_exit = read_and_publish_exit
 
     @typ.override
     async def wait(self) -> int:
         """Await the command's exit and the supervisor's cleanup."""
-        exit_code = await self.wait_for_exit()
+        exit_code = await self.read_and_publish_exit()
         await settle_cleanup(self)
         return exit_code
 

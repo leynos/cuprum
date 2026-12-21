@@ -15,7 +15,8 @@ import contextlib
 import logging
 import typing as typ
 
-from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S, _retrieve_task_outcome
+from cuprum._fail_open_logging import _emit_record
 from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stream_release import (
@@ -52,8 +53,10 @@ def _report_abandoned_settlement(
     The record intentionally omits captured payloads and exception text: those
     belong to the caller's output, not to a bounded warning.
     """
-    logger.warning(
-        "reconciliation_abandoned_at_cleanup_allowance",
+    _emit_record(
+        logger,
+        logging.WARNING,
+        ("reconciliation_abandoned_at_cleanup_allowance", ()),
         extra={
             "cuprum_pid": pid,
             "cuprum_cleanup_allowance_s": allowance_s,
@@ -83,6 +86,46 @@ def _settlement_bound(execution: _SubprocessExecution) -> float:
     return max(_INCOMPLETE_CLEANUP_DRAIN_S, remaining)
 
 
+def _start_settle(
+    ctx: _CollectionContext,
+    reconcile: _Reconcile,
+    *,
+    preserve: bool = False,
+) -> asyncio.Task[_DrainPair]:
+    """Start the reconciliation, closing a parked writer's stdin when it ends.
+
+    The release lives here rather than at each return site because there are
+    several — a settlement that completes on the first wait, one that finishes
+    during the cleanup window, and one that is abandoned — and every one of them
+    can finish while `_cancel_stdin_writer` has already spent its budget on a
+    producer that is still parked. Wrapping the coroutine covers them once.
+
+    *preserve* is the caller's choice of drain context, not this helper's: the
+    routes that re-raise some other error settle without capturing, while the
+    collection-expiry route for a legacy policy keeps the text its
+    ``TimeoutExpired`` reports.
+
+    Returns
+    -------
+    asyncio.Task[_DrainPair]
+        The reconciliation task, which releases a parked writer before it
+        settles.
+    """
+    settle = asyncio.ensure_future(
+        _release_after_drain(
+            reconcile(
+                ctx.process,
+                ctx.execution,
+                ctx.tasks,
+                _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=preserve),
+            ),
+            ctx,
+        )
+    )
+    settle.add_done_callback(_retrieve_task_outcome)
+    return settle
+
+
 async def _reconcile_bounded(
     ctx: _CollectionContext,
     reconcile: _Reconcile,
@@ -98,17 +141,7 @@ async def _reconcile_bounded(
         be reported rather than awaited, and the recovery preserves the output
         either way.
     """
-    settle = asyncio.ensure_future(
-        _release_after_drain(
-            reconcile(
-                ctx.process,
-                ctx.execution,
-                ctx.tasks,
-                _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
-            ),
-            ctx,
-        )
-    )
+    settle = _start_settle(ctx, reconcile, preserve=True)
     timer = asyncio.ensure_future(asyncio.sleep(_settlement_bound(ctx.execution)))
     try:
         done, _ = await asyncio.wait(

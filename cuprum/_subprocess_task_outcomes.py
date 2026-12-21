@@ -77,17 +77,16 @@ class _StdinWriterLog:
         self.completed_at = _observation_clock(observation)()
 
 
+def _published_writer_failure(log: _StdinWriterLog | None) -> BaseException | None:
+    """Read the producer's failure even while its finalizer is running."""
+    return None if log is None else log.error
+
+
 def _stdin_writer_failure(task: asyncio.Task[object] | None) -> BaseException | None:
     """Return one monitored task's own failure, or ``None`` when it did not fail.
 
-    A task that is still running has not failed yet, and a cancelled one was
-    torn down rather than broken. Both conditions are checked before
-    :meth:`asyncio.Task.exception` is called, which would itself raise
-    :class:`asyncio.CancelledError` on a cancelled task — so the order here is
-    the contract, not a style choice.
-
-    The name predates the consumers it now also answers for; every monitored
-    task, stdin writer and stream reader alike, is asked the same question.
+    Check for completion and cancellation first. Reading the exception of a
+    cancelled writer or stream reader would itself raise ``CancelledError``.
 
     Parameters
     ----------
@@ -395,6 +394,7 @@ __all__ = [
     "_consumer_outcome",
     "_first_completion_failure",
     "_labelled_consumers",
+    "_published_writer_failure",
     "_stdin_writer_failure",
     "_wait_for_consumer_completion",
 ]

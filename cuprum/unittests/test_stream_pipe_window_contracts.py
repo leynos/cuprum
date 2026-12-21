@@ -199,23 +199,30 @@ def test_a_callback_that_finished_inside_the_window_restarts_it() -> None:
     )
 
 
-def test_a_callback_that_never_ran_leaves_the_window_alone() -> None:
-    """A drain whose window no callback touched still expires on schedule."""
+@pytest.mark.parametrize(
+    ("elapsed", "expected_remaining"),
+    [
+        pytest.param(0.0, _INCOMPLETE_CLEANUP_DRAIN_S, id="untouched"),
+        pytest.param(1.5, _INCOMPLETE_CLEANUP_DRAIN_S - 1.5, id="partly-elapsed"),
+        pytest.param(_INCOMPLETE_CLEANUP_DRAIN_S, 0.0, id="expiry-boundary"),
+    ],
+)
+def test_a_callback_that_never_ran_leaves_the_window_alone(
+    elapsed: float,
+    expected_remaining: float,
+) -> None:
+    """A drain whose window no callback touched keeps its exact deadline."""
+    settled = 100.0
+    clock = _ControlledClock(now=settled + elapsed)
+    activity = _LineActivity()
 
-    async def run_case() -> float | None:
-        """Evaluate the bound inside a running loop."""
-        await asyncio.sleep(0)
-        loop = asyncio.get_running_loop()
-        activity = _LineActivity()
-        settled = loop.time() - _INCOMPLETE_CLEANUP_DRAIN_S + 0.2
-        remaining, _preserve = _bound_for(activity, settled, loop.time)
-        return remaining
+    remaining, preserve = _bound_for(activity, settled, clock)
 
-    remaining = asyncio.run(run_case())
-
+    assert preserve is True, "an untouched pipe window must preserve the result"
     assert remaining is not None, "a settled drain must report a finite bound"
-    assert remaining < 0.5, (
-        f"an untouched window must keep its original deadline; got {remaining!r}"
+    assert remaining == pytest.approx(expected_remaining), (
+        "an untouched window must report the exact time left; expected "
+        f"{expected_remaining!r}, got {remaining!r}"
     )
 
 
@@ -275,7 +282,7 @@ def test_an_unproven_round_without_completion_expires_at_its_deadline() -> None:
     )
 
     started = 100.0
-    expired = started + _INCOMPLETE_CLEANUP_DRAIN_S + 0.01
+    expired = started + _INCOMPLETE_CLEANUP_DRAIN_S
     activity = _LineActivity()
     clock = _ControlledClock(now=expired)
     execution = types.SimpleNamespace(

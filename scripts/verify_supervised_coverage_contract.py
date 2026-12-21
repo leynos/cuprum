@@ -28,9 +28,7 @@ from supervised_contract_inherit import (
 from supervised_contract_inherit import (
     require as _require,
 )
-from supervised_contract_inherit import (
-    run_with_inherited_output,
-)
+from supervised_contract_inherit import run_with_inherited_output
 from supervised_contract_inherit import supervised_context as _context
 
 from cuprum import (
@@ -50,6 +48,7 @@ _TOLERANCE = 1e-9
 _FAILURE_STATUS = 7
 
 _CHILD = """
+import contextlib
 import json
 import os
 import select
@@ -74,6 +73,7 @@ if pid == 0:
         os._exit(0)
     while True:
         time.sleep(60)
+pidfd = os.pidfd_open(pid) if hasattr(os, "pidfd_open") else None
 os.close(ready_write)
 ready_timeout = float(os.environ.get("READINESS_TIMEOUT_S", "5.0"))
 ready, _, _ = select.select([ready_read], [], [], ready_timeout)
@@ -86,16 +86,20 @@ if ready_byte != b"1":
         reason = "worker exited before signalling readiness"
     else:
         reason = f"worker signalled unexpected readiness byte {ready_byte!r}"
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
+    with contextlib.suppress(ProcessLookupError):
+        if pidfd is None:
+            # An unreaped direct child's PID cannot be reused.
+            os.kill(pid, signal.SIGKILL)
+        else:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError):
         os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
+    if pidfd is not None:
+        os.close(pidfd)
     print(reason, file=sys.stderr, flush=True)
     raise SystemExit(1)
+if pidfd is not None:
+    os.close(pidfd)
 if os.environ.get("WRITE_REPORT") == "1":
     fmt = os.environ.get("GC_COVERAGE_FORMAT", "json")
     formats = {

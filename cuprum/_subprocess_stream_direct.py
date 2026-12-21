@@ -19,53 +19,14 @@ from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_stdin_reclaim import _retrieve_task_outcome
 from cuprum._subprocess_stream_settlement import (
     _abandon_settlement,
-    _release_after_drain,
+    _start_settle,
 )
-from cuprum._subprocess_wait import _drain_context
 
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_stream_reconcile import _Reconcile
     from cuprum._subprocess_wait_types import _CollectionContext, _DrainPair
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _start_settle(
-    ctx: _CollectionContext,
-    reconcile: _Reconcile,
-    *,
-    preserve: bool = False,
-) -> asyncio.Task[_DrainPair]:
-    """Start the reconciliation, closing a parked writer's stdin when it ends.
-
-    The release lives here rather than at each return site because there are
-    several — a settlement that completes on the first wait, one that finishes
-    during the cleanup window, and one that is abandoned — and every one of them
-    can finish while `_cancel_stdin_writer` has already spent its budget on a
-    producer that is still parked. Wrapping the coroutine covers them once.
-
-    *preserve* is the caller's choice of drain context, not this helper's: the
-    routes that re-raise some other error settle without capturing, while the
-    collection-expiry route for a legacy policy keeps the text its
-    ``TimeoutExpired`` reports.
-
-    Returns
-    -------
-    asyncio.Task[_DrainPair]
-        The reconciliation task, which releases a parked writer before it
-        settles.
-    """
-    return asyncio.ensure_future(
-        _release_after_drain(
-            reconcile(
-                ctx.process,
-                ctx.execution,
-                ctx.tasks,
-                _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=preserve),
-            ),
-            ctx,
-        )
-    )
 
 
 def _settled_or_cancelled(

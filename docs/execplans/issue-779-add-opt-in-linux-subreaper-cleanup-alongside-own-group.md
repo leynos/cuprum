@@ -2,10 +2,18 @@
 
 ## Status
 
-ACTIVE. Implementation is complete and published as draft PR #794 on branch
+ACTIVE. Implementation is complete and published as PR #794 on branch
 `issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group`. Delivery is
 waiting on hosted CI, the ExecPlan and original-issue assessments, and the
 formal review/merge loop.
+
+The [synchronous timeout fix](https://github.com/leynos/cuprum/pull/882) now
+sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
+883. It supersedes the earlier deferral of the cancellation-resistant
+`run_sync()` hook. The baseline logged timeout expiry without returning. The
+isolated direct and nested callback cases now verify timeout delivery and child
+reaping on both layers. The original review thread was resolved after
+publication. Remaining review work concerns the supervised layer.
 
 ## Conformance basis
 

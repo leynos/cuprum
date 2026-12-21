@@ -54,12 +54,39 @@ _CHILD = r"""
 trap '' TERM
 setsid sh -c 'echo "$$" > "$1"; exec sleep 60' sh "$WORKER_MARKER" &
 worker=$!
+worker_start=$(awk '{print $22}' "/proc/$worker/stat" 2>/dev/null || true)
 polls=${READINESS_POLLS:-100}
 interval=${READINESS_POLL_INTERVAL:-0.05}
 while [ ! -s "$WORKER_MARKER" ]; do
     if [ "$polls" -le 0 ]; then
         printf 'the bash worker did not signal readiness within its bound\n' >&2
-        kill -KILL "$worker" 2>/dev/null || true
+        if [ -n "$worker_start" ]; then
+            python3 - "$worker" "$worker_start" <<'PY'
+import os
+import select
+import signal
+import sys
+
+pid = int(sys.argv[1])
+expected_start = int(sys.argv[2])
+try:
+    pidfd = os.pidfd_open(pid)
+except ProcessLookupError:
+    raise SystemExit(0)
+try:
+    with open(f"/proc/{pid}/stat") as stat_file:
+        current_start = int(stat_file.read().rsplit(")", 1)[1].split()[19])
+    if current_start != expected_start:
+        raise SystemExit("worker identity changed before cleanup")
+    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
+    if not poller.poll(5000):
+        raise SystemExit("worker survived SIGKILL")
+finally:
+    os.close(pidfd)
+PY
+        fi
         wait "$worker" 2>/dev/null || true
         exit 1
     fi
