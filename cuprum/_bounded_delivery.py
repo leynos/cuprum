@@ -12,22 +12,23 @@ import collections
 import dataclasses as dc
 import threading
 import typing as typ
+from concurrent import futures
 
 from cuprum._delivery_admission import (
     _DELIVERY_POOL,
     _admits_payload,
+    _DeliveryCapacityError,
     _payload_size,
 )
 from cuprum._delivery_counters import _saturating_add
-from cuprum.echo_events import EchoStream
+from cuprum._delivery_settlement import _DeliverySettlement
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._delivery_admission import _WorkerPool
-    from cuprum._delivery_settlement import _DeliverySettlement
-    from cuprum._sink_lifecycle import _SinkBracket
     from cuprum._stream_drain_state import _RelayDiagnostics
+    from cuprum.echo_events import EchoStream
 
 _DELIVERY_DRAIN_GRACE_S = 0.25
 
@@ -123,7 +124,8 @@ class _DeliveryWorker:
     max_queued_bytes: int
     _queue: collections.deque[_DeliveryItem]
     _condition: threading.Condition
-    _thread: threading.Thread
+    _thread: threading.Thread | None
+    _pool: _WorkerPool
     _operation_lock: threading.Lock
     _queued_bytes: int
     _retained_bytes: int
@@ -134,7 +136,10 @@ class _DeliveryWorker:
     _failures: list[_DeliveryFailure]
     _undelivered_by_target: list[_UndeliveredBytes]
     _close_result: _DeliveryCloseResult | None
+    _budget: _DeliverySettlement
+    _drained: futures.Future[None]
     settlement: _DeliverySettlement | None
+    _startup: cabc.Callable[[], bool] | None
     _diagnostics_reported: bool
 
     def __init__(
@@ -143,6 +148,7 @@ class _DeliveryWorker:
         max_queued_bytes: int,
         *,
         pool: _WorkerPool = _DELIVERY_POOL,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> None:
         """Start one daemon worker for the resolved per-stream destinations."""
         self.destinations = dict(destinations)
@@ -160,8 +166,20 @@ class _DeliveryWorker:
         self._undelivered_by_target = []
         self._close_result = None
         self._diagnostics_reported = False
+        self._budget = _DeliverySettlement()
+        self._drained = futures.Future()
         self.settlement = None
-        self._thread = pool.start(self._run)
+        self._startup = startup
+        self._pool = pool
+        self._thread = None
+        if startup is None:
+            self.start()
+
+    def start(self) -> None:
+        """Admit the worker before opening or retaining queued work."""
+        with self._condition:
+            if self._thread is None and not self._closing:
+                self._thread = self._pool.start(self._run)
 
     @property
     def queued_bytes(self) -> int:
@@ -193,6 +211,10 @@ class _DeliveryWorker:
         byte_count = payload.source_bytes
         if byte_count == 0 and not payload.value:
             return 0
+        try:
+            self.start()
+        except _DeliveryCapacityError:
+            return payload.loss_bytes
         with self._condition:
             if self._disabled or self._closing:
                 self._add_undelivered(stream, payload.loss_bytes, diagnostics)
@@ -216,6 +238,9 @@ class _DeliveryWorker:
     @property
     def thread(self) -> threading.Thread:
         """Expose the owned thread for termination checks in controlled trials."""
+        if self._thread is None:
+            msg = "delivery worker has not started"
+            raise RuntimeError(msg)
         return self._thread
 
     def close(self, grace: float = _DELIVERY_DRAIN_GRACE_S) -> _DeliveryCloseResult:
@@ -225,17 +250,11 @@ class _DeliveryWorker:
                 return self._close_result
             self._closing = True
             self._condition.notify_all()
-        if self.settlement is None:
-            self.thread.join(grace)
-        else:
-            self.settlement.drained.wait(self.settlement.remaining(grace))
+        if self._thread is not None:
+            self._wait_drain(grace)
         with self._condition:
-            worker_stopped_early = self._active_item is not None
-            if (
-                not self.settlement.drained.is_set()
-                if self.settlement
-                else self.thread.is_alive()
-            ) or worker_stopped_early:
+            pending = self._thread is not None and not self._drained.done()
+            if pending or self._active_item is not None:
                 self._abandoned = True
                 if self._active_item is not None:
                     self._add_undelivered(
@@ -252,6 +271,14 @@ class _DeliveryWorker:
             )
             return self._close_result
 
+    def _wait_drain(self, grace: float) -> None:
+        """Share the drain allowance with any outstanding session close."""
+        remaining = self._budget.remaining(grace)
+        if self.settlement is None:
+            self.thread.join(remaining)
+        else:
+            self.settlement.drained.wait(remaining)
+
     def take_close_result(self) -> _DeliveryCloseResult | None:
         """Return close diagnostics once, after close has completed."""
         with self._condition:
@@ -263,8 +290,12 @@ class _DeliveryWorker:
     def _run(self) -> None:
         """Write queued items in FIFO order until close or permanent failure."""
         try:
-            self._drain()
+            if self._startup is None or self._startup():
+                self._startup = None
+                self._drain()
         finally:
+            self._startup = None
+            self._drained.set_result(None)
             if self.settlement is not None:
                 self.settlement.run()
 
@@ -363,33 +394,3 @@ class _DeliveryWorker:
     def _undelivered_snapshot(self) -> tuple[_UndeliveredBytes, ...]:
         """Return stable queue order for result and event emission."""
         return tuple(self._undelivered_by_target)
-
-
-def _new_delivery_worker(
-    delivery: BoundedDelivery,
-    stdout_destination: _DeliveryDestination,
-    stderr_destination: _DeliveryDestination,
-    *,
-    bracket: _SinkBracket,
-) -> _DeliveryWorker:
-    """Build the shared worker from enabled options and resolved sinks.
-
-    Command and pipeline setup own destination resolution, disabled-option
-    handling, and setup-failure cleanup. This helper centralizes only the
-    worker's common stream mapping and byte-capacity construction.
-
-    Returns
-    -------
-    _DeliveryWorker
-        The run-owned worker configured for the resolved stream destinations.
-    """
-    worker = _DeliveryWorker(
-        destinations={
-            EchoStream.STDOUT: stdout_destination,
-            EchoStream.STDERR: stderr_destination,
-        },
-        max_queued_bytes=delivery.max_queued_bytes,
-    )
-    worker._operation_lock = bracket.writer_lock
-    bracket.attach_worker(worker)
-    return worker

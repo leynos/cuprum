@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import typing as typ
 
 from cuprum._bounded_delivery import (
@@ -10,7 +9,8 @@ from cuprum._bounded_delivery import (
     _DeliveryPayload,
     _DeliveryWorker,
 )
-from cuprum._daemon_thread import _await_daemon_thread
+from cuprum._delivery_drain import _drain_delivery
+from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum.echo_events import (
     EchoErrorCategory,
     EchoEvent,
@@ -32,7 +32,14 @@ async def _close_delivery_worker(
     if worker is None:
         return ()
     grace = _DELIVERY_DRAIN_GRACE_S if drain_grace_s is None else drain_grace_s
-    await _await_daemon_thread(functools.partial(worker.close, grace))
+    return await _shielded_cleanup(_settle_delivery(worker, grace))
+
+
+async def _settle_delivery(
+    worker: _DeliveryWorker, grace: float
+) -> tuple[RelayFallback, ...]:
+    """Publish loss before propagating cancellation to the caller."""
+    await _drain_delivery(worker, grace)
     result = worker.take_close_result()
     if result is None:
         return ()

@@ -10369,8 +10369,10 @@ shared byte-bounded FIFO and its daemon worker; `_command_execution_config.py`
 and `_pipeline_config.py` resolve destinations and retain setup ownership;
 `_delivery_lifecycle.py` closes the worker and publishes loop-side diagnostics;
 and `_sink_lifecycle.py` serializes presentation-session close after active
-writes. `_daemon_thread.py` bridges only these bounded teardown operations
-without depending on the event loop's shared default executor. See
+writes. `_delivery_drain.py` waits on the original worker's completion future
+without starting another thread or using the default executor. The worker also
+owns deferred opening through `_delivery_startup.py`, and `_bounded_opening.py`
+coordinates that transfer at the spawn boundary. See
 [ADR-025](adrs/adr-0025-bounded-output-delivery.md) for the queue, loss, and
 shutdown contract.
 

@@ -378,8 +378,8 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         sink.release_all()
         if not self._closed:
             worker.close(grace=1.0)
-        worker._thread.join(timeout=1.0)
-        assert not worker._thread.is_alive(), (
+        worker.thread.join(timeout=1.0)
+        assert not worker.thread.is_alive(), (
             "state-machine cleanup must not leave a delivery thread running"
         )
 

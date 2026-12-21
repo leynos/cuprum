@@ -6,8 +6,9 @@ import functools
 import sys
 import typing as typ
 
-from cuprum._bounded_delivery import _DeliveryWorker, _new_delivery_worker
 from cuprum._bounded_encoding import _reject_unsupported_bounded_captures
+from cuprum._bounded_opening import _has_presentation
+from cuprum._delivery_factory import _new_delivery_worker
 from cuprum._delivery_lifecycle import _queue_idle_diagnostic
 from cuprum._idle_diagnostic import _idle_subject
 from cuprum._idle_heartbeat import _build_idle_monitor, _IdleSinkConfig
@@ -19,6 +20,7 @@ from cuprum.sh.stdio_rules import _reject_contested_stdin
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum._command_internals import _ExecutionState
     from cuprum._idle_heartbeat import _IdleMonitor
     from cuprum._pipeline_types import _StageObservation
@@ -91,7 +93,7 @@ def _build_subprocess_execution(
     delivery = state.output.delivery
     delivery_worker = (
         None
-        if delivery is None
+        if delivery is None or not _has_presentation(state.output)
         else _new_delivery_worker(
             delivery,
             stdout_destination,
@@ -112,6 +114,7 @@ def _build_subprocess_execution(
             max_line_chars=state.output.max_line_chars,
             broken_pipe_policy=state.output.resolved_broken_pipe_policy,
             sink_session=sink_bracket.session,
+            presentation=sink_bracket,
             timeout=state.timeout,
             observation=observation,
             stdio=_resolve_stdio(state.stdin_data, state.output),
@@ -130,15 +133,22 @@ def _build_subprocess_execution(
             relay_diagnostics=relay_diagnostics,
         )
     except BaseException as run_error:
-        if delivery_worker is not None:
-            try:
-                delivery_worker.close(grace=0.0)
-            except BaseException as close_error:  # ruff: ignore[blind-except] - preserve the setup error.
-                run_error.add_note(
-                    "Output delivery worker cleanup also failed "
-                    f"({type(close_error).__name__})."
-                )
+        _close_failed_setup(delivery_worker, run_error)
         raise
+
+
+def _close_failed_setup(
+    delivery_worker: _DeliveryWorker | None, run_error: BaseException
+) -> None:
+    """Retain the preparation failure if worker rollback also fails."""
+    if delivery_worker is not None:
+        try:
+            delivery_worker.close(grace=0.0)
+        except BaseException as close_error:  # ruff: ignore[blind-except] - preserve the setup error.
+            run_error.add_note(
+                "Output delivery worker cleanup also failed "
+                f"({type(close_error).__name__})."
+            )
 
 
 def _build_delivery_diagnostics(

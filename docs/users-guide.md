@@ -3790,21 +3790,27 @@ loop enqueues them. Any queued output discarded after a worker failure is also
 reported as `UNDELIVERED`.
 
 The interpreter shares 16 delivery worker slots across concurrent runs. When
-they are occupied, bounded setup raises `RuntimeError` before spawning. An
-abandoned writer holds its slot until the thread exits. The source-byte limit
-also bounds the number of waiting items. A separate retained-size check can
-reject expanded text. Results retain one loss record per stream, category and
-drain even if an echo observer sees many dropped chunks. If a text decoder
-buffers more than one read of incomplete input (normally 64 KiB), bounded
-delivery reports `DROPPED` and stops mirroring that stream. Capture continues.
+they are occupied, required bounded sink setup raises `RuntimeError` before
+spawning. An abandoned writer holds its slot until the thread exits. The
+source-byte limit also bounds the number of waiting items. A separate
+retained-size check can reject expanded text. Results retain one loss record
+per stream, category and drain even if an echo observer sees many dropped
+chunks. If a text decoder buffers more than one read of incomplete input
+(normally 64 KiB), bounded delivery reports `DROPPED` and stops mirroring that
+stream. Capture continues.
 
-The opening frame is the exception. A session writes and flushes its group
-opening before the child starts, on the task that opens the run, so it is
-already written when the session is returned. Bounded delivery does not move
-that write to its worker: the run cannot start until the frame has reached the
-destination. A destination whose reader has stalled therefore delays the start
-of the run even with bounded delivery; the worker covers the output written
-after the child starts.
+Bounded opening, including framing and flushes, runs on the admitted delivery
+worker before child creation. It consumes the same execution clock as spawn and
+collection. If opening expires or is cancelled, no child is created. A late
+opening belongs to that worker, which closes its session exactly once after the
+opening operation returns. An already entered sink operation can produce
+effects after public completion. Keep caller-owned destinations usable until
+eventual finalization. A permanently blocked operation retains its worker slot
+indefinitely.
+
+A run with no sink starts its delivery worker only when it has presentation
+data. Exhaustion then drops optional presentation and preserves capture.
+Capture-only runs with no sink or idle presentation use no worker.
 
 The same guarantees apply to `SafeCmd.lines()`: delivery setup is deferred
 until iteration begins, and its worker closes before the final result is

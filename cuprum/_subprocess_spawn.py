@@ -65,6 +65,7 @@ if typ.TYPE_CHECKING:
     from cuprum._constants import PipeStream
     from cuprum._idle_heartbeat import _IdleMonitor
     from cuprum._pipeline_types import _StageObservation
+    from cuprum._sink_lifecycle import _SinkBracket
     from cuprum._stdio_plan import _ResolvedStdio
     from cuprum._stream_drain_state import _RelayDiagnostics
     from cuprum.capture_policy import CapturePolicy
@@ -134,6 +135,7 @@ class _SubprocessExecution:
     broken_pipe_policy: BrokenPipePolicy = BrokenPipePolicy.STRICT
     # Monotonic reference the per-line ``at`` stamps are measured from; taken
     # once at spawn so every line of a run shares one time base.
+    presentation: _SinkBracket | None = None
     started_at: float = 0.0
     idle: _IdleMonitor | None = None
     delivery_worker: _DeliveryWorker | None = None
@@ -250,6 +252,9 @@ async def _start_owned_process(
     # Left at its ``0.0`` default, every ``at`` would be the machine's monotonic
     # uptime rather than seconds since this command started. Stamping the bundle
     # reads no clock, so it does not disturb the caller's sampling order.
+    from cuprum._bounded_opening import _prepare_execution_presentation
+
+    execution = await _prepare_execution_presentation(execution, started_at)
     stamped = dc.replace(execution, started_at=started_at)
     process = await _spawn_subprocess(stamped)
     try:

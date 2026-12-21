@@ -27,6 +27,7 @@ import typing as typ
 
 import pytest
 
+from cuprum._bounded_delivery import _DeliveryWorker
 from cuprum._capture_decode import _DecodeSettings
 from cuprum._capture_file import _FileAccumulator
 from cuprum._capture_types import CaptureFinal, CaptureSinkRegistry
@@ -43,12 +44,13 @@ from cuprum._pipeline_records import (
 )
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.capture_policy import FileBackedCapture
+from cuprum.events import TerminalOutcome
 from cuprum.sh import ExecutionContext
+from cuprum.sinks import SessionOutcome
 
 if typ.TYPE_CHECKING:
     import pathlib
 
-    from cuprum.sinks import SessionOutcome
 
 _TEXT = _DecodeSettings(encoding="utf-8", errors="strict", capture_bytes=False)
 # A spill threshold of one byte makes the first absorb cross it, so the test
@@ -341,7 +343,15 @@ def test_a_cancellation_during_a_bounded_session_close_still_releases_the_sink(
             "the cancelled teardown must leave no spill file behind"
         )
 
-    asyncio.run(run())
+    worker = _DeliveryWorker({}, 1)
+    bracket.attach_worker(worker)
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+        bracket.close_bounded(outcome=SessionOutcome(outcome=TerminalOutcome.CANCELLED))
+        worker.thread.join(2)
+    assert not worker.thread.is_alive(), "the session owner must exit after release"
 
 
 def _entries(directory: pathlib.Path) -> list[pathlib.Path]:

@@ -105,6 +105,13 @@ source inspection leaves prerelease execution outstanding.
   Saturate source counters and stop a bounded mirror beyond one pending read.
   The focused diagnostics and truncation tests passed (37 cases).
 
+- 2026-12-21. M2 focused regression suite passed 95 tests, including public
+  synchronous opening expiry for commands and pipelines, late retirement,
+  cancellation and routing-property failure. Opening and stream routing are
+  performed by the original worker. Preparation remains synchronous by
+  recording a pending opening and deferring its admitted start to spawn. Full
+  milestone gates and remaining lifecycle coverage are outstanding.
+
 ## Decision log
 
 - 2026-12-21. Bring the worker-to-bracket handoff forward from M2 to M1.

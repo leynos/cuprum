@@ -17,6 +17,8 @@ from cuprum.unittests._sink_test_support import BlockedSink, RecordingSink
 from tests.helpers.catalogue import python_catalogue
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum.program import Program
     from cuprum.sh import CommandResult, SafeCmd
@@ -155,9 +157,11 @@ def test_handle_spawn_failure_closes_prepared_delivery_worker(
     def record_worker_creation(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
+        *,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Keep a reference to the real worker created during preparation."""
-        worker = original_worker(destinations, max_queued_bytes)
+        worker = original_worker(destinations, max_queued_bytes, startup=startup)
         created_workers.append(worker)
         return worker
 
@@ -187,6 +191,9 @@ def test_handle_spawn_failure_closes_prepared_delivery_worker(
 
     assert exc_info.value is run_error
     assert len(created_workers) == 1
-    created_workers[0]._thread.join(timeout=1.0)
-    assert not created_workers[0]._thread.is_alive()
-    assert sink.last_session.closed == 1
+    assert created_workers[0]._thread is None, (
+        "failed preparation must not start a worker"
+    )
+    assert sink.opened == 0, (
+        "spawn failure before initialization must leave the sink unopened"
+    )

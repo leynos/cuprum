@@ -29,8 +29,8 @@ def test_abandonment_retains_capacity_until_actual_exit() -> None:
     finally:
         sink.release.set()
         worker.close()
-        worker._thread.join(2)
-    assert not worker._thread.is_alive(), "the worker must exit after release"
+        worker.thread.join(2)
+    assert not worker.thread.is_alive(), "the worker must exit after release"
     replacement = _DeliveryWorker(routes, 1, pool=pool)
     replacement.close()
 

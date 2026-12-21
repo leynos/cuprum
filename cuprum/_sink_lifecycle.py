@@ -9,13 +9,17 @@ import threading
 import typing as typ
 
 from cuprum._bounded_delivery import _DELIVERY_DRAIN_GRACE_S, _DeliveryWorker
-from cuprum._daemon_thread import _await_daemon_thread
-from cuprum._delivery_settlement import _DeliverySettlement
+from cuprum._bounded_opening import _BoundedOpening
+from cuprum._sink_session_operations import (
+    _close_owned_session,
+    _close_sink_session,
+    _open_sink_session,
+)
 from cuprum.events import TerminalOutcome
 from cuprum.sinks import base as sinks
-from cuprum.sinks.github_actions import _wait_for_annotations
 
 if typ.TYPE_CHECKING:
+    from cuprum._delivery_settlement import _DeliverySettlement
     from cuprum._result_types import _AnyCommandResult
     from cuprum.sh import SafeCmd
 
@@ -61,6 +65,10 @@ class _SinkBracket:
     """
 
     session: sinks.OutputSession | None
+    opening: _BoundedOpening | None = dc.field(default=None, init=False)
+    routes: tuple[tuple[object, typ.IO[str]], ...] | None = dc.field(
+        default=None, init=False
+    )
     _worker: _DeliveryWorker | None = dc.field(default=None, init=False, repr=False)
     bounded_delivery: bool = False
     delivery_grace_s: float | None = None
@@ -140,14 +148,20 @@ class _SinkBracket:
             self._opened = True
             self.bounded_delivery = bounded_delivery
             self.delivery_grace_s = delivery_grace_s
+        if bounded_delivery and sink is not None:
+            self.opening = _BoundedOpening(sink, start)
+            return
         session = _open_sink_session(sink, start)
         with self._state_lock:
             self.session = session
 
     def attach_worker(self, worker: _DeliveryWorker) -> None:
         """Keep this session's terminal operations on its charged worker."""
+        self._worker = worker
+        if self.opening is not None:
+            self.opening.worker = worker
         if self.session is not None:
-            worker.settlement = _DeliverySettlement()
+            worker.settlement = worker._budget
             self._worker = worker
 
     def resolve_destination(self, fallback: typ.IO[str]) -> typ.IO[str]:
@@ -168,6 +182,11 @@ class _SinkBracket:
         typ.IO[str]
             The session's log destination, or *fallback*.
         """
+        if self.routes is not None:
+            return next(
+                (target for source, target in self.routes if source is fallback),
+                fallback,
+            )
         session = self.session
         if session is None or getattr(session, "redirects_echo", True) is False:
             return fallback
@@ -181,6 +200,9 @@ class _SinkBracket:
         outcome : sinks.SessionOutcome
             The terminal report for the run.
         """
+        if self.opening is not None:
+            self.opening.abandon()
+            return
         if self._worker is not None:
             self.close_bounded(outcome=outcome)
             return
@@ -204,9 +226,8 @@ class _SinkBracket:
             if settlement is not None:
                 await settlement.await_close(allowance)
             return
-        await _await_daemon_thread(
-            functools.partial(self.close_bounded, outcome=outcome),
-        )
+        msg = "a bounded session requires an admitted worker owner"
+        raise RuntimeError(msg)
 
     def close_bounded(
         self,
@@ -221,36 +242,9 @@ class _SinkBracket:
             if settlement is not None:
                 settlement.wait_close(allowance)
             return
-        session = self._take_session()
-        if session is None:
-            return
-
-        self._close_unattached(session, outcome, grace)
-
-    def _close_unattached(
-        self,
-        session: sinks.OutputSession,
-        outcome: sinks.SessionOutcome,
-        grace: float | None,
-    ) -> None:
-        """Handle a setup failure before the delivery worker was attached."""
-        finished = threading.Event()
-        close_errors: list[BaseException] = []
-        try:
-            closer = threading.Thread(
-                target=self._close_after_active_write,
-                args=(session, outcome, finished, close_errors),
-                name="cuprum-output-session-close",
-                daemon=True,
-            )
-            closer.start()
-        except BaseException:
-            with self._state_lock:
-                self.session = session
-            raise
-        wait_s = self._close_grace(grace)
-        if finished.wait(wait_s) and close_errors:
-            raise close_errors[0]
+        if self.session is not None:
+            msg = "a bounded session requires an admitted worker owner"
+            raise RuntimeError(msg)
 
     def _request_close(
         self, outcome: sinks.SessionOutcome, grace: float
@@ -273,69 +267,6 @@ class _SinkBracket:
         if grace is None:
             grace = self.delivery_grace_s
         return _DELIVERY_DRAIN_GRACE_S if grace is None else grace
-
-    def _close_after_active_write(
-        self,
-        session: sinks.OutputSession,
-        outcome: sinks.SessionOutcome,
-        finished: threading.Event,
-        close_errors: list[BaseException],
-    ) -> None:
-        """Serialize session close after writes and report any close failure."""
-        try:
-            with self.writer_lock:
-                _close_sink_session(session, outcome=outcome)
-        except BaseException as close_error:  # ruff: ignore[blind-except] - report every daemon close failure.
-            close_errors.append(close_error)
-        finally:
-            finished.set()
-
-
-def _open_sink_session(
-    sink: sinks.OutputSink | None,
-    start: sinks.SessionStart,
-) -> sinks.OutputSession | None:
-    """Open the presentation sink's session for this run, if any.
-
-    Framing is the adapter's own business and is complete by the time it
-    returns: the session's log destination is written before the subprocess
-    starts, so child output can never appear above the adapter's opening
-    frame. An adapter that declines activation returns ``None`` and the run
-    keeps the plain destinations; there is no state to unwind in that case.
-
-    Returns
-    -------
-    sinks.OutputSession | None
-        The active session, or ``None`` when no sink is configured or the
-        adapter declines activation.
-    """
-    if sink is None:
-        return None
-    return sink.open_session(start)
-
-
-def _close_sink_session(
-    session: sinks.OutputSession | None,
-    *,
-    outcome: sinks.SessionOutcome,
-) -> None:
-    """Finalize a presentation-sink session on any terminal path.
-
-    Called during shielded cleanup so cancellation cannot abandon the close
-    part-way. The adapter's ``close`` is idempotent by protocol, so a caller
-    that inspects the result after the run cannot double-finalize the session.
-    """
-    if session is None:
-        return
-    session.close(outcome)
-
-
-def _close_owned_session(
-    session: sinks.OutputSession, outcome: sinks.SessionOutcome
-) -> None:
-    """Keep the original worker charged through deferred annotation publication."""
-    _close_sink_session(session, outcome=outcome)
-    _wait_for_annotations(session)
 
 
 def _outcome_for_result(result: _AnyCommandResult) -> sinks.SessionOutcome:

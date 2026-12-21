@@ -18,6 +18,7 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
+from cuprum._bounded_opening import _prepare_execution_presentation
 from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._line_hook_chaining import _chain_line_hooks
 from cuprum._line_stream.line_queue import (
@@ -125,6 +126,7 @@ async def _start_line_stream_run(
     # every ``at`` would be the machine's monotonic uptime rather than seconds
     # since this command started.
     started_at = execution.observation.monotonic_clock()
+    execution = await _prepare_execution_presentation(execution, started_at)
     execution = dc.replace(execution, started_at=started_at)
     process = await _spawn_subprocess(execution)
     return await _start_or_abandon(_StartProgress(process), execution, setup)

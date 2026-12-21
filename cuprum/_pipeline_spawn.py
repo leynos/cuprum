@@ -149,7 +149,11 @@ async def _spawn_pipeline_stages(
         # stamps subtract this reference from that same callable: a reference
         # taken from a different clock would make each stamp a difference
         # between two clocks rather than an elapsed time.
-        resources.started_at.append(observation.monotonic_clock())
+        resources.started_at.append(
+            config.presentation_started_at
+            if idx == 0 and config.presentation_started_at is not None
+            else observation.monotonic_clock()
+        )
         resources.wall_clock_started_at.append(observation.wall_clock())
         stream_fds = _get_stage_stream_fds(
             idx,
@@ -265,6 +269,17 @@ async def _spawn_pipeline_processes(
     if observations is None:
         observations = _build_spawn_observations(parts, config)
 
+    from cuprum._bounded_opening import _prepare_presentation
+
+    if config.sink_bracket.bounded_delivery:
+        started_at = observations[0].monotonic_clock()
+        await _prepare_presentation(
+            config.sink_bracket,
+            config.timeout,
+            started_at,
+            observations[0].monotonic_clock,
+        )
+        config = dc.replace(config, presentation_started_at=started_at)
     resources = _SpawnedPipelineStages()
     try:
         await _spawn_pipeline_stages(resources, observations, config)

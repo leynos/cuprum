@@ -13,6 +13,7 @@ import threading
 import time
 import typing as typ
 
+from cuprum._bounded_delivery import _DeliveryWorker
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.sinks._github_actions_lease import _StopCommandLeases
 from cuprum.unittests.test_sinks_github_actions_lease_lifecycle import _GatedLog
@@ -78,6 +79,8 @@ def test_bounded_delivery_two_holders_finish_after_grace(
         bounded_delivery=True,
         delivery_grace_s=0.05,
     )
+    first_bracket.attach_worker(_DeliveryWorker({}, 128))
+    second_bracket.attach_worker(_DeliveryWorker({}, 128))
     log.block_on(f"::{first.stop_token}::\n")
 
     first_bracket.close_bounded(outcome=_failure())
@@ -139,6 +142,7 @@ def test_bounded_delivery_close_finishes_after_its_grace() -> None:
     )
 
     started = time.monotonic()
+    bracket.attach_worker(_DeliveryWorker({}, 128))
     bracket.close_bounded(outcome=_success())
     elapsed = time.monotonic() - started
 

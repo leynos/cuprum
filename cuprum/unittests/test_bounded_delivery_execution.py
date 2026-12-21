@@ -28,6 +28,8 @@ from tests.helpers.catalogue import python_catalogue
 from tests.helpers.timeouts import started_pids, wait_for_process_death
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum.echo_events import EchoEvent
     from cuprum.events import ExecEvent
@@ -197,9 +199,11 @@ def test_failed_execution_bundle_build_closes_delivery_worker(
     def record_worker_creation(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
+        *,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record worker ownership while preserving its real thread lifecycle."""
-        worker = original_worker(destinations, max_queued_bytes)
+        worker = original_worker(destinations, max_queued_bytes, startup=startup)
         created_workers.append(worker)
         return worker
 
@@ -233,8 +237,9 @@ def test_failed_execution_bundle_build_closes_delivery_worker(
     assert exc_info.value is run_error
     assert len(created_workers) == 1
     assert created_workers[0]._closing
-    created_workers[0]._thread.join(timeout=1.0)
-    assert not created_workers[0]._thread.is_alive()
+    assert created_workers[0]._thread is None, (
+        "failed preparation must not start a worker"
+    )
     assert not scenario.sink.started.is_set()
 
 
@@ -250,9 +255,11 @@ def test_failed_pipeline_config_build_closes_delivery_worker_and_sink(
     def record_worker_creation(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
+        *,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record the pipeline worker while retaining its real lifecycle."""
-        worker = original_worker(destinations, max_queued_bytes)
+        worker = original_worker(destinations, max_queued_bytes, startup=startup)
         created_workers.append(worker)
         return worker
 
@@ -283,11 +290,10 @@ def test_failed_pipeline_config_build_closes_delivery_worker_and_sink(
     assert exc_info.value is run_error
     assert len(created_workers) == 1
     assert created_workers[0]._closing
-    created_workers[0]._thread.join(timeout=1.0)
-    assert not created_workers[0]._thread.is_alive()
-    assert sink.last_session.closed_event.wait(timeout=1.0)
-    assert sink.last_session.closed == 1
-    assert sink.recorded_outcome.outcome is TerminalOutcome.ERROR
+    assert created_workers[0]._thread is None, (
+        "failed preparation must not start a worker"
+    )
+    assert sink.opened == 0, "failed preparation must not open the sink"
 
 
 def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:

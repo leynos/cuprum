@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import io
 import threading
 import typing as typ
 
@@ -75,6 +76,16 @@ def test_sink_session_close_bypasses_a_saturated_default_executor() -> None:
         bounded_delivery=True,
         delivery_grace_s=0.02,
     )
+    import time
+
+    from cuprum._bounded_delivery import BoundedDelivery
+    from cuprum._bounded_opening import _prepare_presentation
+    from cuprum._delivery_factory import _new_delivery_worker
+
+    _new_delivery_worker(
+        BoundedDelivery(128), io.StringIO(), io.StringIO(), bracket=bracket
+    )
+    asyncio.run(_prepare_presentation(bracket, None, time.monotonic(), time.monotonic))
     outcome = SessionOutcome(outcome=TerminalOutcome.EXIT_ZERO, exit_code=0)
 
     asyncio.run(

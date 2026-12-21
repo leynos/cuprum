@@ -284,15 +284,15 @@ def test_close_abandons_a_blocked_daemon_after_the_drain_grace() -> None:
     elapsed = time.monotonic() - started_at
 
     assert elapsed < 0.5
-    assert worker._thread.daemon is True
-    assert worker._thread.name == "cuprum-output-delivery"
-    assert worker._thread.is_alive()
+    assert worker.thread.daemon is True
+    assert worker.thread.name == "cuprum-output-delivery"
+    assert worker.thread.is_alive()
     assert tuple(
         (item.stream, item.byte_count) for item in result.undelivered_bytes
     ) == ((EchoStream.STDOUT, 2), (EchoStream.STDERR, 3))
     sink.release.set()
-    worker._thread.join(timeout=1)
-    assert not worker._thread.is_alive()
+    worker.thread.join(timeout=1)
+    assert not worker.thread.is_alive()
 
 
 def test_bounded_delivery_is_keyword_only_and_exported_from_both_packages() -> None:

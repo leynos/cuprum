@@ -17,6 +17,10 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
+class _DeliveryCapacityError(RuntimeError):
+    """The interpreter-wide presentation worker capacity is exhausted."""
+
+
 class _WorkerPool:
     """Reserve before construction and reclaim only after confirmed thread exit."""
 
@@ -30,7 +34,7 @@ class _WorkerPool:
         """Charge a daemon before construction, including during startup."""
         if not self._try_reserve():
             msg = "bounded presentation worker capacity exhausted"
-            raise RuntimeError(msg)
+            raise _DeliveryCapacityError(msg)
         try:
             thread = threading.Thread(
                 target=target,

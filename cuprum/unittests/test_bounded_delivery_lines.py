@@ -17,6 +17,8 @@ from tests.helpers.catalogue import build_python_catalogue_env
 from tests.helpers.timeouts import started_pids, wait_for_process_death
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum.echo_events import EchoEvent
     from cuprum.events import ExecEvent
@@ -36,10 +38,12 @@ def test_lines_defers_delivery_setup_until_iteration(
     def record_worker_creation(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
+        *,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record worker ownership while preserving its actual behaviour."""
         created_workers.append(True)
-        return original_worker(destinations, max_queued_bytes)
+        return original_worker(destinations, max_queued_bytes, startup=startup)
 
     monkeypatch.setattr(
         bounded_delivery,
@@ -76,7 +80,7 @@ def test_lines_defers_delivery_setup_until_iteration(
     with scoped(ScopeConfig(allowlist=frozenset([runtime.program]))):
         asyncio.run(consume_started_stream())
 
-    assert created_workers == [True]
+    assert not created_workers, "capture-only iteration needs no worker"
 
 
 async def _consume_blocked_line_stream(

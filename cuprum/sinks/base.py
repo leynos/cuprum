@@ -86,8 +86,8 @@ class OutputSession(typ.Protocol):
     Implementations keep their framing state here and remain safe for the
     serialized single-writer use the execution layer guarantees. Without
     bounded delivery, child-output and control writes run from the run task.
-    With bounded delivery, child-output writes run on its worker and session
-    close runs on a daemon finalizer; a shared per-run lock keeps them ordered.
+    With bounded delivery, opening, child-output writes and session
+    close run on the original daemon worker, which keeps them ordered.
 
     An adapter emits its opening framing as the session is constructed, so it
     is already written when :meth:`OutputSink.open_session` returns; the

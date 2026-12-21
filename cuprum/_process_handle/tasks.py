@@ -260,7 +260,16 @@ async def _start_handle_run(
         Whatever the ``start`` emission or the task attachment raised, once the
         child has been terminated and reaped.
     """  # ruff: ignore[docstring-extraneous-exception] - the guard re-raises whatever the emission or the attachment raised
+    from cuprum._bounded_opening import _prepare_execution_presentation
+
     start = _sample_handle_start(execution)
+    initialized = await _prepare_execution_presentation(
+        dc.replace(start.execution, timeout=default_timeout),
+        start.started_at,
+    )
+    start = dc.replace(
+        start, execution=dc.replace(initialized, timeout=execution.timeout)
+    )
     process = await _spawn_subprocess(start.execution)
     ownership = await _announce_and_attach(process, start.execution, live)
     return _HandleRun(

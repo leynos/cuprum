@@ -12,10 +12,17 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from cuprum._bounded_delivery import (
+    _DELIVERY_DRAIN_GRACE_S,
+    _DeliveryCloseResult,
+    _DeliveryWorker,
+)
 from cuprum.events import TerminalOutcome
 from cuprum.unittests._sink_test_support import RecordingSession
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._sink_lifecycle import _SinkBracket
     from cuprum.sh import CommandResult
     from cuprum.sinks import SessionOutcome
@@ -33,21 +40,21 @@ class _StubObservation:
         self.terminals.append(outcome)
 
 
-@dc.dataclass(slots=True)
-class _RecordingWorker:
-    """Record the delivery-worker close beside the session close."""
+class _RecordingWorker(_DeliveryWorker):
+    """Record actual delivery settlement on an admitted daemon owner."""
 
-    order: list[str]
-    closed: int = 0
+    def __init__(self, order: list[str], startup: cabc.Callable[[], bool]) -> None:
+        """Retain the model's ordering log around the production worker."""
+        self.order = order
+        self.closed = 0
+        super().__init__({}, 1, startup=startup)
 
-    def close(self, grace: float) -> None:
-        """Record a close request made on the cleanup thread."""
-        del grace
-        self.closed += 1
-        self.order.append("delivery")
-
-    def take_close_result(self) -> None:
-        """Report no deferred delivery diagnostics."""
+    def close(self, grace: float = _DELIVERY_DRAIN_GRACE_S) -> _DeliveryCloseResult:
+        """Record the first settlement decision while retaining production ownership."""
+        if self._close_result is None:
+            self.closed += 1
+            self.order.append("delivery")
+        return super().close(grace)
 
 
 @dc.dataclass(frozen=True, slots=True)

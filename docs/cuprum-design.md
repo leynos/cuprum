@@ -1682,6 +1682,15 @@ as undelivered if it must be abandoned. See
 [ADR-025](adrs/adr-0025-bounded-output-delivery.md) for the delivery,
 ownership, and failure contract.
 
+Bounded brackets defer opening during synchronous preparation. The spawn
+boundary samples the existing execution clock and awaits `_DeliveryStartup` on
+the original worker before creating a child. A handshake decides whether the
+caller claims the result or the worker retires it. Routing properties are
+resolved on the worker, with partial setup closed there on failure. The GitHub
+Actions adapter snapshots its default destination before dispatch. Inline
+brackets retain immediate opening. Without a sink, a configured mirror admits
+its worker on the first nonempty presentation payload.
+
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each
 reservation precedes thread construction. A failed start returns the permit.
