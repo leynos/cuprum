@@ -120,3 +120,65 @@ def test_clean_recovery_retries_transient_durable_disposal_failure(
     assert destination not in record.backups, (
         "successful cleanup must forget the backup"
     )
+
+
+@ANCHORED_ONLY
+def test_disposal_pass_keeps_earlier_failures_and_continues_after_os_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """False and raised errors remain visible while later backups are attempted."""
+    output_root = tmp_path / "output"
+    staging_dir = tmp_path / "staging"
+    output_root.mkdir()
+    staging_dir.mkdir()
+    destinations = [output_root / f"{name}.json" for name in ("a", "b", "c")]
+    backups = [output_root / f"{name}.backup" for name in ("a", "b", "c")]
+    record = _PublishRecord(backups=dict(zip(destinations, backups, strict=True)))
+    state = _RollbackState(
+        failures=[OSError("another restore failed")],
+        restored=set(destinations),
+        synced={output_root},
+    )
+    attempts: list[pth.Path] = []
+    backup_error = PermissionError("backup permission denied")
+    backup_error.add_note("unlink refused")
+
+    def dispose_in_order(
+        backup: pth.Path,
+        **_kwargs: object,
+    ) -> bool:
+        """Refuse the first, raise on the second, and remove the third backup."""
+        attempts.append(backup)
+        if backup == backups[0]:
+            return False
+        if backup == backups[1]:
+            raise backup_error
+        return True
+
+    monkeypatch.setattr(durability, "_sync_rollback_directories", lambda *_: None)
+    monkeypatch.setattr(durability, "discard_backup", dispose_in_order)
+
+    with (
+        parent_descriptor(output_root) as output_fd,
+        parent_descriptor(staging_dir) as staging_fd,
+    ):
+        context = _context(staging_dir, staging_fd, output_root, output_fd)
+        with pytest.raises(RollbackIncompleteError) as caught:
+            durability.finalize_recovery(record, state, context)
+
+    report = "\n".join(caught.value.failures)
+    assert attempts == backups, "later backup disposal must run after an OS error"
+    assert str(backups[0]) in report, "the earlier refused backup must be reported"
+    assert str(backups[1]) in report, "the raised-error backup path must be reported"
+    assert "backup permission denied" in report, "the original OS error must survive"
+    assert "unlink refused" in report, "the original error notes must survive"
+    assert destinations[2] not in record.backups, (
+        "the later successful backup is cleared"
+    )
+    assert record.backups[destinations[0]] == backups[0], (
+        "the refused backup stays tracked"
+    )
+    assert record.backups[destinations[1]] == backups[1], (
+        "the failed backup stays tracked"
+    )

@@ -55,12 +55,12 @@ class _BackupCreation:
     identity: tuple[int, int] | None = None
 
 
-def _require_copied_source(
+def _require_original_source(
     destination: pth.Path,
     source_stat: os.stat_result,
     expected: _FileSignature | None,
 ) -> None:
-    """Reject a copy whose opened source is not the recorded original.
+    """Reject an opened backup source that is not the recorded original.
 
     Raises
     ------
@@ -119,7 +119,7 @@ def _copy_to_backup(attempt: _BackupAttempt) -> _BackupCreation:
     with closing_descriptor(source_fd):
         source = open_file_descriptor(source_fd, mode="rb")
         with source:
-            _require_copied_source(
+            _require_original_source(
                 attempt.destination,
                 source_stat,
                 attempt.expected,
@@ -174,17 +174,29 @@ def _copy_destination(attempt: _BackupAttempt) -> _BackupCreation:
         raise error from exc
 
 
-def _link_destination(attempt: _BackupAttempt) -> _BackupCreation:
+def _link_destination(
+    attempt: _BackupAttempt,
+    *,
+    source_stat: os.stat_result,
+) -> _BackupCreation:
     """Hard-link *destination* to *backup* below *parent_fd*, or copy.
 
-    The link's identity is captured from the destination immediately after
-    linking, before a later stat of the backup name can observe a replacement.
+    The caller keeps the verified source descriptor open through validation.
+    Its captured identity identifies a link even if both pathnames are replaced.
     A copy reads its signature and identity from the open sink descriptor.
+
+    Parameters
+    ----------
+    attempt : _BackupAttempt
+        Destination, backup name, verified parent, and creation callback.
+    source_stat : os.stat_result
+        Status read from the verified original's open descriptor. The caller
+        keeps that descriptor open through creation and backup validation.
 
     Returns
     -------
     _BackupCreation
-        The backup's identity and signature, or a linked or copied marker.
+        The identity and signature of the pinned original or copied backup.
     """
     try:
         os.link(
@@ -197,11 +209,6 @@ def _link_destination(attempt: _BackupAttempt) -> _BackupCreation:
     except OSError:
         return _copy_destination(attempt)
     attempt.on_created()
-    source_stat = os.stat(
-        attempt.destination.name,
-        dir_fd=attempt.parent_fd,
-        follow_symlinks=False,
-    )
     return _BackupCreation(
         linked=True,
         signature=_signature_of(source_stat),

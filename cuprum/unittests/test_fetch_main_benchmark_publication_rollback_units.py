@@ -151,6 +151,7 @@ def test_unlink_abandons_when_final_revalidation_fails(
     assert state.failures, "the recheck failure must be reported"
 
 
+@_ANCHORED_ONLY
 def test_unlink_treats_confirmed_absence_as_settled(
     tmp_path: pth.Path,
 ) -> None:

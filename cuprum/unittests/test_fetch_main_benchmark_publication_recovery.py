@@ -8,7 +8,6 @@ restore.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import pathlib as pth
@@ -46,6 +45,7 @@ from cuprum.unittests._benchmark_publication_test_support import ANCHORED_ONLY
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import os
 
     from benchmarks._archive_state import _FileSignature
 
@@ -398,6 +398,12 @@ def test_partial_restore_manifest_lists_only_remaining_backups(
         ), "each retained backup must hold the original bytes of its destination"
 
 
+def _fail_backup_parent(*_args: object, **_kwargs: object) -> typ.Never:
+    """Make the descriptor-relative recovery probe unavailable."""
+    msg = "backup parent unavailable"
+    raise OSError(msg)
+
+
 def test_inaccessible_backup_is_retained(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -411,9 +417,13 @@ def test_inaccessible_backup_is_retained(
     prepared: list[pth.Path] = []
     real_link = backup_copy_module._link_destination
 
-    def record_backup(attempt: backup_copy_module._BackupAttempt) -> object:
+    def record_backup(
+        attempt: backup_copy_module._BackupAttempt,
+        *,
+        source_stat: os.stat_result,
+    ) -> object:
         """Record the prepared backup path and delegate creation."""
-        created = real_link(attempt)
+        created = real_link(attempt, source_stat=source_stat)
         prepared.append(attempt.backup)
         return created
 
@@ -431,17 +441,7 @@ def test_inaccessible_backup_is_retained(
         ),
     )
 
-    @contextlib.contextmanager
-    def fail_backup_parent(
-        *_args: object,
-        **_kwargs: object,
-    ) -> cabc.Iterator[int | None]:
-        """Make the descriptor-relative recovery probe unavailable."""
-        msg = "backup parent unavailable"
-        raise OSError(msg)
-        yield None
-
-    monkeypatch.setattr(manifests_module, "open_existing_parent", fail_backup_parent)
+    monkeypatch.setattr(manifests_module, "open_existing_parent", _fail_backup_parent)
 
     with pytest.raises(
         RollbackIncompleteError,

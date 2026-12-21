@@ -62,7 +62,7 @@ def _discard_durable_restores(
     *,
     output_fd: int,
     output_root: pth.Path,
-) -> dict[pth.Path, pth.Path]:
+) -> dict[pth.Path, tuple[pth.Path, Exception | None]]:
     """Discard the backups of restores whose directory sync has returned.
 
     This runs as its own step after the sync pass, so the sync records only
@@ -73,24 +73,31 @@ def _discard_durable_restores(
 
     Returns
     -------
-    dict[pathlib.Path, pathlib.Path]
-        Backups whose disposal failed and remain tracked in *record*.
+    dict[pathlib.Path, tuple[pathlib.Path, Exception or None]]
+        Backups whose disposal failed and remain tracked in *record*, with an
+        ordinary disposal error when one was raised.
     """
-    failed: dict[pth.Path, pth.Path] = {}
-    for destination in [d for d in state.restored if d.parent in state.synced]:
+    failed: dict[pth.Path, tuple[pth.Path, Exception | None]] = {}
+    for destination in sorted(d for d in state.restored if d.parent in state.synced):
         backup = record.backups.get(destination)
         if backup is None:
             state.restored.discard(destination)
-        elif discard_backup(
-            backup,
-            owner=_backup_owner(record, destination),
-            output_fd=output_fd,
-            output_root=output_root,
-        ):
+            continue
+        try:
+            removed = discard_backup(
+                backup,
+                owner=_backup_owner(record, destination),
+                output_fd=output_fd,
+                output_root=output_root,
+            )
+        except (OSError, ValueError) as error:
+            failed[destination] = (backup, error)
+            continue
+        if removed:
             _forget_backup(record, destination)
             state.restored.discard(destination)
         else:
-            failed[destination] = backup
+            failed[destination] = (backup, None)
     return failed
 
 
@@ -217,14 +224,28 @@ def _backup_cleanup_failure(
 
 def _record_early_disposal_failures(
     state: _RollbackState,
-    failed: cabc.Mapping[pth.Path, pth.Path],
+    failed: cabc.Mapping[pth.Path, tuple[pth.Path, Exception | None]],
 ) -> None:
-    """Include failed backup removals when existing failures require reporting."""
-    if not state.failures:
+    """Include disposal diagnostics when recovery will report them now."""
+    if not state.failures and not any(error for _, error in failed.values()):
         return
-    failure = _backup_cleanup_failure(failed)
-    if failure is not None:
-        state.failures.append(failure)
+    for destination, (backup, error) in failed.items():
+        state.failures.append(_durable_disposal_failure(destination, backup, error))
+
+
+def _durable_disposal_failure(
+    destination: pth.Path,
+    backup: pth.Path,
+    error: Exception | None,
+) -> Exception:
+    """Describe a failed durable-backup removal with its destination context."""
+    if error is not None:
+        error.add_note(
+            f"while removing settled backup {backup} for destination {destination}"
+        )
+        return error
+    detail = f"cannot remove settled recovery backup {backup} for {destination}"
+    return OSError(detail)
 
 
 def _clean_up_after_rollback(

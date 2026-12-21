@@ -6563,7 +6563,10 @@ classify whether a destination still belongs to the transaction. It leaves
 entries that fail the ownership checks unresolved. A writer can still act
 between an ownership check and the filesystem operation it guards, and an
 in-place writer can change the contents of a hard-linked backup. The latter
-limitation is tracked in issue #855.
+limitation is tracked in issue #855. The copy fallback validates size,
+modification time, and mode rather than comparing file contents, so an in-place
+write during copying that preserves those values can pass validation and the
+altered copy can later be restored.
 
 Rollback is best effort. If it cannot restore or remove every changed output,
 it retains the staging directory and reports the unresolved destinations and

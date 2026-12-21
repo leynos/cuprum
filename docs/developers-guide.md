@@ -5063,100 +5063,59 @@ step fails.
   inode with the destination, so a writer holding a descriptor opened before
   publication can mutate the backup in place and those bytes would be restored;
   closing that needs an independent snapshot, tracked in
-  [#855](https://github.com/leynos/cuprum/issues/855). A restored destination
-  keeps its backup until the restore's directory sync succeeds, so an
-  incomplete restore still has a separate recovery copy. The
-  [repository layout](repository-layout.md) is the module-responsibility
-  inventory. The following internal interfaces and changes matter when
-  modifying the transaction:
+  [#855](https://github.com/leynos/cuprum/issues/855). The copy fallback has a
+  separate limit: its validation compares size, modification time, and mode,
+  not file contents. An in-place writer that changes bytes during the copy but
+  preserves those recorded metadata values can pass validation, and rollback
+  can later restore the altered copy. A restored destination keeps its backup
+  until the restore's directory sync succeeds, so an incomplete restore still
+  has a separate recovery copy.
 
-- Backup and restore-temporary names use one validated path component. Empty,
-  dot, dot-dot, and slash-containing generated tokens are rejected.
-- `benchmarks/_archive_sync.py` provides directory sync helpers. The verified
-  helpers reopen directories below a pinned root and check identity before
-  syncing; directory sync is a no-op on Windows.
-- `benchmarks/_archive_manifest_directory.py` creates, inspects, and removes
-  the backup manifest directory through the staging descriptor, checking its
-  recorded identity before removal.
-- `benchmarks/_archive_exclusive.py` provides exclusive file creation and
-  `apply_source_metadata`, shared by backup creation and restore temporaries.
-- `benchmarks/_archive_backup_copy.py` owns backup stream lifetimes and
-  creation identities. Its buffered-sink context preserves an active copy
-  failure when closing also fails. Backup validation uses the identity captured
-  at creation for both links and copies.
-- `benchmarks/_artefact_member_staging.py` defines `StagingContents` and
-  `StagingContext`. Its `stage_contents` writes validated members and
-  `record_staged_signatures` records signatures only after matching the
-  identity captured by the writing descriptor.
-- `benchmarks/_archive_manifests.py` defines `ManifestTarget`,
-  `write_backup_manifest`, `write_unresolved_manifest`, and `existing_backups`.
-  Recovery inspects each backup below the pinned output root and checks the
-  recorded parent identity before classifying it as absent.
-- `benchmarks/_archive_ownership.py` owns `_classify_ownership`,
-  `leaf_signature`, and `_still_owned`, which classify an entry and recheck
-  ownership immediately before rollback mutations.
-- `benchmarks/_archive_recovery.py` defines `RollbackIncompleteError` and
-  `raise_incomplete`, preserving the publication failure as the exception cause
-  and reporting failed recovery work.
-- `benchmarks/_archive_durability.py` owns `finalize_recovery` and
-  `discard_settled_backups`, which sync rollback changes before removing
-  backups whose restored destinations are durable.
-- `benchmarks/_archive_rollback.py` exposes `recover_publication` as the
-  rollback orchestration boundary.
-- `benchmarks/_archive_leaf.py` now owns `open_payload_file`, `leaf_mode`,
-  `require_regular_leaf`, and `open_regular_at`, moved from
-  `benchmarks/_archive_fs.py`. Removing those exports from `_archive_fs.py` and
-  changing `create_directory_entry` from a side-effect-only function to one
-  that returns whether it created the entry are internal API changes only.
-- `benchmarks/_archive_walk.py` defines `ChainCreated` and the `on_created`
-  callback used to retain identities for directories created during a walk.
-- `benchmarks/_archive_state.py` owns publication records, rollback state, and
-  the signatures used for ownership checks.
-- `benchmarks/_archive_preparation.py` prepares and validates destination-local
-  backups before the first replacement.
-- `benchmarks/_archive_restore.py` creates, verifies, installs, and cleans up
-  restore temporaries through the verified destination parent.
-- `benchmarks/_archive_rollback_sync.py` records and syncs rollback-affected
-  directories by identity, isolating conflicts to their affected parent.
-- `benchmarks/_archive_stage_apply.py` checks staged identity and applies the
-  previous destination mode before installation.
-- `benchmarks/_archive_directory_cleanup.py` removes only unchanged empty
-  directories created by the transaction and reports failures.
-- `benchmarks/_archive_cleanup.py` verifies and removes payload temporaries and
-  backups, retaining entries it cannot verify or remove.
-- `benchmarks/_archive_publication_context.py` constructs the pinned
-  descriptors, publication record, and recovery context shared by commit and
-  rollback.
-- `benchmarks/_artefact_staging_create.py` creates and opens the private
-  staging tree below the verified output root and records the identities used
-  to constrain later cleanup.
-- The `Publisher` contract runs `preflight(outputs)` for all targets first,
-  then calls `replace(output)` once for each output. The former
-  `publish_staged_outputs` API is no longer available.
-- When rollback cannot finish, the staging directory is retained with
-  `backup/manifest.json` and `backup/unresolved.json`, the latter listing
-  outputs left pending, uninspectable, or still awaiting removal. Both
-  manifests are best-effort: a failed write may leave `unresolved.json` absent
-  or `backup/manifest.json` stale, so the rewrite, the refreshed-manifest
-  message, and the error's manifest wording are conditional on the write and
-  sync succeeding; the error says when no manifest could be written or its
-  refresh could not be confirmed. A partial restore rewrites the backup
-  manifest to the backups that remain. `RollbackIncompleteError` is re-raised
-  without staging cleanup, so the retained tree survives.
-- Ownership is rechecked immediately before each destructive rollback step, so
-  a writer that takes the path between classification and that recheck is left
-  untouched and reported as unresolved. A writer that acts after the final
-  recheck but before the rename or unlink can still lose its file: the check
-  narrows the window rather than closing it, and only the rename itself is
-  indivisible.
-- The error reports each rollback and bookkeeping operation that failed, with
-  the failure's own message, so a failure that names no destination, such as a
-  failed directory sync in the output root, still reads as incomplete recovery
-  rather than a silent success. An interrupt during the rollback sync marks
-  destinations in every directory the loop had not yet reached as pending.
-  Settled backup removal, created-directory removal, and the surviving-parent
-  sync are all attempted even when one fails; any failure among them is
-  reported as incomplete recovery and staging is retained.
+The [repository layout](repository-layout.md) is the module-responsibility
+inventory. Transaction APIs follow the staging and publication sequence.
+`StagingContents` and `StagingContext` carry the validated archive, layout,
+bounds, and pinned staging state into `stage_contents`. After each file has
+been staged, `record_staged_signatures` records the writer identity and
+signature. `Publisher.preflight(outputs)` checks every target before the first
+replacement, then `Publisher.replace(output)` runs once for each output. The
+former `publish_staged_outputs` API is no longer available. Generated staging,
+backup, and restore-temporary names must be single path components. Empty, dot,
+dot-dot, and slash-containing values are rejected.
+
+No-follow leaf operations are grouped in `benchmarks/_archive_leaf.py`.
+`open_payload_file`, `leaf_mode`, `require_regular_leaf`, and `open_regular_at`
+were moved from `benchmarks/_archive_fs.py`. `create_directory_entry` now
+returns whether it created the entry. During a directory walk, `ChainCreated`
+and its `on_created` callback report each new component and its observed
+identity so cleanup can avoid claiming an unverified entry. Exclusive file
+creation and `apply_source_metadata` are shared by backup creation and restore
+temporaries. Backup creation captures identity from the file or link created by
+this attempt. Before linking, it opens and verifies the original, keeping that
+descriptor open until the backup entry is validated. Substituting both names
+cannot transfer ownership to the substitute inode. If closing the buffered copy
+sink fails while another error is active, the close failure is attached to that
+error.
+
+`ManifestTarget` pins the output-root descriptor for `write_backup_manifest`,
+`write_unresolved_manifest`, and `existing_backups`. Backup inspection verifies
+the recorded parent identity before it treats a missing basename as absent.
+Ownership classification uses `_classify_ownership`, `leaf_signature`, and
+`_still_owned` to recheck the entry immediately before each rollback mutation.
+`recover_publication` orchestrates those restores and removals. When rollback
+cannot finish, `raise_incomplete` raises `RollbackIncompleteError` chained to
+the publication failure. It retains `backup/manifest.json` and
+`backup/unresolved.json` when possible. The manifests can be stale or missing
+if their writes or syncs fail, and they are diagnostic records rather than
+inputs to a recovery command.
+
+The durability pass uses `finalize_recovery` to sync rollback changes before
+cleanup and `discard_settled_backups` to remove backups after the restored
+outputs are durable. Directory sync reopens and checks identities below the
+pinned root, and is a no-op on Windows. Restore temporaries are verified before
+installation. Created directories are removed only while their identities are
+unchanged and they are empty. Cleanup continues through independent removal and
+sync failures, then reports incomplete recovery while retaining staging.
+
 - The transaction's generated properties live in
   `cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
   `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;

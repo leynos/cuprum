@@ -552,6 +552,21 @@ def _assert_initial_state(observation: _Observation, scenario: _Scenario) -> Non
         )
 
 
+def _assert_successful_publication(
+    observation: _Observation,
+    scenario: _Scenario,
+) -> None:
+    """Assert that success publishes every member and preserves old modes."""
+    for name in scenario.members:
+        assert observation.contents[name] == _new_content(name), (
+            f"successful publication must install new content for {name}"
+        )
+        if name in scenario.existing:
+            assert observation.modes[name] == _OLD_MODE, (
+                f"successful replacement must preserve the prior mode for {name}"
+            )
+
+
 def _assert_incomplete_rollback(
     observation: _Observation,
     scenario: _Scenario,
@@ -643,6 +658,7 @@ def test_failure_at_each_commit_operation_rolls_back(
     assert baseline.error is None, (
         f"the uninjected commit must succeed, got {baseline.error!r}"
     )
+    _assert_successful_publication(baseline, scenario)
     assert baseline.operations, "the commit must record its operations"
     for index, operation in enumerate(baseline.operations):
         observation = _run_extraction(

@@ -85,11 +85,14 @@ def test_partial_backup_cleanup_checks_created_identity(
 
 
 @ANCHORED_ONLY
+@pytest.mark.parametrize("replace_destination", [False, True])
 def test_replaced_link_backup_is_retained(
     tmp_path: pth.Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    replace_destination: bool,
 ) -> None:
-    """Publication must never claim or unlink a foreign backup replacement."""
+    """Neither one nor two substituted names can transfer backup ownership."""
     from benchmarks._archive_recovery import RollbackIncompleteError
     from benchmarks._artefact_archive import extract_artefact_archive
     from cuprum.unittests._artefact_archive_support import archive_limits, zip_bytes
@@ -119,7 +122,12 @@ def test_replaced_link_backup_is_retained(
         )
         backup = output_dir / target
         backup.unlink()
-        backup.write_bytes(b"foreign")
+        if replace_destination:
+            destination.unlink()
+            destination.write_bytes(b"foreign")
+            real_link(destination, backup)
+        else:
+            backup.write_bytes(b"foreign")
         planted.append(backup)
 
     monkeypatch.setattr(os, "link", replace_link)
@@ -131,7 +139,14 @@ def test_replaced_link_backup_is_retained(
         )
     assert planted, "the race must run after a real hard link was created"
     assert planted[0].read_bytes() == b"foreign", "foreign backup must survive"
-    assert destination.read_bytes() == b"original", "publication must abort"
+    expected = b"foreign" if replace_destination else b"original"
+    assert destination.read_bytes() == expected, (
+        "publication must leave the destination"
+    )
+    assert destination in caught.value.unresolved, (
+        "the rejected backup must be unresolved"
+    )
+    assert str(planted[0]) in str(caught.value), "the retained backup must be reported"
     assert isinstance(caught.value.__cause__, ValueError), (
         "the rejected backup validation must remain the originating failure"
     )

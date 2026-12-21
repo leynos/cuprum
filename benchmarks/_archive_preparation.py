@@ -16,11 +16,14 @@ import typing as typ
 
 from benchmarks._archive_backup_copy import (
     _BackupAttempt,
+    _BackupCreation,
     _link_destination,
     _require_created_backup_unchanged,
+    _require_original_source,
     _sync_file,
 )
-from benchmarks._archive_fs import identity
+from benchmarks._archive_fs import closing_descriptor, identity
+from benchmarks._archive_leaf import open_regular_at
 from benchmarks._archive_naming import random_sibling_name
 from benchmarks._archive_state import (
     _FileSignature,
@@ -207,30 +210,15 @@ def _create_claimed_backup(
 ) -> None:
     """Create, identify, validate, and sync one claimed backup."""
     try:
-        created = _link_destination(attempt)
-        backup_stat = os.stat(
-            attempt.backup_name,
-            dir_fd=attempt.parent_fd,
-            follow_symlinks=False,
-        )
-        # Record the identity from the stat that validation examines, or from
-        # the copy descriptor that wrote the bytes, so a rejected backup is
-        # still identified for cleanup and a replacement cannot be accepted.
-        record = request.record
-        signature = _require_created_backup_unchanged(attempt, backup_stat, created)
-        if attempt.destination in record.backups:
-            record.backup_signatures[attempt.destination] = signature
-            record.backup_linked[attempt.destination] = created.linked
-        _require_backup_matches(
-            backup_stat,
-            attempt=attempt,
-            linked=created.linked,
-        )
-        _sync_file(
+        source_fd, source_stat = open_regular_at(
             attempt.parent_fd,
-            attempt.backup_name,
+            attempt.destination.name,
             destination=attempt.destination,
         )
+        with closing_descriptor(source_fd):
+            _require_original_source(attempt.destination, source_stat, attempt.expected)
+            created = _link_destination(attempt, source_stat=source_stat)
+            _validate_claimed_backup(attempt, request.record, created)
     except BaseException as error:
         _preserve_or_release_claim(
             error,
@@ -239,6 +227,35 @@ def _create_claimed_backup(
             backup=attempt.backup,
         )
         raise
+
+
+def _validate_claimed_backup(
+    attempt: _BackupAttempt,
+    record: _PublishRecord,
+    created: _BackupCreation,
+) -> None:
+    """Record and flush a backup only after matching its creation identity."""
+    backup_stat = os.stat(
+        attempt.backup_name,
+        dir_fd=attempt.parent_fd,
+        follow_symlinks=False,
+    )
+    # The source descriptor stays pinned until this entry is checked against
+    # its creation identity. A substituted name must never become ours.
+    signature = _require_created_backup_unchanged(attempt, backup_stat, created)
+    if attempt.destination in record.backups:
+        record.backup_signatures[attempt.destination] = signature
+        record.backup_linked[attempt.destination] = created.linked
+    _require_backup_matches(
+        backup_stat,
+        attempt=attempt,
+        linked=created.linked,
+    )
+    _sync_file(
+        attempt.parent_fd,
+        attempt.backup_name,
+        destination=attempt.destination,
+    )
 
 
 def _preserve_or_release_claim(

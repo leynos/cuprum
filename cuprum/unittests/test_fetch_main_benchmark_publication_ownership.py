@@ -185,7 +185,7 @@ def test_swapped_destination_during_backup_is_rejected(
 
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", swap_then_link)
 
-    with pytest.raises(ValueError, match="while it was being backed up"):
+    with pytest.raises(RollbackIncompleteError, match="unresolved:") as caught:
         extract_artefact_archive(
             archive_bytes=_zip_bytes({"a.json": b'{"new": true}'}),
             output_dir=output_dir,
@@ -195,9 +195,12 @@ def test_swapped_destination_during_backup_is_rejected(
     assert existing.read_text(encoding="utf-8") == "KEEP", (
         "the swapped-in destination must be preserved"
     )
-    assert published_names(output_dir) == ["a.json"], (
-        "the rejected backup must be removed with the staging directory"
-    )
+    cause = caught.value.__cause__
+    assert isinstance(cause, ValueError), "the backup rejection must survive"
+    assert "backup changed before validation" in str(cause), "reject the foreign inode"
+    (backup,) = output_dir.glob(".cuprum-*.backup")
+    assert backup.samefile(existing), "cleanup must leave the unverified link intact"
+    assert str(existing) in str(caught.value), "report the unresolved destination"
 
 
 def test_symlink_replacement_retains_backup(
