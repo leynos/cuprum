@@ -95,14 +95,13 @@ def _record_lost_ownership(
     state.failed.add(destination)
 
 
-def _recheck_owned(
+def _restore_ownership(
     destination: pth.Path,
     signature: _FileSignature | None,
-    state: _RollbackState,
     *,
     parent_fd: int,
-) -> bool:
-    """Return whether ownership still holds, recording a failure when not."""
+) -> _OwnershipRecheck:
+    """Classify a missing restore target as changed, since it must still exist."""
     recheck = _still_owned(
         parent_fd,
         destination.name,
@@ -110,14 +109,11 @@ def _recheck_owned(
         signature=signature,
     )
     if recheck.state == "absent":
-        recheck = _OwnershipRecheck(
+        return _OwnershipRecheck(
             "changed",
             OSError(f"destination changed during rollback: {destination}"),
         )
-    if recheck.is_owned:
-        return True
-    _record_lost_ownership(destination, recheck, state)
-    return False
+    return recheck
 
 
 @dc.dataclass(slots=True)
@@ -205,12 +201,13 @@ class _RestoreAttempt:
         """Stage, recheck ownership, verify, and atomically restore the backup."""
         self.stage()
         target = self.target
-        if not _recheck_owned(
+        ownership = _restore_ownership(
             target.destination,
             target.signature,
-            self.rollback.state,
             parent_fd=target.parent_fd,
-        ):
+        )
+        if not ownership.is_owned:
+            _record_lost_ownership(target.destination, ownership, self.rollback.state)
             return
         self.verify()
         if self.temporary_name is None:

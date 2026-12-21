@@ -250,7 +250,7 @@ def _publisher(
             subject="created directory parent",
         )
 
-    def record_parent(
+    def record_install_intent(
         destination: pth.Path,
         directory: pth.Path,
         observed: tuple[int, int],
@@ -271,7 +271,7 @@ def _publisher(
         expected_root=identity(target.output_fd),
         on_retired=on_retired if on_retired is not None else _ignore,
         on_created=record_created,
-        on_parent=record_parent,
+        before_install=record_install_intent,
         expected=record.expected,
     )
 

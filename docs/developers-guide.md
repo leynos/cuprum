@@ -5083,6 +5083,13 @@ former `publish_staged_outputs` API is no longer available. Generated staging,
 backup, and restore-temporary names must be single path components. Empty, dot,
 dot-dot, and slash-containing values are rejected.
 
+The commit phase supplies `Publisher.before_install` with
+`record_install_intent`. It records the verified parent and staged signature
+immediately before the rename. If the rename succeeds and the caller is
+interrupted before it regains control, rollback can still identify the output.
+The publisher reads the expected signatures without changing them. Restore
+checks ownership first and records any loss in the rollback state separately.
+
 No-follow leaf operations are grouped in `benchmarks/_archive_leaf.py`.
 `open_payload_file`, `leaf_mode`, `require_regular_leaf`, and `open_regular_at`
 were moved from `benchmarks/_archive_fs.py`. `create_directory_entry` now

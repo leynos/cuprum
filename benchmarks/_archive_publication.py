@@ -78,7 +78,7 @@ type DirectoryCreated = cabc.Callable[
 #: Callback invoked with the destination about to be installed, its verified
 #: parent directory, and that directory's identity before the rename, so the
 #: caller can attribute the rename and sync exactly that directory.
-type ParentVerified = cabc.Callable[
+type BeforeInstall = cabc.Callable[
     [pth.Path, pth.Path, tuple[int, int]],
     None,
 ]
@@ -215,7 +215,7 @@ class Publisher:
         Called with the root-relative components and identity of each
         directory this publication created, so a failed run can remove what
         it made.
-    on_parent : ParentVerified or None
+    before_install : BeforeInstall or None
         Called with each destination, its verified parent directory, and that
         directory's identity before the rename, so commit can attribute the
         rename and sync the directory that received it.
@@ -229,7 +229,7 @@ class Publisher:
     expected_root: tuple[int, int]
     on_retired: PayloadRetired
     on_created: DirectoryCreated | None = None
-    on_parent: ParentVerified | None = None
+    before_install: BeforeInstall | None = None
     expected: cabc.Mapping[pth.Path, _FileSignature | None] = dc.field(
         default_factory=dict
     )
@@ -303,7 +303,7 @@ class Publisher:
             )
 
     def _replace(self, output: StagedOutput, relative: pth.Path) -> None:
-        """Create the member parent, revalidate it, then rename the payload."""
+        """Verify the parent, record install intent, then rename the payload."""
         parent = self.output_root.joinpath(*relative.parts[:-1])
         with _created_verified_parent(
             self.target.output_fd,
@@ -339,8 +339,8 @@ class Publisher:
                     parent_fd=parent_fd,
                     leaf=relative.parts[-1],
                 )
-                if self.on_parent is not None:
-                    self.on_parent(output.destination, parent, identity(parent_fd))
+                if self.before_install is not None:
+                    self.before_install(output.destination, parent, identity(parent_fd))
                 self.install(
                     _InstallRequest(output.destination, output.payload_parts[-1]),
                     source_fd=source_fd,
