@@ -178,9 +178,10 @@ def _assert_conservative_recovery_artefacts(
     manifest = json.loads(
         (staging / "backup" / "manifest.json").read_text(encoding="utf-8")
     )
-    assert set(manifest.values()) >= {
-        destination.name for destination, _ in retained
-    }, "the retained manifest still names every unresolved backup"
+    assert all(
+        manifest.get(str(backup)) == destination.relative_to(output_dir).as_posix()
+        for destination, backup in retained
+    ), "the stale manifest retains each expected backup-to-destination association"
     assert "stale" in str(error), (
         "an interrupted refresh does not present the old backup manifest as current"
     )

@@ -188,7 +188,6 @@ def _discard_after_sync(
     context: _RecoveryContext,
 ) -> None:
     """Discard durable backups while retaining diagnostics across interruptions."""
-    failed: dict[pth.Path, tuple[pth.Path, Exception | None]] = {}
     try:
         for destination, backup, error in _discard_durable_restores(
             record,
@@ -196,11 +195,11 @@ def _discard_after_sync(
             output_fd=context.output_root_fd,
             output_root=context.output_root,
         ):
-            failed[destination] = (backup, error)
+            state.deferred_disposals[destination] = (backup, error)
     except BaseException as exc:  # ruff: ignore[blind-except] - interruptions must retain staging.
         state.failures.append(exc)
     finally:
-        _record_early_disposal_failures(state, failed)
+        _record_early_disposal_failures(record, state)
 
 
 def _is_retryable_disposal(error: Exception | None) -> bool:
@@ -211,19 +210,25 @@ def _is_retryable_disposal(error: Exception | None) -> bool:
 
 
 def _record_early_disposal_failures(
+    record: _PublishRecord,
     state: _RollbackState,
-    failed: cabc.Mapping[pth.Path, tuple[pth.Path, Exception | None]],
 ) -> None:
     """Include disposal diagnostics when recovery will report them now."""
     if not state.failures and all(
-        _is_retryable_disposal(error) for _, error in failed.values()
+        _is_retryable_disposal(error) for _, error in state.deferred_disposals.values()
     ):
         return
-    for destination, (backup, error) in failed.items():
+    _report_deferred_disposals(record, state)
+
+
+def _report_deferred_disposals(record: _PublishRecord, state: _RollbackState) -> None:
+    """Report retained early refusals once, preserving distinct retry errors."""
+    for destination, (backup, error) in state.deferred_disposals.items():
+        if record.backups.get(destination) != backup:
+            continue
+        if any(error is failure for failure in state.failures):
+            continue
         state.failures.append(
-            _disposal_diagnostics._durable_disposal_failure(
-                destination,
-                backup,
-                error,
-            )
+            _disposal_diagnostics._durable_disposal_failure(destination, backup, error)
         )
+    state.deferred_disposals.clear()

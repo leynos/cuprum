@@ -117,9 +117,10 @@ def test_cleanup_attempts_later_parent_sync_after_removal_and_sync_failures(
         real_sync_directories(root_fd, root, parents)
 
     monkeypatch.setattr(archive_sync, "_sync_verified_directories", fail_first_sync)
+    failures: list[BaseException] = []
     with parent_descriptor(output_root) as output_fd:
         context = _cleanup_context(output_root, output_fd)
-        failures = rollback_cleanup._clean_up_after_rollback(record, context)
+        rollback_cleanup._clean_up_after_rollback(record, context, failures)
 
     assert not removed_directory.exists(), "the successful removal must take effect"
     assert failed_directory.exists(), "the failed removal must leave its directory"
@@ -174,10 +175,12 @@ def test_cleanup_syncs_parent_after_rmdir_then_keyboard_interrupt(
         created_parents={removed_directory: _path_identity(output_root)},
     )
 
+    failures: list[BaseException] = []
     with parent_descriptor(output_root) as output_fd:
-        failures = rollback_cleanup._clean_up_after_rollback(
+        rollback_cleanup._clean_up_after_rollback(
             record,
             _cleanup_context(output_root, output_fd),
+            failures,
         )
 
     assert not removed_directory.exists(), "the directory removal must have occurred"

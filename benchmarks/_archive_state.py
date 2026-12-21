@@ -83,6 +83,10 @@ class _RollbackState:
     # Interrupts as well as `OSError`s: a `KeyboardInterrupt` that stops
     # recovery is itself a recorded failure, not an absence of one.
     failures: list[BaseException] = dc.field(default_factory=list)
+    #: Retryable early disposal diagnostics, retained until final cleanup settles.
+    deferred_disposals: dict[pth.Path, tuple[pth.Path, Exception | None]] = dc.field(
+        default_factory=dict
+    )
     removals: set[pth.Path] = dc.field(default_factory=set)
     unknown: set[pth.Path] = dc.field(default_factory=set)
     failed: set[pth.Path] = dc.field(default_factory=set)

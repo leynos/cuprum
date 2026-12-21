@@ -235,9 +235,10 @@ def _assert_recovery_files(case: _SettledDisposalCase) -> None:
     )
     manifest_path = case.context.staging_dir / "backup" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert set(manifest) == {str(case.first_backup), str(case.second_backup)}, (
-        "the recovery manifest must retain both unresolved backup entries"
-    )
+    assert manifest == {
+        str(case.first_backup): case.first_destination.name,
+        str(case.second_backup): case.second_destination.name,
+    }, "the recovery manifest must retain each backup-to-destination association"
 
 
 @ANCHORED_ONLY

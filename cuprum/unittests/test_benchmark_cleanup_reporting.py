@@ -56,9 +56,10 @@ def test_nested_cleanup_syncs_only_surviving_ancestors(
         return removed
 
     monkeypatch.setattr(cleanup, "_rmdir_owned_entry", remove_then_interrupt)
+    failures: list[BaseException] = []
     with parent_descriptor(tmp_path) as descriptor:
-        failures = rollback_cleanup._clean_up_after_rollback(
-            record, _cleanup_context(tmp_path, descriptor)
+        rollback_cleanup._clean_up_after_rollback(
+            record, _cleanup_context(tmp_path, descriptor), failures
         )
     if interrupted:
         assert len(failures) == 1, "only the original interruption must be reported"
@@ -66,7 +67,7 @@ def test_nested_cleanup_syncs_only_surviving_ancestors(
             "the interruption must survive"
         )
     else:
-        assert failures == [], (
+        assert not failures, (
             "successful nested removals must not report missing parents"
         )
     assert not parent.exists(), "both created directories must be removed"
@@ -85,7 +86,7 @@ def test_grouped_cleanup_failure_keeps_child_details_and_cause(
     monkeypatch.setattr(
         rollback_cleanup,
         "_clean_up_after_rollback",
-        lambda *_: failures,
+        lambda _record, _context, errors: errors.extend(failures),
     )
     with parent_descriptor(tmp_path) as descriptor:
         context = _cleanup_context(tmp_path, descriptor)

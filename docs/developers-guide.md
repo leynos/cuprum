@@ -5120,6 +5120,15 @@ returns refusal causes and notes without logging. The disposal orchestrator
 emits the single batch warning for each retained backup. Error-context helpers
 preserve the destination and backup paths in incomplete-recovery reports.
 
+Retryable early disposal refusals remain in rollback-owned state until final
+cleanup settles them. A successful retry clears the deferred diagnostic. If
+cleanup is interrupted, the report retains the refusal for each backup still
+tracked, including its original cause and notes. A retry reporting the same
+exception does not duplicate it, while distinct failures remain visible.
+Cleanup appends failures directly to caller-owned state before parent-identity
+bookkeeping, preserving earlier disposal and removal failures if that work is
+interrupted.
+
 `recover_publication` orchestrates those restores and removals. When rollback
 cannot finish, `persist_incomplete_recovery` writes best-effort diagnostics and
 returns a `RollbackIncompleteError` value. The rollback caller raises that

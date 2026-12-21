@@ -52,18 +52,13 @@ def _removed_parent_identities(
 def _clean_up_after_rollback(
     record: _PublishRecord,
     context: _RecoveryContext,
-) -> list[BaseException]:
+    errors: list[BaseException],
+) -> None:
     """Discard settled backups, remove created directories, and sync parents.
 
     Every step is attempted even when an earlier one reports a failure, and
-    each failure is returned so ``finalize_recovery`` can report all of them.
-
-    Returns
-    -------
-    list[BaseException]
-        Failures raised by the cleanup steps, in the order attempted.
+    each failure is appended to the caller's list before later bookkeeping.
     """
-    errors: list[BaseException] = []
     try:
         _disposal.discard_settled_backups(
             record,
@@ -81,8 +76,10 @@ def _clean_up_after_rollback(
         )
     except BaseException as exc:  # ruff: ignore[blind-except] - report and continue.
         errors.append(exc)
-        return errors
+        return
     errors.extend(error for _, error in removal.failures)
+    if removal.interruption is not None:
+        errors.append(removal.interruption)
     parents = _removed_parent_identities(
         record,
         context,
@@ -97,9 +94,6 @@ def _clean_up_after_rollback(
             )
         except BaseException as exc:  # ruff: ignore[blind-except] - report all.
             errors.append(exc)
-    if removal.interruption is not None:
-        errors.append(removal.interruption)
-    return errors
 
 
 def _record_cleanup_failures(
@@ -109,6 +103,6 @@ def _record_cleanup_failures(
 ) -> None:
     """Append cleanup errors or interruptions to rollback state."""
     try:
-        state.failures.extend(_clean_up_after_rollback(record, context))
+        _clean_up_after_rollback(record, context, state.failures)
     except BaseException as exc:  # ruff: ignore[blind-except] - interruptions must retain staging.
         state.failures.append(exc)

@@ -149,6 +149,9 @@ def test_clean_recovery_retries_transient_durable_disposal_failure(
 
     assert attempts == 2, "clean recovery must retry a transient disposal failure"
     assert state.failures == [], "a successful retry must leave no stale failure"
+    assert state.deferred_disposals == {}, (
+        "a successful retry must clear deferred errors"
+    )
     assert destination not in record.backups, (
         "successful cleanup must forget the backup"
     )

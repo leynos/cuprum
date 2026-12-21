@@ -39,11 +39,14 @@ def finalize_recovery(
         # durable; their backups are safe to drop, and the rest stay because
         # the refreshed manifest must still name them.
         _disposal._discard_after_sync(record, state, context)
+        _disposal._report_deferred_disposals(record, state)
         error = persist_incomplete_recovery(record, state, context)
         raise error from context.cause
     _disposal._discard_after_sync(record, state, context)
     if not state.failures:
         _rollback_cleanup._record_cleanup_failures(record, state, context)
     if state.failures:
+        _disposal._report_deferred_disposals(record, state)
         error = persist_incomplete_recovery(record, state, context)
         raise error from context.cause
+    state.deferred_disposals.clear()
