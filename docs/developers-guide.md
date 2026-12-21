@@ -3252,9 +3252,9 @@ its cleanup has been settled or abandoned. The wrapper takes its clock from the
 observation it is attached to, so tests can inject time instead of waiting on
 `time.monotonic`. The wrapper is the process handle; `_supervisor_record.py`
 owns what the supervisor's records mean — the command's status and usage, the
-cleanup bookkeeping, and the final-record read — and `_supervisor_signals.py`
-owns the process-wide signal dispositions, wake-up pipe, and standard-stream
-release.
+cleanup bookkeeping, and the interpretation of the final record — and
+`_supervisor_signals.py` owns the process-wide signal dispositions, wake-up
+pipe, and standard-stream release.
 
 [layout-supervised]: repository-layout.md#supervised-descendant-modules
 
@@ -3277,18 +3277,21 @@ settlement and close a parked stdin writer or the child's stdin.
 
 `_stream_writer_completion.py` defines `_WriterCompletion` and
 `_watch_writer_completion` to record when the stdin writer finishes.
-`_subprocess_stdin_hold.py` uses that tracking in `_hold_stdin_writer` to
-preserve a writer across the post-exit window. Both this hold and the
-rendezvous read the same `_published_writer_failure` in
-`_subprocess_task_outcomes.py` before selecting a consumer error. Direct and
-bounded reconciliation share `_start_settle` in
+`_subprocess_stream_run.py` starts this tracking and calls `_hold_stdin_writer`
+in `_subprocess_stdin_hold.py` to preserve a writer across the post-exit
+window. Both this hold and the rendezvous read the same
+`_published_writer_failure` in `_subprocess_task_outcomes.py` before selecting
+a consumer error. Direct and bounded reconciliation share `_start_settle` in
 `_subprocess_stream_settlement.py` to release parked stdin and retrieve late
-settlement failures. `_stream_late_io.py` defines `_LateIoFinalization` and
-classifies late line and writer activity against its work window.
-`_stream_capture_finalize.py` consumes that result to finalize captures.
-`_capture_file_finalize.py` provides `_SpillFinalize` for spill-file
-finalization, while `_capture_spill_io.py` implements `_close_and_unlink_spill`
-to close and unlink spill files.
+settlement failures.
+
+`_stream_capture_finalize.py` defines `_LateIoFinalization`.
+`_subprocess_stream_run.py` builds it from the collection context, writer
+tracking and drain results. The capture finalizer uses the predicates in
+`_stream_late_io.py` to classify line and writer activity against the work
+window before reporting a late timeout. `_capture_file_finalize.py` provides
+`_SpillFinalize` for spill-file finalization, while `_capture_spill_io.py`
+implements `_close_and_unlink_spill` to close and unlink spill files.
 
 `_supervisor_record.py` defines `_SupervisorRecord` for supervisor command
 status, resource usage and cleanup state. Its `read_exit_report()` returns an
@@ -3298,6 +3301,13 @@ another frame. The process handle shares one `read_and_publish_exit()` task
 across waiters. It exposes the same operation as `wait_for_exit` for the
 generic wait adapter.
 
+The record delegates channel reads and decoding to `_SupervisorRecordReader` in
+`_supervisor_record_reader.py`. The reader returns the decoded record and any
+error without publishing state. The process handle delegates signal delivery to
+`_route_supervisor_signal` in `_supervisor_signal_routing.py`. This function
+accepts only `SIGTERM` and `SIGKILL`. If the control request fails with an
+operating system error, it signals the supervisor directly.
+
 `_supervisor_reclaim.py` groups a reclaim attempt's inputs in `_ReclaimContext`
 and returns its outcome in `_ReclaimResult`. `_group_teardown.py` publishes
 `GroupOutcomeEvent` through `publish_group_outcome`, which returns
@@ -3305,15 +3315,16 @@ and returns its outcome in `_ReclaimResult`. `_group_teardown.py` publishes
 
 The
 [repository layout table](repository-layout.md#supervised-descendant-modules)
-lists the full protocol boundary. `_supervisor_protocol.py` frames records.
-`_supervisor_records.py` validates and renders them. It draws scalar and list
-checks from `_supervisor_validation.py` and compound checks from
-`_supervisor_payload.py`. `_supervisor_handshake.py` bounds the first read.
-`_supervisor_control.py` decodes subsequent requests. `_supervisor_fds.py`
-keeps internal descriptors clear of standard streams. `_supervisor_messages.py`
-constructs exit and final messages. `_supervisor_errors.py` supplies shared
-errors and constants. `_supervisor_diagnostics.py` identifies incomplete
-cleanup and describes supervisor failures.
+lists the full protocol boundary. `_supervisor_records.py` declares the record
+types. `_supervisor_protocol.py` frames, decodes and validates records. It
+draws scalar and list checks from `_supervisor_validation.py` and compound
+checks from `_supervisor_payload.py`. `_supervisor_handshake.py` bounds the
+first read. `_supervisor_control.py` decodes subsequent requests.
+`_supervisor_fds.py` keeps internal descriptors clear of standard streams.
+`_supervisor_messages.py` constructs exit and final messages.
+`_supervisor_errors.py` supplies shared errors and constants.
+`_supervisor_diagnostics.py` identifies incomplete cleanup and describes
+supervisor failures.
 
 ### Test seams
 
@@ -3334,11 +3345,20 @@ The deterministic contracts live in `test_supervisor_cleanup_contracts.py`,
 `test_supervisor_protocol_frames.py`, and
 `test_supervisor_protocol_records.py`. The real-process cases live in the
 `test_supervised_descendants_*` modules and use the shared helpers in
-`_supervised_descendants_support.py`: the worker arms `SIGTERM` and calls
-`setsid()` before writing its pid, so readiness is not raced. The stream
-settlement and reconciliation contracts live in the `test_stream_*_contracts`
-modules, with their shared doubles in `_stream_contract_support.py` and
-`_supervisor_review_support.py`.
+`_supervised_descendants_support.py`. The worker in
+`_supervised_tree_source.py` ignores `SIGTERM` and calls `setsid()` before
+publishing readiness. The stream settlement and reconciliation contracts live
+in the `test_stream_*_contracts` modules, with their shared doubles in
+`_stream_contract_support.py` and `_supervisor_review_support.py`.
+
+The process-tree and script fixtures share `WorkerOwner` in
+`tests/helpers/worker_owner.py` for fallback cleanup. Linux tree workers
+transfer a pidfd opened for themselves before writing their PID.
+`_supervised_worker_ownership.py` retains that handle for the fixture. Portable
+script probes use a control connection to a guardian that owns the unreaped
+child. Only these test fixtures use this handoff. A PID file can confirm
+readiness, but cannot authorize a signal because another process can reuse the
+PID within the same clock tick.
 
 The Makefile includes `scripts/tests/test_supervised_contract_inherit.py` in
 `PYTEST_TARGETS`. That test exercises the `supervised_contract_inherit` helper

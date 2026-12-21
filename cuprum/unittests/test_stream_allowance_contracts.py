@@ -469,12 +469,20 @@ def test_an_abandoned_reconcile_releases_the_runs_transports() -> None:
             tasks=_owned_tasks((None, None)),
             pid=None,
         )
-        return await _reconcile_within_allowance(ctx, reconcile)
+        reconciliation = asyncio.ensure_future(
+            _reconcile_within_allowance(ctx, reconcile)
+        )
+        try:
+            done, _ = await asyncio.wait({reconciliation}, timeout=5.0)
+            assert reconciliation in done, (
+                "the transport release must finish before the worker is released"
+            )
+        finally:
+            release.set()
+            await asyncio.gather(reconciliation, return_exceptions=True)
+        return reconciliation.result()
 
-    try:
-        drains = asyncio.run(run_case())
-    finally:
-        release.set()
+    drains = asyncio.run(run_case())
 
     assert drains is None, "the abandoned reconcile reports no drains"
 

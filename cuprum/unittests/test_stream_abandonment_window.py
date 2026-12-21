@@ -13,8 +13,6 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
-import pytest
-
 import cuprum._stream_drain_bound as bound
 from cuprum._stream_drain import _settle_consumers
 from cuprum._subprocess_wait_types import _DrainContext
@@ -23,7 +21,9 @@ from cuprum.unittests._supervisor_review_support import _posix_only
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum._pipeline_types import _StageObservation
+    import pytest
+
+    from cuprum._pipeline_types import _EventDetails, _StageObservation
     from cuprum._stream_drain_finish import _CapturedDrain
     from cuprum._subprocess_wait_types import _StreamConsumerTask
 
@@ -119,26 +119,25 @@ async def _settle_within_observation(
         await asyncio.gather(task, *readers, return_exceptions=True)
 
 
-def _context(observation: cabc.Callable[[object], None] | None) -> _DrainContext:
+def _context(events: list[tuple[str, _EventDetails]]) -> _DrainContext:
     """Build the supervised drain context an abandonment is reported against."""
     return _DrainContext(
         captures=(None, None),
         pid=4321,
-        observation=typ.cast("_StageObservation", _ObservationDouble(observation)),
+        observation=typ.cast("_StageObservation", _ObservationDouble(events)),
         bounded_settle=True,
     )
 
 
 @dc.dataclass
 class _ObservationDouble:
-    """Adapt a recorded callback to the observation protocol used by drains."""
+    """Record both arguments delivered by the best-effort drain reporter."""
 
-    callback: cabc.Callable[[object], None] | None
+    events: list[tuple[str, _EventDetails]]
 
-    def emit(self, event: object) -> None:
-        """Forward an emitted event when a callback was supplied."""
-        if self.callback is not None:
-            self.callback(event)
+    def emit(self, phase: str, details: _EventDetails) -> None:
+        """Retain the event for assertions outside the fail-open boundary."""
+        self.events.append((phase, details))
 
 
 def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
@@ -146,7 +145,7 @@ def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
 ) -> None:
     """The drain returns inside its window, reporting the reader it abandoned."""
     monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
-    reported: list[object] = []
+    reported: list[tuple[str, _EventDetails]] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
         """Settle a reader that will not stop, releasing it afterwards."""
@@ -154,7 +153,7 @@ def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
         return await _settle_within_observation(
             _settle_consumers(
                 typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-                context=_context(reported.append),
+                context=_context(reported),
             ),
             (reader,),
             (release,),
@@ -162,6 +161,9 @@ def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
 
     settled = asyncio.run(run_case())
 
+    assert [(phase, event.error_type) for phase, event in reported] == [
+        ("teardown_error", "ConsumerAbandoned")
+    ], f"expected one abandonment event, got {reported!r}"
     assert settled == [None], (
         "an abandoned reader must contribute its stream's empty slot rather "
         f"than its own result; got {settled!r}"
@@ -193,7 +195,7 @@ def test_an_abandoned_reader_is_reported_on_the_drain_channel(
         await _settle_within_observation(
             _settle_consumers(
                 typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-                context=_context(lambda _event: None),
+                context=_context([]),
             ),
             (reader,),
             (release,),
@@ -209,6 +211,7 @@ def test_an_abandoned_reader_is_reported_on_the_drain_channel(
 
 def test_a_settled_drain_reports_no_abandonment() -> None:
     """A reader that finishes inside the window is not reported as abandoned."""
+    reports: list[tuple[str, _EventDetails]] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
         """Settle a reader that has already finished."""
@@ -224,13 +227,13 @@ def test_a_settled_drain_reports_no_abandonment() -> None:
         await reader
         return await _settle_consumers(
             typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-            context=_context(lambda _event: pytest.fail("no report expected")),
+            context=_context(reports),
         )
 
     assert asyncio.run(run_case()) == [None], (
-        "a reader that finished contributes its own result, and the "
-        "abandonment channel stays silent"
+        "a reader that finished contributes its own result"
     )
+    assert not reports, f"a settled drain emitted unexpected events: {reports!r}"
 
 
 def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
@@ -238,12 +241,12 @@ def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
 ) -> None:
     """Only a supervised context abandons a reader; the legacy gather waits."""
     monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
-    reports: list[object] = []
+    reports: list[tuple[str, _EventDetails]] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
         """Drive a legacy drain until its reader is released."""
         reader, release = await _parked_reader()
-        legacy = dc.replace(_context(reports.append), bounded_settle=False)
+        legacy = dc.replace(_context(reports), bounded_settle=False)
         settle = asyncio.ensure_future(
             _settle_consumers(
                 typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
@@ -299,7 +302,7 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
             _settle_consumers(
                 tuple(readers),
                 stream_names=stream_names,
-                context=_context(lambda _event: None),
+                context=_context([]),
             ),
             tuple(readers),
             tuple(releases),

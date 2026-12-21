@@ -52,47 +52,85 @@ _FAILURE_STATUS = 7
 
 _CHILD = r"""
 trap '' TERM
-setsid sh -c 'echo "$$" > "$1"; exec sleep 60' sh "$WORKER_MARKER" &
-worker=$!
-worker_start=$(awk '{print $22}' "/proc/$worker/stat" 2>/dev/null || true)
+exec {worker_stdout_fd}>&1
+guardian_code=$(cat <<'PY'
+import contextlib
+import os
+import signal
+import socket
+import sys
+
+marker = sys.argv[1]
+worker_pid = os.fork()
+if worker_pid == 0:
+    command = ["sh", "-c", 'echo "$$" > "$1"; exec sleep 60', "sh", marker]
+    if os.environ.get("FAKE_SETSID_PID"):
+        os.execvp("setsid", ["setsid", *command])
+    os.setsid()
+    os.execvp("sh", command)
+owner_address = os.environ.get("CUPRUM_TEST_WORKER_OWNER")
+
+def retire_worker():
+    # Reap the direct child before its PID can be reused.
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(worker_pid, signal.SIGKILL)
+    while True:
+        try:
+            os.waitpid(worker_pid, 0)
+            return
+        except InterruptedError:
+            continue
+        except ChildProcessError:
+            return
+
+if owner_address:
+    channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        channel.connect(owner_address)
+        channel.sendall(f"own {worker_pid}\n".encode("ascii"))
+    except OSError:
+        channel.close()
+        retire_worker()
+        sys.stdin.buffer.read(1)
+        raise SystemExit(1)
+    request = sys.stdin.buffer.read(1)
+    if request != b"r":
+        retire_worker()
+        channel.sendall(b"done")
+        channel.close()
+        raise SystemExit(0)
+    request = channel.recv(1)
+    retire_worker()
+    if request == b"s":
+        channel.sendall(b"done")
+    channel.close()
+else:
+    request = sys.stdin.buffer.read(1)
+    if request != b"r":
+        retire_worker()
+PY
+)
+coproc WORKER_GUARDIAN {
+    python3 -c "$guardian_code" "$WORKER_MARKER" 1>&"$worker_stdout_fd"
+}
+guardian_pid=$WORKER_GUARDIAN_PID
+guardian_input=${WORKER_GUARDIAN[1]}
 polls=${READINESS_POLLS:-100}
 interval=${READINESS_POLL_INTERVAL:-0.05}
 while [ ! -s "$WORKER_MARKER" ]; do
     if [ "$polls" -le 0 ]; then
         printf 'the bash worker did not signal readiness within its bound\n' >&2
-        if [ -n "$worker_start" ]; then
-            python3 - "$worker" "$worker_start" <<'PY'
-import os
-import select
-import signal
-import sys
-
-pid = int(sys.argv[1])
-expected_start = int(sys.argv[2])
-try:
-    pidfd = os.pidfd_open(pid)
-except ProcessLookupError:
-    raise SystemExit(0)
-try:
-    with open(f"/proc/{pid}/stat") as stat_file:
-        current_start = int(stat_file.read().rsplit(")", 1)[1].split()[19])
-    if current_start != expected_start:
-        raise SystemExit("worker identity changed before cleanup")
-    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
-    poller = select.poll()
-    poller.register(pidfd, select.POLLIN)
-    if not poller.poll(5000):
-        raise SystemExit("worker survived SIGKILL")
-finally:
-    os.close(pidfd)
-PY
-        fi
-        wait "$worker" 2>/dev/null || true
+        printf 's' >&"$guardian_input"
+        wait "$guardian_pid" 2>/dev/null || true
         exit 1
     fi
     polls=$((polls - 1))
     sleep "$interval"
 done
+printf 'r' >&"$guardian_input"
+if [ -z "${CUPRUM_TEST_WORKER_OWNER:-}" ]; then
+    wait "$guardian_pid" 2>/dev/null || true
+fi
 printf 'coverage: 87.5%%\n'
 printf 'coverage-note\n' >&2
 printf '{"percent": 87.5}\n' > "$GC_COVERAGE_OUTPUT"

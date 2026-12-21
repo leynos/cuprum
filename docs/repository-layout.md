@@ -312,15 +312,17 @@ and the shared teardown modules own one responsibility each:
 | `cuprum/_supervisor_runtime.py`           | Subreaper setup, child-list discovery, and the supervision loop                                  |
 | `cuprum/_supervisor_signals.py`           | The supervisor's signal dispositions, wake-up pipe, standard-stream release, and failure reclaim |
 | `cuprum/_supervisor_spawn.py`             | Host-side supervisor spawn through the memfd request and the startup handshake                   |
-| `cuprum/_supervisor_process.py`           | The host process handle: the command's pid, its stdio pipes, and signal delivery                 |
+| `cuprum/_supervisor_process.py`           | The host process handle for the command's PID, stdio pipes and wait operations                   |
+| `cuprum/_supervisor_signal_routing.py`    | Host signal requests over the control channel and direct supervisor fallback                     |
+| `cuprum/_supervisor_record_reader.py`     | Channel reads and record decoding without state publication                                      |
 | `cuprum/_supervisor_record.py`            | The supervisor's records, the command's status and usage, and cleanup bookkeeping                |
-| `cuprum/_supervisor_protocol.py`          | Frame encoding/decoding and record decoding                                                      |
-| `cuprum/_supervisor_records.py`           | Record validation and rendering                                                                  |
+| `cuprum/_supervisor_protocol.py`          | Frame encoding and decoding, record decoding and validation                                      |
+| `cuprum/_supervisor_records.py`           | Wire record type declarations                                                                    |
 | `cuprum/_supervisor_channel.py`           | The async frame reader over the control socket                                                   |
 | `cuprum/_supervisor_control.py`           | The control-channel wait, its selector, and the incremental request decoder                      |
 | `cuprum/_supervisor_handshake.py`         | The bounded read of the supervisor's first record                                                |
 | `cuprum/_supervisor_reclaim.py`           | Stopping, reaping, and reporting a supervisor whose startup handshake did not complete           |
-| `cuprum/_supervisor_messages.py`          | The exit and final wire messages the supervisor sends                                            |
+| `cuprum/_supervisor_messages.py`          | Rendering the exit and final wire messages for the supervisor                                    |
 | `cuprum/_supervisor_payload.py`           | The compound environment and resource-usage validators                                           |
 | `cuprum/_supervisor_validation.py`        | The scalar and list validators for every control record                                          |
 | `cuprum/_supervisor_fds.py`               | Descriptor relocation, so supervisor internals stay out of 0, 1, and 2                           |
@@ -337,7 +339,7 @@ and the shared teardown modules own one responsibility each:
 | `cuprum/_subprocess_stream_settlement.py` | The bounded settlement wait, its timer, and the expiry reclamation                               |
 | `cuprum/_subprocess_stream_release.py`    | The parked-writer close and the release an abandoned settlement owes                             |
 | `cuprum/_stream_drain_bound.py`           | The bounded reader settlement: `_gather_within_window` and `_consumer_awaitable`                 |
-| `cuprum/_stream_capture_finalize.py`      | Finalizing capture handles when late I/O overran the work window                                 |
+| `cuprum/_stream_capture_finalize.py`      | The `_LateIoFinalization` inputs and capture finalization after late I/O                         |
 | `cuprum/_stream_late_io.py`               | Pure predicates for whether a line callback or stdin writer overran its work window              |
 | `cuprum/_stream_writer_completion.py`     | Recording when the stdin writer actually finished, for the drain's late-work check               |
 | `cuprum/_cleanup_windows.py`              | The shared cleanup windows, observation clock, and task-outcome retrieval leaf                   |

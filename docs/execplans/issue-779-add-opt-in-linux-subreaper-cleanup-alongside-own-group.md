@@ -1585,7 +1585,7 @@ now use those contexts. The reclaim grace and forced waits share one deadline,
 `above_standard` and the spawn builders document descriptor ownership, and the
 forced-wait remainder is asserted exactly.
 
-Round 49 closed the final review findings. Timeout translation now preserves
+Round 49 addressed the findings then open. Timeout translation now preserves
 the child exit timestamp already recorded by the wait instead of reading the
 clock after cleanup, and post-exit collection and late-I/O timeouts report the
 expiry through the timeout event and log channels so the normal translator
@@ -1599,3 +1599,16 @@ observations, release gates in `finally` blocks, and assert exact remaining
 windows; the documentation now qualifies complete-subtree claims as bounded
 attempts, and the workflow contract follows `from cuprum import name` aliases.
 Local formatting, lint, typecheck, Markdown, diagram, and test gates pass.
+
+The stacked follow-up in [PR #882](https://github.com/leynos/cuprum/pull/882)
+preserves partial captures and bounds default executor shutdown, including the
+await before the join on Python 3.12.0 to 3.12.2. The isolated probe reproduced
+the hang on Python 3.12.2 before the fix and passed afterwards.
+
+Further review separated record reading from state publication and signal
+routing from the process handle. Supervised teardown preserves a published
+writer failure and retrieves the outcome of an abandoned settlement. The drain
+tests now verify that their observation double receives an actual abandonment
+event before relying on negative checks. Fixture cleanup retains worker handles
+because PID reuse within a clock tick can defeat a start-time check. Full
+validation of the combined changes and renewed assessments are pending.

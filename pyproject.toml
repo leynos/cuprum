@@ -1368,11 +1368,11 @@ reason = "Two teardown helpers in the streamed run and its post-exit module shar
 
 [[tool.duplication_gate.allow]]
 members = [
-    "cuprum/_supervisor_record.py",
+    "cuprum/_supervisor_record_reader.py",
     "cuprum/_supervisor_reclaim.py",
     "cuprum/_supervisor_handshake.py",
 ]
-reason = "Three supervisor-side modules binding the protocol names they decode plus the same `TYPE_CHECKING` block. `_supervisor_handshake.py` reads the startup records, and `_supervisor_record.py` and `_supervisor_reclaim.py` read the exit and final records, so each decodes a genuinely different subset (`_Started` and `_Failure` against `_Exited`, `_Final`, `_Started`, and `_Failure`) and cannot share one binding. Imports must bind in each module namespace; a common re-export would add an indirect dependency without removing those bindings."
+reason = "The handshake, record reader and startup reclaim bind the protocol decoder and the record types they handle. The handshake needs startup records, while the reader and reclaim also handle exit and final records. The repeated imports and TYPE_CHECKING declarations belong in each module namespace. Re-exporting them through another module would couple independent channel consumers without sharing executable logic."
 
 [[tool.duplication_gate.allow]]
 members = [

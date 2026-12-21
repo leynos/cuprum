@@ -20,12 +20,9 @@ import contextlib
 import dataclasses as dc
 import logging
 import os
-import select
-import signal
 import sys
 import time
 import typing as typ
-from pathlib import Path
 
 import pytest
 
@@ -38,6 +35,16 @@ from cuprum import (
     TimeoutExpired,
     sh,
 )
+from cuprum.unittests._supervised_tree_source import _TREE_SOURCE
+from cuprum.unittests._supervised_worker_ownership import (
+    kill_recorded_worker as kill_recorded_worker,
+)
+from cuprum.unittests._supervised_worker_ownership import (
+    os_kill_and_wait as os_kill_and_wait,
+)
+from cuprum.unittests._supervised_worker_ownership import (
+    retain_worker,
+)
 from tests.helpers.process_exit import ExitObservation, observe_exit
 from tests.helpers.timeouts import (
     wait_for_pid_file,
@@ -45,6 +52,7 @@ from tests.helpers.timeouts import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from pathlib import Path
 
     from cuprum.sh import CommandResult, SafeCmd
 
@@ -70,66 +78,6 @@ _PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
 # readiness acknowledgement: the leader must not exit before the worker has
 # recorded its pid, or the ordinary-exit cleanup could stop the worker first
 # and the test would wait for a pid file that is never written.
-_TREE_SOURCE = """
-import os, signal, sys, time
-
-pidfile, leader_mode = sys.argv[1], sys.argv[2]
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-ready_r, ready_w = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.close(ready_r)
-    os.setsid()
-    with open(f"/proc/{os.getpid()}/stat") as stat_handle:
-        start_time = stat_handle.read().rsplit(")", 1)[1].split()[19]
-    with open(pidfile + ".identity", "w") as handle:
-        handle.write(start_time)
-    with open(pidfile, "w") as handle:
-        handle.write(str(os.getpid()))
-    print("worker-ready", flush=True)
-    os.write(ready_w, b"1")
-    os.close(ready_w)
-    if leader_mode == "close-stdio":
-        os.close(0)
-        os.close(1)
-        os.close(2)
-    if leader_mode == "late-worker-line":
-        # Wait for the test to release this line, which it does only once it
-        # has seen the drain select its pipe window. A fixed sleep here would
-        # race that selection on a loaded host and make the ordering assertion
-        # fail for a reason that has nothing to do with stream handling.
-        release = pidfile + ".release"
-        release_deadline = time.monotonic() + 10.0
-        while not os.path.exists(release) and time.monotonic() < release_deadline:
-            time.sleep(0.01)
-        if not os.path.exists(release):
-            # The test never released this line, so it cannot have seen the
-            # pipe window. Printing anyway would let a delayed host produce a
-            # line that happens to follow the window, turning a broken
-            # handshake into a passing ordering assertion. Stop without the
-            # line so the test fails as the handshake failure it is.
-            os._exit(0)
-        print("late-line", flush=True)
-    while True:
-        time.sleep(60)
-os.close(ready_w)
-with open(pidfile + ".leader", "w") as handle:
-    handle.write(str(os.getpid()))
-print("leader-ready", flush=True)
-if leader_mode == "unterminated":
-    os.read(ready_r, 1)
-    print("fragment-note", file=sys.stderr, flush=True)
-    sys.stdout.write("partial")
-    sys.stdout.flush()
-    os._exit(0)
-if leader_mode in {"exit", "close-stdio", "late-worker-line"}:
-    os.read(ready_r, 1)
-    os._exit(0)
-# The read end stays open while the leader sleeps: the worker's one-byte
-# acknowledgement must not meet a closed pipe.
-while True:
-    time.sleep(60)
-"""
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -318,153 +266,6 @@ def _observe_exit_within(pid: int, seconds: float) -> ExitObservation:
     return observed
 
 
-def _read_recorded_pid(pid_file: Path, *, context: str) -> int | None:
-    """Return the pid recorded in *pid_file*, or ``None`` when it is absent.
-
-    Returns
-    -------
-    int | None
-        The recorded positive pid, or ``None`` when no file exists.
-
-    Raises
-    ------
-    RuntimeError
-        If the file exists but is empty or does not contain a positive pid.
-    """
-    try:
-        contents = pid_file.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    stripped = contents.strip()
-    if not stripped:
-        msg = f"{context}: pid file {pid_file} is empty"
-        raise RuntimeError(msg)
-    try:
-        pid = int(stripped)
-    except ValueError as error:
-        msg = f"{context}: pid file {pid_file} is malformed: {stripped!r}"
-        raise RuntimeError(msg) from error
-    if pid <= 0:
-        msg = f"{context}: pid file {pid_file} names invalid pid {pid}"
-        raise RuntimeError(msg)
-    return pid
-
-
-def os_kill_and_wait(pid_file: Path, *, context: str) -> None:
-    """Kill the worker recorded in *pid_file*, then require it to exit.
-
-    Readiness is the pid file itself, so an absent file means the worker never
-    armed and there is nothing to clean up. A file that exists but is empty,
-    malformed, unreadable, cannot be observed, or whose worker survives
-    ``SIGKILL`` is a cleanup failure and is raised rather than reported as
-    success.
-    """
-    kill_recorded_worker(pid_file, context=context)
-
-
-def _stop_recorded_worker(
-    pid: int,
-    *,
-    start_time: int,
-    context: str,
-) -> None:
-    """Signal a worker only through a pidfd matching its recorded identity."""
-    if not _require_process_identity(pid, start_time=start_time, context=context):
-        return
-    try:
-        pidfd = os.pidfd_open(pid)
-    except ProcessLookupError:
-        return
-    except (AttributeError, OSError) as error:
-        msg = f"{context}: an identity-safe process handle is unavailable"
-        raise RuntimeError(msg) from error
-    try:
-        if not _require_process_identity(
-            pid,
-            start_time=start_time,
-            context=context,
-        ):
-            return
-        _signal_pidfd(pidfd, pid=pid, context=context)
-    finally:
-        os.close(pidfd)
-
-
-def _require_process_identity(
-    pid: int,
-    *,
-    start_time: int,
-    context: str,
-) -> bool:
-    """Confirm that *pid* still names the recorded worker, if it exists."""
-    current_start_time = _process_start_time(pid, context=context)
-    if current_start_time is None:
-        return False
-    if current_start_time != start_time:
-        msg = f"{context}: worker identity changed before cleanup"
-        raise RuntimeError(msg)
-    return True
-
-
-def _process_start_time(pid: int, *, context: str) -> int | None:
-    """Return a process start tick, or ``None`` after it has exited."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    try:
-        return int(stat.rsplit(")", 1)[1].split()[19])
-    except (IndexError, ValueError) as error:
-        msg = f"{context}: worker identity is unobservable"
-        raise RuntimeError(msg) from error
-
-
-def _signal_pidfd(pidfd: int, *, pid: int, context: str) -> None:
-    """Stop the process pinned by *pidfd* and wait for its exit event."""
-    try:
-        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    poller = select.poll()
-    poller.register(pidfd, select.POLLIN)
-    if not poller.poll(int(_EXIT_WINDOW_S * 1000)):
-        msg = f"{context}: process {pid} survived SIGKILL"
-        raise RuntimeError(msg)
-
-
-def kill_recorded_worker(pid_file: Path, *, context: str) -> int | None:
-    """Kill a recorded worker if it is still running and return its pid.
-
-    This is a cleanup helper for ``finally`` blocks. An absent pid file means
-    the worker never armed and returns ``None``. Any other failure to read,
-    parse, observe, or signal the worker is raised so cleanup errors are never
-    silently converted into success; the shared fallback contexts report such
-    an error beside an active test failure instead of replacing it.
-
-    Returns
-    -------
-    int | None
-        The recorded pid, or ``None`` when the worker never wrote its file.
-
-    Raises
-    ------
-    RuntimeError
-        If the worker identity is missing, unobservable, or no longer matches
-        the recorded process, or if identity-safe cleanup cannot be completed.
-    """
-    pid = _read_recorded_pid(pid_file, context=context)
-    if pid is None:
-        return None
-    identity_file = pid_file.with_name(pid_file.name + ".identity")
-    try:
-        recorded_start_time = int(identity_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        msg = f"{context}: worker identity is unavailable"
-        raise RuntimeError(msg) from error
-    _stop_recorded_worker(pid, start_time=recorded_start_time, context=context)
-    return pid
-
-
 def _report_cleanup_error(
     context: str,
     error: BaseException,
@@ -495,15 +296,16 @@ def _reap_on_failure(
     cleanup cannot silently fail. A case that asserts the worker is gone does
     so inside this context, before the fallback can mask a leak.
     """
-    try:
-        yield
-    except BaseException as active:
+    with retain_worker(pid_file):
         try:
-            os_kill_and_wait(pid_file, context=context)
-        except Exception as error:  # ruff: ignore[blind-except] - preserve the active failure.
-            _report_cleanup_error(context, error, active)
-        raise
-    os_kill_and_wait(pid_file, context=context)
+            yield
+        except BaseException as active:
+            try:
+                os_kill_and_wait(pid_file, context=context)
+            except Exception as error:  # ruff: ignore[blind-except] - preserve the active failure.
+                _report_cleanup_error(context, error, active)
+            raise
+        os_kill_and_wait(pid_file, context=context)
 
 
 @contextlib.asynccontextmanager
@@ -519,15 +321,16 @@ async def _reap_on_failure_async(
     off the loop and follows the sync helper's failure rules: a cleanup error
     is reported beside an active failure, and raised when the body succeeded.
     """
-    try:
-        yield
-    except BaseException as active:
+    with retain_worker(pid_file):
         try:
-            await asyncio.to_thread(os_kill_and_wait, pid_file, context=context)
-        except Exception as error:  # ruff: ignore[blind-except] - preserve the active failure.
-            _report_cleanup_error(context, error, active)
-        raise
-    await asyncio.to_thread(os_kill_and_wait, pid_file, context=context)
+            yield
+        except BaseException as active:
+            try:
+                await asyncio.to_thread(os_kill_and_wait, pid_file, context=context)
+            except Exception as error:  # ruff: ignore[blind-except] - preserve the active failure.
+                _report_cleanup_error(context, error, active)
+            raise
+        await asyncio.to_thread(os_kill_and_wait, pid_file, context=context)
 
 
 __all__ = [
