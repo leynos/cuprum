@@ -55,7 +55,7 @@ retention are outside those byte counts. A thread-safe interpreter-wide pool
 permits at most 16 delivery workers. The permit remains charged until actual
 thread exit, including after public abandonment. Capacity exhaustion before
 required setup raises before a child starts. Optional presentation refused at
-admission is reported as loss. There is no inline fallback.
+admission is reported as `CAPACITY_EXHAUSTED`. There is no inline fallback.
 
 The admitted worker owns session opening, routes and metadata, queued writes,
 flushes, and take-once eventual session close. Opening finishes before child

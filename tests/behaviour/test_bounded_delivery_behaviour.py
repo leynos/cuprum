@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 
-from pytest_bdd import given, scenario, then, when
+from pytest_bdd import given, parsers, scenario, then, when
 
 from cuprum import RelayFallback
 from cuprum.echo_events import EchoErrorCategory, EchoStream
@@ -46,3 +47,37 @@ def _check_capture(result: CommandResult) -> None:
             stream=EchoStream.STDOUT, error_category=EchoErrorCategory.DROPPED
         ),
     ), "the refusal must produce one categorical stdout diagnostic"
+
+
+@scenario(
+    "../features/bounded_delivery.feature",
+    "Presentation refusal leaves a complete result",
+)
+def test_independent_stream_capture() -> None:
+    """Check capture at each route's own completion boundary."""
+
+
+@when(
+    parsers.parse("I consume a longer line through a {route}"), target_fixture="result"
+)
+def _capture_route(options: RunOutputOptions, route: str) -> CommandResult:
+    """Read the final stage, exhaust iteration or await the owned handle."""
+    build = python_builder()
+    command = build("-c", "print('retained')")
+    context = ExecutionContext(stdout_sink=io.StringIO())
+    if route == "pipeline":
+        pipeline = build("-c", "pass") | command
+        return pipeline.run_sync(output=options, context=context).stages[-1]
+
+    async def consume() -> CommandResult:
+        """Keep each live object on the event loop where it started."""
+        if route == "handle":
+            handle = await command.start(output=options, context=context)
+            return await handle.wait()
+        async with command.lines(output=options, context=context) as stream:
+            lines = [line.text async for line in stream]
+        assert lines == ["retained"], "presentation refusal must not lose lines"
+        assert stream.result is not None, "exhaustion must settle the result"
+        return stream.result
+
+    return asyncio.run(consume())

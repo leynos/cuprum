@@ -887,6 +887,7 @@ exclude = ["unittests/**"]
 members = [
     "cuprum/_bounded_delivery.py",
     "cuprum/_bounded_opening.py",
+    "cuprum/_sink_lifecycle.py",
     "cuprum/_delivery_factory.py",
     "cuprum/_pipeline_types.py",
     "cuprum/_pipeline_internals.py",

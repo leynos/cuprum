@@ -1,4 +1,8 @@
-"""Validate presentation policy at the public output options boundary."""
+"""Validate and normalize public presentation-delivery options.
+
+RunOutputOptions and concurrent command configuration use these helpers to
+select the finite default or preserve an explicit inline choice.
+"""
 
 from __future__ import annotations
 

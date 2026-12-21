@@ -16,7 +16,15 @@ from cuprum._delivery_admission import (
     _transfer_payload,
 )
 from cuprum._delivery_counters import _saturating_add
-from cuprum._delivery_payload import _DeliveryPayload, _resolve_payload, _write_payload
+from cuprum._delivery_payload import (
+    _bind_write,
+    _DeliveryCloseResult,
+    _DeliveryFailure,
+    _DeliveryItem,
+    _DeliveryPayload,
+    _resolve_payload,
+    _UndeliveredBytes,
+)
 from cuprum._delivery_settlement import _DeliverySettlement
 
 if typ.TYPE_CHECKING:
@@ -64,41 +72,6 @@ class BoundedDelivery:
 
     max_queued_bytes: int
     drain_grace_s: float | None = None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryItem:
-    """One ordered sink operation waiting for the delivery worker."""
-
-    stream: EchoStream
-    payload: _DeliveryPayload
-    flush: bool
-    diagnostics: _RelayDiagnostics | None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryFailure:
-    """A destination failure without its exception or payload details."""
-
-    stream: EchoStream
-    diagnostics: _RelayDiagnostics | None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _UndeliveredBytes:
-    """Unconfirmed output grouped by the drain that queued it."""
-
-    stream: EchoStream
-    byte_count: int
-    diagnostics: _RelayDiagnostics | None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryCloseResult:
-    """Diagnostics collected when a run closes its delivery worker."""
-
-    failures: tuple[_DeliveryFailure, ...]
-    undelivered_bytes: tuple[_UndeliveredBytes, ...]
 
 
 @dc.dataclass(slots=True, init=False)
@@ -159,6 +132,33 @@ class _DeliveryWorker:
         self._thread = None
         if startup is None:
             self.start()
+
+    def bind_operation_lock(self, lock: threading.Lock) -> None:
+        """Share the bracket's serialization lock before worker startup."""
+        self._operation_lock = lock
+
+    def bind_destinations(
+        self, destinations: dict[EchoStream, _DeliveryDestination]
+    ) -> None:
+        """Install the worker-resolved routes before the first enqueue."""
+        self.destinations = destinations
+
+    def own_session(self) -> None:
+        """Reserve this worker for finalization after drain."""
+        self.settlement = self._budget
+
+    def begin_drain(self, grace: float) -> tuple[futures.Future[None] | None, float]:
+        """Stop admission and hand the asynchronous waiter its remaining time."""
+        with self._condition:
+            self._closing = True
+            self._condition.notify_all()
+            completion = self._drained if self._thread is not None else None
+        return completion, self._budget.start_or_remaining(grace)
+
+    @property
+    def has_worker(self) -> bool:
+        """Distinguish queue refusal from missing worker capacity."""
+        return self._thread is not None
 
     def start(self) -> None:
         """Admit the worker before opening or retaining queued work."""
@@ -258,7 +258,9 @@ class _DeliveryWorker:
 
     def _wait_drain(self, grace: float) -> None:
         """Share the drain allowance with any outstanding session close."""
-        remaining = self._budget.remaining(grace)
+        remaining = self._budget.start_or_remaining(grace)
+        if not remaining:
+            return
         if self.settlement is None:
             self.thread.join(remaining)
         else:
@@ -331,20 +333,25 @@ class _DeliveryWorker:
         """Perform one blocking destination write and its optional flush."""
         destination = self.destinations[item.stream]
         with self._operation_lock:
-            with self._condition:
-                if self._abandoned:
-                    return
+            if not self._admit_operation():
+                return
             target, value = _resolve_payload(destination, item.payload)
             if item.payload.final and isinstance(value, bytes):
                 return
-            with self._condition:
-                if self._abandoned:
-                    return
-            _write_payload(target, value)
-            with self._condition:
-                should_flush = item.flush and not self._abandoned
-            if should_flush:
-                destination.flush()
+            if value and self._admit_operation():
+                self._invoke(_bind_write(target, value))
+            if item.flush and self._admit_operation():
+                self._invoke(destination.flush)
+
+    def _invoke(self, operation: cabc.Callable[[], object]) -> None:
+        """Check again after arbitrary application code in descriptor lookup."""
+        if self._admit_operation():
+            operation()
+
+    def _admit_operation(self) -> bool:
+        """Linearize one descriptor lookup or bound call against abandonment."""
+        with self._condition:
+            return not self._abandoned
 
     def _discard_queued(self) -> None:
         """Forget every pending item and account for its bytes as undelivered."""

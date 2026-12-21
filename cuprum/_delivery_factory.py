@@ -1,4 +1,8 @@
-"""Compose one presentation worker with its run-owned bracket."""
+"""Build the run-owned worker from resolved stream destinations and sink ownership.
+
+Command and pipeline configuration use this composition point to share one FIFO,
+worker admission and setup callbacks.
+"""
 
 from __future__ import annotations
 
@@ -49,6 +53,6 @@ def _new_delivery_worker(
         if bracket.opening is None
         else bracket.opening.startup.run,
     )
-    worker._operation_lock = bracket.writer_lock
+    worker.bind_operation_lock(bracket.writer_lock)
     bracket.attach_worker(worker)
     return worker

@@ -26,7 +26,7 @@ import logging
 import typing as typ
 
 from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
-from cuprum._delivery_lifecycle import _record_delivery_event
+from cuprum._delivery_lifecycle import _record_delivery_event, _refusal_category
 from cuprum._delivery_payload import _TextFallback
 from cuprum._echo_truncation import _split_echo_segments
 from cuprum.echo_events import (
@@ -270,7 +270,7 @@ def _echo_write(
         if dropped_bytes:
             _record_delivery_event(
                 state.config.stream,
-                EchoErrorCategory.DROPPED,
+                _refusal_category(state.config.delivery),
                 dropped_bytes=dropped_bytes,
                 diagnostics=state.relay_diagnostics,
             )

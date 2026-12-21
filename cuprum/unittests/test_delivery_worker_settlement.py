@@ -35,11 +35,29 @@ class _Session:
             raise TimeoutError(message)
 
 
-def test_original_worker_stays_charged_until_finalization_exits() -> None:
+class _DeferredSession(_Session):
+    """Return from close before the adapter has finished its deferred work."""
+
+    def close(self, outcome: SessionOutcome) -> None:
+        """Register a deferred terminal action."""
+        self.closes += 1
+
+    def wait_settled(self) -> None:
+        """Keep the original worker charged after close returns."""
+        self.thread = threading.current_thread()
+        self.entered.set()
+        if not self.release.wait(5):
+            raise TimeoutError
+
+
+@pytest.mark.parametrize("session_type", [_Session, _DeferredSession])
+def test_original_worker_stays_charged_until_finalization_exits(
+    session_type: type[_Session],
+) -> None:
     """Public abandonment cannot free capacity while a lease retains work."""
     pool = _WorkerPool(1)
     worker = _DeliveryWorker({}, 1, pool=pool)
-    session = _Session()
+    session = session_type()
     bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=0.0)
     bracket.attach_worker(worker)
     outcome = SessionOutcome(outcome=TerminalOutcome.EXIT_ZERO, exit_code=0)
@@ -59,3 +77,14 @@ def test_original_worker_stays_charged_until_finalization_exits() -> None:
     replacement = pool.start(lambda: None)
     replacement.join(2)
     assert not replacement.is_alive(), "actual exit must restore capacity"
+
+
+def test_zero_wait_does_not_consume_or_extend_previous_grace() -> None:
+    """An event-loop close has zero wait even before the deadline passes."""
+    from cuprum._delivery_settlement import _DeliverySettlement
+
+    times = iter((1.0, 2.0, 3.0))
+    settlement = _DeliverySettlement(clock=times.__next__)
+    assert settlement.start_or_remaining(5) == 5, "start with the full allowance"
+    assert settlement.start_or_remaining(0) == 0, "a cancelled drain cannot wait"
+    assert settlement.start_or_remaining(5) == 3, "keep the original deadline"

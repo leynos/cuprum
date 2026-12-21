@@ -1,16 +1,19 @@
-"""Pre-spawn ownership of a bounded sink's initialization."""
+"""Own bounded sink initialization before subprocess creation.
+
+The sink bracket uses this coordinator to open on its delivery worker, transfer
+a timely session result, and retire late sessions on the original owner.
+"""
 
 from __future__ import annotations
 
-import copy
 import dataclasses as dc
-import sys
 import typing as typ
 
 from cuprum._delivery_startup import _DeliveryStartup, _OpeningTimeoutError
+from cuprum._sink_session_operations import _close_owned_session
 from cuprum.events import TerminalOutcome
+from cuprum.sinks import _snapshot_sink
 from cuprum.sinks import base as sinks
-from cuprum.sinks.github_actions import GitHubActionsSink
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -35,11 +38,7 @@ class _BoundedOpening:
     def __init__(self, sink: sinks.OutputSink, start: sinks.SessionStart) -> None:
         """Snapshot initialization before any worker can observe it."""
         self.worker: _DeliveryWorker | None = None
-        if type(sink) is GitHubActionsSink:
-            sink = copy.copy(sink)
-            if sink.destination is None:
-                sink.destination = sys.stderr
-        self._sink, self._start = sink, start
+        self._sink, self._start = _snapshot_sink(sink), start
         self.destinations: dict[EchoStream, _DeliveryDestination] = {}
         self.startup = _DeliveryStartup(self._open, _retire_late_session)
 
@@ -83,8 +82,6 @@ class _BoundedOpening:
 
 def _retire_late_session(opened: _OpenedSession) -> None:
     """Finalize an unclaimed session after its opening operation returns."""
-    from cuprum._sink_lifecycle import _close_owned_session
-
     session, _destinations = opened
     if session is not None:
         _close_owned_session(
@@ -103,23 +100,16 @@ async def _prepare_presentation(
     worker = bracket._worker
     if worker is None:
         return
+    remaining = _opening_budget(configured_timeout, started_at, clock)
     opening = bracket.opening
     if opening is None:
         return
-    remaining = _opening_budget(configured_timeout, started_at, clock)
     try:
-        session, destinations = await opening.wait(remaining)
+        opened = await opening.wait(remaining)
     except BaseException:
         opening.abandon()
         raise
-    bracket.session = session
-    bracket.opening = None
-    bracket.routes = tuple(
-        (source, typ.cast("typ.IO[str]", destinations[stream]))
-        for stream, source in worker.destinations.items()
-    )
-    worker.destinations = destinations
-    bracket.attach_worker(worker)
+    bracket.adopt_opening(worker, opened)
     _opening_budget(configured_timeout, started_at, clock)
 
 
@@ -187,8 +177,6 @@ async def _prepare_pipeline_presentation(
     started_at = first.monotonic_clock()
     bracket = config.sink_bracket
     try:
-        if bracket._worker is not None and bracket.opening is None:
-            _opening_budget(config.timeout, started_at, first.monotonic_clock)
         await _prepare_presentation(
             bracket, config.timeout, started_at, first.monotonic_clock
         )

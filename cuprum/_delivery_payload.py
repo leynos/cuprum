@@ -1,14 +1,24 @@
-"""Retain ordered source chunks and any worker-only text fallback."""
+"""Represent source chunks and worker-only text decoding.
+
+The stream echo renderer creates these payloads and the bounded worker resolves
+and writes them on the admitted worker, including reserved end-of-stream
+finalization.
+"""
 
 from __future__ import annotations
 
 import dataclasses as dc
+import functools
 import typing as typ
 
 from cuprum._delivery_admission import _payload_size
 
 if typ.TYPE_CHECKING:
     import codecs
+    import collections.abc as cabc
+
+    from cuprum._stream_drain_state import _RelayDiagnostics
+    from cuprum.echo_events import EchoStream
 
 
 @dc.dataclass(slots=True)
@@ -72,9 +82,45 @@ def _resolve_payload(
     return binary, value
 
 
-def _write_payload(target: typ.IO[str] | typ.BinaryIO, value: str | bytes) -> None:
-    """Write a resolved view without probing the destination a second time."""
+def _bind_write(
+    target: typ.IO[str] | typ.BinaryIO, value: str | bytes
+) -> cabc.Callable[[], int]:
+    """Resolve potentially blocking write descriptors before operation admission."""
     if isinstance(value, bytes):
-        typ.cast("typ.BinaryIO", target).write(value)
-    elif value:
-        typ.cast("typ.IO[str]", target).write(value)
+        return functools.partial(typ.cast("typ.BinaryIO", target).write, value)
+    return functools.partial(typ.cast("typ.IO[str]", target).write, value)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _DeliveryItem:
+    """One ordered sink operation waiting for the delivery worker."""
+
+    stream: EchoStream
+    payload: _DeliveryPayload
+    flush: bool
+    diagnostics: _RelayDiagnostics | None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _DeliveryFailure:
+    """A destination failure without its exception or payload details."""
+
+    stream: EchoStream
+    diagnostics: _RelayDiagnostics | None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _UndeliveredBytes:
+    """Unconfirmed output grouped by the drain that queued it."""
+
+    stream: EchoStream
+    byte_count: int
+    diagnostics: _RelayDiagnostics | None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _DeliveryCloseResult:
+    """Diagnostics collected when a run closes its delivery worker."""
+
+    failures: tuple[_DeliveryFailure, ...]
+    undelivered_bytes: tuple[_UndeliveredBytes, ...]

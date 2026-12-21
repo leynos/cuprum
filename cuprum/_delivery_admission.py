@@ -1,4 +1,9 @@
-"""Interpreter-wide delivery permits and per-queue retention decisions."""
+"""Account for cross-run delivery worker permits and payload admission.
+
+The bounded worker reserves a shared interpreter-wide permit before thread
+creation and uses the pure payload reducers here to refuse queue growth
+atomically.
+"""
 
 from __future__ import annotations
 

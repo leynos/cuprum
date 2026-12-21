@@ -1,4 +1,9 @@
-"""Shared presentation-sink session lifecycle for command and pipeline runs."""
+"""Own the sink session lifecycle shared by command and pipeline runs.
+
+Their configuration paths use the sink bracket to resolve opening, frame and
+close operations, delegating adapter calls to the session-operation helpers and
+bounded ownership to the delivery worker.
+"""
 
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ from cuprum.events import TerminalOutcome
 from cuprum.sinks import base as sinks
 
 if typ.TYPE_CHECKING:
+    from cuprum._bounded_opening import _OpenedSession
     from cuprum._delivery_settlement import _DeliverySettlement
     from cuprum._result_types import _AnyCommandResult
     from cuprum.sh import SafeCmd
@@ -161,8 +167,22 @@ class _SinkBracket:
         if self.opening is not None:
             self.opening.worker = worker
         if self.session is not None:
-            worker.settlement = worker._budget
-            self._worker = worker
+            worker.own_session()
+
+    def adopt_opening(
+        self,
+        worker: _DeliveryWorker,
+        opened: _OpenedSession,
+    ) -> None:
+        """Adopt a claimed session and its routing before starting any drain."""
+        self.session, destinations = opened
+        self.opening = None
+        self.routes = tuple(
+            (source, typ.cast("typ.IO[str]", destinations[stream]))
+            for stream, source in worker.destinations.items()
+        )
+        worker.bind_destinations(destinations)
+        self.attach_worker(worker)
 
     def resolve_destination(self, fallback: typ.IO[str]) -> typ.IO[str]:
         """Return the active session's log destination, or *fallback*.

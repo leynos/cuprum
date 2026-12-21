@@ -1,4 +1,8 @@
-"""Owned destination lease state and eventual settlement notification."""
+"""Track annotation leases and eventual settlement on GitHub Actions.
+
+The lease adapter uses this state to serialize writes and notify session close
+when in-flight annotations finish.
+"""
 
 from __future__ import annotations
 

@@ -94,3 +94,74 @@ def test_pending_start_is_charged_before_thread_creation() -> None:
     assert attempts == [thread.name], (
         "rejected starts must not construct another thread"
     )
+
+
+def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
+    """Hold the production permits through abandonment and exercise lazy refusal."""
+    import io
+
+    from cuprum.echo_events import EchoErrorCategory
+    from cuprum.sh import ExecutionContext, RunOutputOptions
+    from tests.helpers.catalogue import python_builder
+
+    sink = BlockedSink(wait_timeout_s=30)
+    workers: list[_DeliveryWorker] = []
+    stream = EchoStream.STDOUT
+    try:
+        workers.extend(_DeliveryWorker({stream: sink}, 1) for _ in range(16))
+        workers[0].enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+        assert sink.started.wait(2), "the first slot must survive public abandonment"
+        workers[0].close(0)
+        with pytest.raises(RuntimeError, match="capacity"):
+            _DeliveryWorker({stream: sink}, 1)
+        lazy = _DeliveryWorker({stream: sink}, 1, startup=lambda: True)
+        refused = lazy.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        assert refused == 1, "lazy refusal must account for the original byte"
+        assert lazy.queued_bytes == 0, "a refused worker cannot retain data"
+        mirror = io.StringIO()
+        result = python_builder()("-c", "print('retained')").run_sync(
+            output=RunOutputOptions(echo_stdout=True),
+            context=ExecutionContext(stdout_sink=mirror),
+        )
+        assert result.stdout == "retained\n", "exhaustion must preserve capture"
+        assert not mirror.getvalue(), "exhaustion must never write inline"
+        assert any(
+            item.error_category is EchoErrorCategory.CAPACITY_EXHAUSTED
+            for item in result.relay_fallbacks
+        ), "report unavailable workers separately from queue saturation"
+    finally:
+        sink.release.set()
+        for worker in workers:
+            worker.close()
+            worker.thread.join(2)
+
+
+@pytest.mark.parametrize("operation", ["write", "flush"])
+def test_abandonment_during_method_lookup_prevents_call(operation: str) -> None:
+    """Pause between payload resolution and entry into each bound method."""
+    entered = threading.Event()
+    release = threading.Event()
+    sink = BlockedSink()
+    sink.release.set()
+    callback = mock.Mock()
+
+    def resolve() -> mock.Mock:
+        """Model a destination with a blocking method descriptor."""
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError
+        return callback
+
+    stream = EchoStream.STDOUT
+    descriptor = mock.PropertyMock(side_effect=resolve)
+    with mock.patch.object(type(sink), operation, descriptor):
+        worker = _DeliveryWorker({stream: sink}, 1)
+        try:
+            worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+            assert entered.wait(2), "the method descriptor must be active"
+        finally:
+            worker.close(0)
+            release.set()
+            worker.thread.join(2)
+        assert not worker.thread.is_alive(), "the abandoned worker must exit"
+        callback.assert_not_called()

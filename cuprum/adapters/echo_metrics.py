@@ -149,6 +149,7 @@ def _record_error_metric(collector: MetricsCollector, event: EchoEvent) -> None:
             )
         case (
             EchoErrorCategory.DROPPED
+            | EchoErrorCategory.CAPACITY_EXHAUSTED
             | EchoErrorCategory.DELIVERY_ERROR
             | EchoErrorCategory.UNDELIVERED
         ):

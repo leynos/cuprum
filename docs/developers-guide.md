@@ -10584,17 +10584,26 @@ dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
 accepted rationale and compatibility constraints.
 
-Bounded output has a parallel ownership seam: `_bounded_delivery.py` owns the
-shared byte-bounded FIFO and its daemon worker; `_command_execution_config.py`
-and `_pipeline_config.py` resolve destinations and retain setup ownership;
-`_delivery_lifecycle.py` closes the worker and publishes loop-side diagnostics;
-and `_sink_lifecycle.py` serializes presentation-session close after active
-writes. `_delivery_drain.py` waits on the original worker's completion future
-without starting another thread or using the default executor. The worker also
-owns deferred opening through `_delivery_startup.py`, and `_bounded_opening.py`
-coordinates that transfer at the spawn boundary. See
-[ADR-025](adrs/adr-0025-bounded-output-delivery.md) for the queue, loss, and
-shutdown contract.
+For the ownership of opening, queuing and settlement, see the
+[bounded delivery modules](repository-layout.md#bounded-delivery-modules). The
+[bounded delivery design](cuprum-design.md#74-tee-and-output-observation) and
+[ADR-040](adrs/adr-0040-default-bounded-presentation-delivery.md) document
+resource limits, ordering and caller ownership.
+
+### Delivery verification tools
+
+`make delivery-bench` runs public command workloads and emits JSON
+measurements. Set `DELIVERY_BENCH_BACKEND` to `python` or `rust` to choose the
+execution backend. See the [benchmark guide](../benchmarks/README.md) for
+workloads and output fields.
+
+`make delivery-model` explores the bounded lifecycle model, and
+`make delivery-model-negative` verifies that the two deliberate ownership
+mutations are detected. Both require FizzBee 0.5.4. Set `FIZZ` to the
+executable path when it is outside the default cache location. The
+[`delivery-model` CI workflow](../.github/workflows/delivery-model.yml) runs
+these checks. Bounds, assumptions and production correspondence are in the
+[model guide](../verification/delivery/README.md).
 
 A process-level complement sits outside those run-owned seams. CPython flushes
 `sys.stdout` and `sys.stderr` after every `atexit` callback, so a reader that

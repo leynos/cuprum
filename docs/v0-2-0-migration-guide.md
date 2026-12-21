@@ -1250,10 +1250,10 @@ Consumers that serialize or display these optional fields should preserve
 `relay_fallbacks` tuple. Each `RelayFallback` contains the affected stream and
 a closed error category, so consumers can count or report per-command fallbacks
 without parsing log messages. The category is `unicode_encode` or `broken_pipe`
-for a sink that failed, and `dropped`, `undelivered`, or `delivery_error` for
-output that a `BoundedDelivery` could not hand over. Pipeline stage results
-expose the records owned by that stage, with stdout records before stderr
-records.
+for a sink that failed, and `dropped`, `undelivered`, `capacity_exhausted`, or
+`delivery_error` for output that a `BoundedDelivery` could not hand over.
+Pipeline stage results expose the records owned by that stage, with stdout
+records before stderr records.
 
 The field is trailing and defaults to `()`, so existing six-argument positional
 construction and existing keyword construction remain compatible. Commands that
@@ -1401,6 +1401,11 @@ echoed output; sink failures are reported after delivery on categorical
 loss. A worker callback may run on its delivery thread, and an entered sink
 call can have effects after the run returns. Keep caller-owned destinations
 usable until an abandoned operation and its finalizer settle.
+
+Alert on `capacity_exhausted` in the `error_category` label of
+`cuprum_echo_delivery_events_total` for shared worker refusals. Check for
+blocked destinations. The `undelivered` category counts unconfirmed output, and
+`dropped` covers local queue and decoder limits.
 
 Applications that collect data through echo callbacks must select
 `RunOutputOptions(delivery=None)` to keep synchronous callback execution and

@@ -1,4 +1,9 @@
-"""Adapter calls serialized by the run's presentation owner."""
+"""Run sink session operations under the presentation owner's serialization lock.
+
+The sink bracket uses these adapter-facing helpers to frame, flush and close
+sessions after ordered worker delivery, while keeping sink calls out of event-
+loop teardown.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,6 @@ import typing as typ
 
 if typ.TYPE_CHECKING:
     from cuprum.sinks import base as sinks
-from cuprum.sinks.github_actions import _wait_for_annotations
 
 
 def _open_sink_session(
@@ -53,4 +57,6 @@ def _close_owned_session(
 ) -> None:
     """Keep the original worker charged through deferred annotation publication."""
     _close_sink_session(session, outcome=outcome)
-    _wait_for_annotations(session)
+    wait = getattr(session, "wait_settled", None)
+    if wait is not None:
+        wait()

@@ -4370,13 +4370,23 @@ a worker failure is also reported as `UNDELIVERED`.
 
 The interpreter shares 16 delivery worker slots across concurrent runs. When
 they are occupied, required bounded sink setup raises `RuntimeError` before
-spawning. An abandoned writer holds its slot until the thread exits. The
-source-byte limit also bounds the number of waiting items. A separate
+spawning. A refused lazy echo or idle write reports `CAPACITY_EXHAUSTED`. An
+abandoned writer holds its slot until the thread exits. The source-byte limit
+also bounds waiting data items. Each drain with a dynamic binary view may queue
+one additional zero-byte record to finalize its text decoder. A separate
 retained-size check can reject expanded text. Results retain one loss record
 per stream, category and drain even if an echo observer sees many dropped
 chunks. If a text decoder buffers more than one read of incomplete input
 (normally 64 KiB), bounded delivery reports `DROPPED` and stops mirroring that
 stream. Capture continues.
+
+With `EchoMetricsHook`, monitor `cuprum_echo_delivery_events_total` and
+`cuprum_echo_delivery_bytes_total` by `stream` and `error_category`. Repeated
+`capacity_exhausted` indicates shared slot pressure. Check for blocked
+destinations or excessive concurrency before increasing a queue. Repeated
+`dropped` suggests queue or decoder limits. Investigate `undelivered` for
+unconfirmed data at settlement and `delivery_error` for writer failures. The
+counters do not measure live threads or prove a worker is stranded.
 
 Bounded opening, including framing and flushes, runs on the admitted delivery
 worker before child creation. It consumes the same execution clock as spawn and

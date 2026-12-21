@@ -17,10 +17,11 @@ from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
     ("category", "byte_count"),
     [
         (EchoErrorCategory.DROPPED, 7),
+        (EchoErrorCategory.CAPACITY_EXHAUSTED, 5),
         (EchoErrorCategory.DELIVERY_ERROR, None),
         (EchoErrorCategory.UNDELIVERED, 11),
     ],
-    ids=["queue-drop", "sink-error", "shutdown-loss"],
+    ids=["queue-drop", "capacity", "sink-error", "shutdown-loss"],
 )
 def test_delivery_events_and_bytes_use_bounded_metric_labels(
     category: EchoErrorCategory,

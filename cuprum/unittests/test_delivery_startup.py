@@ -182,8 +182,11 @@ def test_public_open_expiry_returns_without_spawning(
             error = failure
         completed.set_result(error)
 
+    spawn_attempted = threading.Event()
+
     def refuse_spawn(*_args: object, **_kwargs: object) -> typ.Never:
         """Fail if orchestration crosses the child-creation boundary."""
+        spawn_attempted.set()
         msg = "a child was spawned after opening expiry"
         raise AssertionError(msg)
 
@@ -205,6 +208,7 @@ def test_public_open_expiry_returns_without_spawning(
         caller.join(2)
     assert session.closed_event.wait(2), "late opening must eventually finalize"
     assert session.closed == 1, "late opening must finalize once"
+    assert not spawn_attempted.is_set(), "late completion cannot authorize spawn"
 
 
 def test_session_property_failure_is_closed_by_opening_worker() -> None:

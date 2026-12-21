@@ -80,8 +80,10 @@ def test_omission_is_independent_of_capture_and_echo() -> None:
     """Use one finite policy even when presentation will be idle."""
     default = RunOutputOptions().delivery
     assert isinstance(default, BoundedDelivery), "omission must bound delivery"
-    assert default.max_queued_bytes > 0, "queue must be finite and nonempty"
-    assert default.drain_grace_s is not None, "the default must specify settlement"
+    assert default.max_queued_bytes == 256 * 1024, "queue must be finite and nonempty"
+    assert default.drain_grace_s == pytest.approx(0.05), (
+        "the default must specify settlement"
+    )
     for capture in (False, True):
         for echo in (False, True):
             options = RunOutputOptions(capture=capture, echo=echo)
@@ -145,22 +147,27 @@ def test_concurrent_commands_forward_the_delivery_policy() -> None:
     assert sink.owner is threading.current_thread(), "inline batch lost thread affinity"
 
 
-def test_expired_echo_pipeline_does_not_spawn(tmp_path: pathlib.Path) -> None:
-    """A pipeline with only echo still checks expiry before the first spawn."""
+@pytest.mark.parametrize("stages", [1, 2])
+def test_expired_echo_does_not_spawn(tmp_path: pathlib.Path, stages: int) -> None:
+    """A run with only echo still checks expiry before the first spawn."""
+    from cuprum import _wait4_spawn
+
     marker = tmp_path / "spawned"
     command = python_builder()("-c", f"open({str(marker)!r}, 'w').close()")
-    pipeline = command | command
+    pipeline = command | command if stages == 2 else command
     output = RunOutputOptions(echo=True)
-    with mock.patch.object(
-        asyncio, "create_subprocess_exec", wraps=asyncio.create_subprocess_exec
-    ) as spawn:
+    boundary = _wait4_spawn if stages == 1 else asyncio
+    method = "spawn_direct_process" if stages == 1 else "create_subprocess_exec"
+    with mock.patch.object(boundary, method, wraps=getattr(boundary, method)) as spawn:
         with pytest.raises(TimeoutExpired) as expired:
             pipeline.run_sync(timeout=0, output=output)
         assert expired.value.timeout == 0, "retain the exhausted execution budget"
         spawn.assert_not_called()
         assert not marker.exists(), "an expired pipeline started a child"
         pipeline.run_sync(timeout=10, output=output)
-        assert spawn.await_count == 2, "the probe must observe both permitted stages"
+        assert spawn.await_count == stages, (
+            "the probe must observe all permitted stages"
+        )
         assert marker.exists(), "a permitted stage must reach the marker"
 
 

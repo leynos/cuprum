@@ -1,4 +1,8 @@
-"""Pure saturating arithmetic for bounded presentation accounting."""
+"""Provide pure saturating arithmetic for delivery-loss counters.
+
+Queue and relay diagnostic owners use these reducers so counts stop at the
+unsigned 64-bit maximum instead of wrapping.
+"""
 
 from __future__ import annotations
 

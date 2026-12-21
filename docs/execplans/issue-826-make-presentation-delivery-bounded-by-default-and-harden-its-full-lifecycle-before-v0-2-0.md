@@ -83,9 +83,11 @@ and operating-system reaping remain outside hard timing guarantees.
   distinct lifecycle states. Both mutants failed as intended. Five CrossHair
   contracts, four real ownership traces and a capture scenario passed locally.
   See the [model evidence](../../verification/delivery/README.md) for bounds,
-  assumptions and counterexamples. Hosted checks remain pending.
-- [ ] M4. Select defaults, migrate and verify adoption.
-  On 2026-12-21, the expanded five-trial benchmark swept 10, 50 and 250 ms on
+  assumptions and counterexamples. Hosted model checks passed on `3221b4e2f`.
+- [x] M4. Select defaults, migrate and verify adoption.
+  At `3221b4e2f` the local gates, CodeRabbit follow-up and ten required checks
+  on [PR #881](https://github.com/leynos/cuprum/pull/881) passed. On
+  2026-12-21, the expanded five-trial benchmark swept 10, 50 and 250 ms on
   public commands too. At 256 KiB no burst lost output in fifteen trials. At 64
   KiB one 50 ms trial lost 8 KiB. At 256 KiB blocked writes and flushes with 50
   ms grace settled within 50.49 ms in this sample. Choose four full 64 KiB
@@ -316,8 +318,13 @@ The candidate uses bounded presentation by default. The model and negative
 controls passed locally in M3. The first M4 suite exposed functional echo
 consumers in the parity harness and live error scenarios. These now explicitly
 select inline delivery, including through the new keyword-only option on
-`ConcurrentConfig`. Runs without a sink defer expiry to the existing spawn
-check. Full validation and prerelease qualification remain outstanding.
+`ConcurrentConfig`. PR assessment exposed a second pipeline budget at
+collection. The revised collector debits the first stage timestamp recorded
+before opening. Echo-only commands also reject an expired budget before spawn.
+The worker checks for abandonment after resolving each method descriptor.
+Review repairs require fresh validation. Installed prerelease qualification
+remains with the release owner. The delivery-specific handoff to #836 is
+recorded in ADR-0040.
 
 ## Revision note
 

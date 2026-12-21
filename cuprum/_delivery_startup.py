@@ -1,4 +1,9 @@
-"""Transfer opening results between one presentation worker and its awaiter."""
+"""Transfer opening results between the run and its admitted worker.
+
+The bounded-opening coordinator supplies the open and late-finalization
+callbacks; this module prevents a late result from changing run ownership after
+cancellation or expiry.
+"""
 
 from __future__ import annotations
 

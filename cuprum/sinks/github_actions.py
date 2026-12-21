@@ -50,6 +50,7 @@ read at :meth:`open_session` time). Pass ``force=True`` to frame local runs.
 
 from __future__ import annotations
 
+import copy
 import sys
 import typing as typ
 
@@ -77,7 +78,7 @@ from cuprum.sinks._github_actions_titles import (
 if typ.TYPE_CHECKING:
     import threading
 
-    from cuprum.sinks.base import SessionOutcome, SessionStart
+    from cuprum.sinks.base import OutputSink, SessionOutcome, SessionStart
 
 __all__ = ["GitHubActionsSession", "GitHubActionsSink"]
 
@@ -238,14 +239,19 @@ class GitHubActionsSession:
                 write=self._write_frames,
             )
 
+    def wait_settled(self) -> None:
+        """Wait for the shared lease to publish this closed session's annotation.
+
+        Bounded delivery calls this on its worker after closing the session.
+        The final participant in a group releases all waiting owners.
+        """
+        if self._settled is not None:
+            self._settled.wait()
+
     def _write_frames(self, frames: tuple[str, ...]) -> None:
         """Write one framing block to the log and flush it.
 
-        Cooperating sessions that share a destination are serialized by that
-        destination's lease while the block is written, so their framing
-        blocks cannot interleave. A writer that bypasses the lease can still
-        interleave between a block's writes. That is an ordering guarantee
-        between cooperating sessions, not atomicity against every writer.
+        Only cooperating writers share the lease.
         """
         _write_frame_block(self._log, frames)
 
@@ -383,7 +389,11 @@ class GitHubActionsSink:
         )
 
 
-def _wait_for_annotations(session: object) -> None:
-    """Keep the original delivery worker charged until the lease retires."""
-    if isinstance(session, GitHubActionsSession) and session._settled is not None:
-        session._settled.wait()
+def _snapshot_sink(sink: OutputSink) -> OutputSink:
+    """Pin the run's default destination before handing opening to a worker."""
+    if type(sink) is not GitHubActionsSink:
+        return sink
+    snapshot = copy.copy(sink)
+    if snapshot.destination is None:
+        snapshot.destination = sys.stderr
+    return snapshot

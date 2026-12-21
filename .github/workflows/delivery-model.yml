@@ -40,6 +40,8 @@ jobs:
           uv run --frozen --python 3.13 pytest -q -rs \
             cuprum/unittests/test_delivery_reducers_crosshair.py \
             cuprum/unittests/test_delivery_model_conformance.py \
+            cuprum/unittests/test_delivery_startup.py::test_public_open_expiry_returns_without_spawning \
+            cuprum/unittests/test_bounded_delivery_admission.py::test_abandonment_during_method_lookup_prevents_call \
             --junitxml=.cache/delivery-model/contracts.xml
           python - <<'PY'
           import xml.etree.ElementTree as ET

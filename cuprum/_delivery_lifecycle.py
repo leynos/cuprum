@@ -78,10 +78,17 @@ def _queue_idle_diagnostic(
     if dropped_bytes:
         _record_delivery_event(
             EchoStream.STDERR,
-            EchoErrorCategory.DROPPED,
+            _refusal_category(worker),
             dropped_bytes=dropped_bytes,
             diagnostics=diagnostics,
         )
+
+
+def _refusal_category(worker: _DeliveryWorker | None) -> EchoErrorCategory:
+    """Identify a lazy worker admission refusal separately from a full queue."""
+    if worker is not None and not worker.has_worker:
+        return EchoErrorCategory.CAPACITY_EXHAUSTED
+    return EchoErrorCategory.DROPPED
 
 
 def _record_delivery_event(

@@ -26,20 +26,30 @@ wall-clock scheduling. The projections share the invariant that each live
 worker has its own permit. They do not prove a refinement of the complete
 Python program.
 
-| Model action               | Production boundary                                   |
-| -------------------------- | ----------------------------------------------------- |
-| Reserve and Start          | `_WorkerPool._try_reserve` and `start`                |
-| FailedStart                | Startup exception returning the reserved permit       |
-| OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization |
-| OpenFailure                | Opening error propagated before child creation        |
-| Enqueue                    | `_DeliveryWorker.enqueue` atomic queue admission      |
-| EnterWrite                 | `_next_item` and `_deliver` operation admission       |
-| WriteReturn and EnterFlush | Writer return and abandonment check                   |
-| Terminal and Tick          | First settlement expiry and advancing monotonic time  |
-| Abandon                    | Drain expiry discards pending presentation            |
-| EnterClose and CloseReturn | Worker-owned take-once terminal callback              |
-| ActualExit and Reap        | Thread termination and next admission observing it    |
-| Recycle                    | A new generation after confirmed worker exit          |
+| Model action               | Production boundary                                       |
+| -------------------------- | --------------------------------------------------------- |
+| Reserve and Start          | `_WorkerPool._try_reserve` and `start`                    |
+| FailedStart                | Startup exception returning the reserved permit           |
+| OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization     |
+| AuthorizeSpawn             | Timely session claim and the final pre-spawn budget check |
+| RetireLateOpening          | Worker retires an unclaimed result without spawning       |
+| BindWrite and BindFlush    | Method lookup on the delivery worker                      |
+| OpenFailure                | Opening error propagated before child creation            |
+| Enqueue                    | `_DeliveryWorker.enqueue` atomic queue admission          |
+| EnterWrite                 | `_next_item` and `_deliver` operation admission           |
+| WriteReturn and EnterFlush | Writer return and abandonment check                       |
+| Terminal and Tick          | First settlement expiry and advancing monotonic time      |
+| Abandon                    | Drain expiry discards pending presentation                |
+| EnterClose and CloseReturn | Worker-owned take-once terminal callback                  |
+| ActualExit and Reap        | Thread termination and next admission observing it        |
+| Recycle                    | A new generation after confirmed worker exit              |
+
+The seven public opening-expiry cases in `test_delivery_startup.py` trap actual
+spawn attempts through late session close. A separate echo-only test checks the
+direct and pipeline boundaries with positive controls. NoLateSpawn rejects
+authorization after a terminal decision. Execution time itself is outside this
+projection. The injected-clock test in `test_pipeline_deadline_clock.py` checks
+that collection receives only the remainder.
 
 Lifecycle phase also records the outstanding sink operation. Opening failure
 abstracts both a failed initializer with no returned session and partial
@@ -50,9 +60,14 @@ initialization errors, routing-property failure and session ownership transfer.
 The FIFO stores stream identities, preserving shared stdout/stderr order.
 Enqueue remains possible during a blocked write or flush. The instrumentation
 records whether entering either operation observed abandonment. In-flight
-operations may return later. Closing can begin only after the entered operation
-settles and the queue drains or is discarded. Permits remain charged through
-opening, data operations and closing.
+operations may return later. In Python the final check under the condition
+admits one bound operation. Method lookup is itself arbitrary code, so the
+worker checks again after it. The descriptor tests pause both write and flush
+lookup, abandon the run, then verify neither method is invoked. Scheduling can
+intervene between admission and the callback's first Python instruction. The
+model does not assert wall-clock ordering of side effects. Closing can begin
+only after the entered operation settles and the queue drains or is discarded.
+Permits remain charged through opening, data operations and closing.
 
 ## Progress and assumptions
 
@@ -61,9 +76,9 @@ action is weakly fair and consumes a two-tick allowance once. The sink return
 actions have no fairness assumption. A sink can remain in opening, writing,
 flushing or closing forever. SettlementProgress still requires eventual
 abandonment of every terminal run. FinalizationProgress requires leaving
-written and closed phases, where only Cuprum actions remain. This is the
-conditional progress claim after an arbitrary call returns. It does not require
-sink recovery.
+opened, written and closed phases, where only Cuprum actions remain. This is
+the conditional progress claim after an arbitrary call returns. It does not
+require sink recovery.
 
 Recycle requires exit and resets per-generation state. Generation parity
 distinguishes successive uses, while old outstanding work prevents recycling.
@@ -86,9 +101,10 @@ lifecycle work.
 
 On 2026-12-21, the cached FizzBee 0.5.4 distribution completed both Make
 targets. Admission explored 387 nodes and 387 unique states. Lifecycle explored
-16,932 nodes and 13,796 unique states. The liveness checks passed. The runner
-retains full logs, graph data and fault traces under `.cache/delivery-model/`.
-CI uploads the checker logs even on failure.
+26,168 nodes and 21,240 unique states after adding explicit spawn authorization
+and method lookup. The liveness checks passed. The runner retains full logs,
+graph data and fault traces under `.cache/delivery-model/`. CI uploads the
+checker logs even on failure.
 
 The negative target changes exactly one named fault parameter per model.
 Premature permit release violates Conservation. Duplicate session close
@@ -110,7 +126,7 @@ Generated checker output is excluded from Git.
 ### Duplicate finalization
 
 1. Run 0 reserves and starts.
-2. Opening returns an owned session.
+2. Opening returns an owned session and the run authorizes spawn.
 3. Terminal settlement begins with an empty queue.
 4. The worker enters closing.
 5. The injected fault increments finalization twice.

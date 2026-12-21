@@ -1,4 +1,9 @@
-"""One worker's eventual finalization and shared settlement allowance."""
+"""Track the single absolute allowance for worker drain and session finalization.
+
+The delivery worker consumes this shared state across repeated cancellation and
+close paths, and the delivery-drain bridge waits for it without entering the
+default executor.
+"""
 
 from __future__ import annotations
 
@@ -23,8 +28,9 @@ def _settlement_window(
 class _DeliverySettlement:
     """Keep terminal work on the admitted worker until its actual exit."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: cabc.Callable[[], float] = time.monotonic) -> None:
         """Create a pending finalization handoff without starting a thread."""
+        self._clock = clock
         self.drained = threading.Event()
         self.requested = threading.Event()
         self._finished: futures.Future[BaseException | None] = futures.Future()
@@ -32,17 +38,17 @@ class _DeliverySettlement:
         self._expiry: float | None = None
         self._finalize: cabc.Callable[[], None] | None = None
 
-    def remaining(self, grace: float) -> float:
+    def start_or_remaining(self, grace: float) -> float:
         """Start the absolute allowance once and consume its remainder."""
         with self._lock:
             self._expiry, remaining = _settlement_window(
-                self._expiry, time.monotonic(), grace
+                self._expiry, self._clock(), grace
             )
             return remaining
 
     def request(self, finalize: cabc.Callable[[], None], grace: float) -> None:
         """Transfer one terminal operation to the original worker."""
-        self.remaining(grace)
+        self.start_or_remaining(grace)
         with self._lock:
             if self.requested.is_set():
                 return
@@ -66,7 +72,8 @@ class _DeliverySettlement:
     async def await_close(self, grace: float) -> None:
         """Observe completion without cancelling the worker on timeout."""
         done, _ = await asyncio.wait(
-            {asyncio.wrap_future(self._finished)}, timeout=self.remaining(grace)
+            {asyncio.wrap_future(self._finished)},
+            timeout=self.start_or_remaining(grace),
         )
         if done:
             self.wait_close(0.0)
@@ -74,7 +81,7 @@ class _DeliverySettlement:
     def wait_close(self, grace: float) -> None:
         """Propagate a completed close error within the remaining allowance."""
         try:
-            failure = self._finished.result(timeout=self.remaining(grace))
+            failure = self._finished.result(timeout=self.start_or_remaining(grace))
         except TimeoutError:
             return
         if failure is not None:

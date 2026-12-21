@@ -1,4 +1,8 @@
-"""Wait for presentation drain without admitting a second thread."""
+"""Wait for the run-owned delivery worker to drain without blocking the event loop.
+
+The async command and pipeline teardown paths use this bridge to await the
+worker's completion future within the remaining settlement allowance.
+"""
 
 from __future__ import annotations
 
@@ -11,16 +15,10 @@ if typ.TYPE_CHECKING:
 
 async def _drain_delivery(worker: _DeliveryWorker, grace: float) -> None:
     """Stop admission and snapshot outstanding work at the shared expiry."""
-    with worker._condition:
-        worker._closing = True
-        worker._condition.notify_all()
-        started = worker._thread is not None
+    completion, remaining = worker.begin_drain(grace)
     try:
-        remaining = worker._budget.remaining(grace)
-        if started and remaining:
+        if completion is not None and remaining:
             # A timeout must leave the worker free to signal a late return.
-            await asyncio.wait(
-                {asyncio.wrap_future(worker._drained)}, timeout=remaining
-            )
+            await asyncio.wait({asyncio.wrap_future(completion)}, timeout=remaining)
     finally:
         worker.close(0.0)

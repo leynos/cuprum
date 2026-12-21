@@ -23,6 +23,7 @@ role Run:
         self.loss = [0, 0]
         self.generation = False
         self.bad_delivery = False
+        self.bad_spawn = False
 
     atomic action Reserve:
         require self.phase == "idle"
@@ -42,38 +43,63 @@ role Run:
 
     atomic action OpenReturn:
         require self.phase == "opening"
-        self.phase = "ready"
+        self.phase = "opened"
         self.has_session = True
 
     atomic action Decline:
         require self.phase == "opening"
-        self.phase = "ready"
+        self.phase = "opened"
 
     atomic action OpenFailure:
         require self.phase == "opening"
         self.phase = "closed"
 
+    atomic fair action AuthorizeSpawn:
+        require self.phase == "opened" and not self.terminal
+        self.bad_spawn = self.terminal
+        self.phase = "ready"
+
+    atomic fair action RetireLateOpening:
+        require self.phase == "opened" and self.terminal
+        self.phase = "ready"
+
     atomic action Enqueue:
-        require self.phase in ["ready", "writing", "written", "flushing"] and not self.terminal
+        require self.phase in ["ready", "binding_write", "writing", "written", "binding_flush", "flushing"] and not self.terminal
         stream = oneof [0, 1]
         if len(self.queue) < 2:
             self.queue.append(stream)
         else:
             self.loss[stream] = min(3, self.loss[stream] + 1)
 
-    atomic fair action EnterWrite:
+    atomic fair action BindWrite:
         require self.phase == "ready" and not self.abandoned
         require len(self.queue) > 0
-        self.bad_delivery = self.abandoned
         self.active = self.queue.pop(0)
-        self.phase = "writing"
+        self.phase = "binding_write"
+
+    atomic action EnterWrite:
+        require self.phase == "binding_write"
+        if self.abandoned:
+            self.active = -1
+            self.phase = "ready"
+        else:
+            self.bad_delivery = self.abandoned
+            self.phase = "writing"
 
     atomic action WriteReturn:
         require self.phase == "writing"
         self.phase = "written"
 
-    atomic fair action EnterFlush:
+    atomic fair action BindFlush:
         require self.phase == "written"
+        if self.abandoned:
+            self.active = -1
+            self.phase = "ready"
+        else:
+            self.phase = "binding_flush"
+
+    atomic action EnterFlush:
+        require self.phase == "binding_flush"
         if self.abandoned:
             self.active = -1
             self.phase = "ready"
@@ -147,6 +173,9 @@ always assertion Ownership:
             return False
     return sum([int(r.charged) for r in runs]) <= CAPACITY
 
+always assertion NoLateSpawn:
+    return all([not r.bad_spawn for r in runs])
+
 always assertion SingleFinalization:
     return all([r.closed <= 1 and r.opened <= 1 for r in runs])
 
@@ -166,4 +195,4 @@ always assertion NoNewDeliveryAfterAbandon:
     return all([not r.bad_delivery for r in runs])
 
 always eventually assertion FinalizationProgress:
-    return all([r.phase not in ["closed", "written"] for r in runs])
+    return all([r.phase not in ["closed", "written", "opened"] for r in runs])

@@ -98,6 +98,11 @@ class OutputSession(typ.Protocol):
     while the session still handles its terminal annotation. Sessions without
     this hint continue to route echoed output through :attr:`log`.
 
+    A session deferring work beyond close may expose ``wait_settled()``.
+    The bounded worker calls it after close and retains its permit until it
+    returns. Sessions without this optional method settle on close. Inline
+    callers never wait for deferred publication.
+
     A session that redirects echo must flush :attr:`log` after writing each
     framing block, both when it opens and when it closes. Echo detects a
     ``buffer`` attribute on the destination and writes the child's raw bytes

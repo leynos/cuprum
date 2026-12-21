@@ -75,6 +75,7 @@ class EchoErrorCategory(enum.StrEnum):
     BROKEN_PIPE = "broken_pipe"
     TRUNCATED = "truncated"
     DROPPED = "dropped"
+    CAPACITY_EXHAUSTED = "capacity_exhausted"
     UNDELIVERED = "undelivered"
     DELIVERY_ERROR = "delivery_error"
 

@@ -101,6 +101,39 @@ _Table 1: Major repository paths and their ownership boundaries._
 
 _Table 2: modules that implement the owned running-command handles._
 
+## Bounded delivery modules
+
+The command and pipeline configuration modules select the destinations for
+`_bounded_delivery.py`, which owns the shared queue and its worker.
+`_sink_lifecycle.py` owns the session and coordinates closing.
+`_delivery_lifecycle.py` publishes categorical outcomes back to the run.
+
+The supporting modules keep each transition beside its owner:
+
+- `_delivery_admission.py` reserves the interpreter-wide pool of 16 permits
+  shared across runs and event loops. Only delivery workers draw from it.
+- `_delivery_settlement.py` carries one absolute drain and finalization
+  allowance.
+- `_delivery_counters.py` implements saturating diagnostic counters.
+- `_delivery_factory.py` composes the resolved routes and worker callbacks.
+- `_delivery_options.py` validates the bounded default and explicit inline
+  compatibility choice.
+- `_delivery_payload.py` carries source-byte accounting and worker-only
+  decoder fallback.
+- `_sink_session_operations.py` calls the adapter and waits for deferred
+  publication on the original worker.
+- `sinks/_github_actions_lease_state.py` tracks annotation writes through
+  their final settlement.
+- `_bounded_opening.py` coordinates pre-spawn opening and late session
+  retirement. `_delivery_startup.py` owns the cross-thread result handoff.
+- `_delivery_drain.py` waits for the admitted worker's completion without
+  occupying the default executor.
+
+The [developers guide](developers-guide.md#delivery-verification-tools)
+explains the measurement and model commands. The
+[delivery model guide](../verification/delivery/README.md) records the model
+scope and correspondence.
+
 ## Owned-handle lifetime-budget recipe modules
 
 The published recipe and the cases that prove it are split by responsibility:
