@@ -10708,6 +10708,20 @@ only for awaitable hook results. It checks for reader cancellation before
 invoking another hook. Keep this policy out of shared drain settlement, where
 an asynchronous caller owns the event loop.
 
+During shutdown, `_retrieve_callback` owns late callback failures.
+`_report_shutdown_failure` reports failures from other tasks to the loop
+exception handler. A nested task can propagate the same exception object to its
+parent callback. Compare exceptions by identity so that only the callback
+reports that failure and independent failures with matching messages remain
+visible.
+
+Use `run_isolated_sync_probe` from
+`cuprum/unittests/_sync_callback_probe_support.py` for line-hook regressions
+that can block synchronous loop shutdown. The helper runs a fixed test script
+in a separate process group with an external deadline. The script owns its
+children and must verify cleanup before reporting success. The helper stops the
+group if the script exceeds its deadline.
+
 The two observation channels have separate payloads and responsibilities. The
 line callback path delivers `LineEvent` values. `sh.observe()` delivers
 structured `ExecEvent` lifecycle and output records, including the existing

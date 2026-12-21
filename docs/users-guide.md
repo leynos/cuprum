@@ -4496,6 +4496,13 @@ and raise `TimeoutExpired`. The callback may leave its own cleanup unfinished.
 A callback that blocks the event-loop thread prevents the deadline from running
 at all.
 
+A reader cancelled while finalizing captured text skips any remaining line hook
+and keeps the text it already captured. When a hook uses `asyncio.to_thread()`,
+cancelling the await leaves the worker thread running. The private loop waits
+up to 250 ms for its default executor. Python can warn if workers are still
+running. Arrange for those workers to stop, as they can otherwise delay
+interpreter exit.
+
 What reached the exception depends on each stream's capture policy, exactly as
 it would on a completed result; a bounded policy may also have discarded part
 of what the child wrote. `TimeoutExpired.output` and `.stderr` are
