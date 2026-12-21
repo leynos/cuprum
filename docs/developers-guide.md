@@ -10701,6 +10701,13 @@ completed `CommandResult` through `LineStream.result`. The
 carry the stream name, decoded text without its terminator, and monotonic
 seconds measured from the subprocess start; per-stream order is preserved.
 
+For synchronous text runs with an `on_line` hook, `cuprum/sh/_sync_entry.py`
+delegates loop ownership to `cuprum/_sync_callbacks.py`. The latter scopes
+callback tasks to the private loop. `cuprum/_line_callbacks.py` uses that scope
+only for awaitable hook results. It checks for reader cancellation before
+invoking another hook. Keep this policy out of shared drain settlement, where
+an asynchronous caller owns the event loop.
+
 The two observation channels have separate payloads and responsibilities. The
 line callback path delivers `LineEvent` values. `sh.observe()` delivers
 structured `ExecEvent` lifecycle and output records, including the existing

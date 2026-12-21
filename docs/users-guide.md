@@ -4490,6 +4490,12 @@ enforced. When a timeout expires, Cuprum terminates the subprocess, waits for
 `TerminateProcess` on Windows), and raises `TimeoutExpired` (mirroring
 `subprocess.TimeoutExpired`).
 
+`on_line` expects a synchronous callback. If a callback nevertheless returns an
+awaitable that suppresses cancellation, `run_sync()` can stop waiting for it
+and raise `TimeoutExpired`. The callback may leave its own cleanup unfinished.
+A callback that blocks the event-loop thread prevents the deadline from running
+at all.
+
 What reached the exception depends on each stream's capture policy, exactly as
 it would on a completed result; a bounded policy may also have discarded part
 of what the child wrote. `TimeoutExpired.output` and `.stderr` are

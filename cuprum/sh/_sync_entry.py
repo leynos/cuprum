@@ -1,8 +1,9 @@
 """Guarded execution for the synchronous command entry points.
 
 ``SafeCmd.run_sync``, ``SafeCmd.run_bytes_sync``, ``Pipeline.run_sync``, and
-``Pipeline.run_bytes_sync`` all drive their asynchronous twin with
-``asyncio.run``. That function refuses to start a loop while another loop is
+``Pipeline.run_bytes_sync`` drive their asynchronous twin on a private
+loop. Text runs with line hooks bound task shutdown. Other runs use
+``asyncio.run``. It refuses to start a loop while another loop is
 running in the same thread, and the ``RuntimeError`` it raises neither names the
 Cuprum method nor points at the asynchronous alternative. This module fronts
 that refusal with a documented, typed error, and does so before the coroutine is
@@ -14,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import typing as typ
+
+from cuprum._sync_callbacks import _run_with_sync_callbacks
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -56,6 +59,7 @@ def _run_sync[T](
     *,
     entry_point: str,
     async_alternative: str,
+    has_line_callback: bool = False,
 ) -> T:
     """Run a coroutine factory to completion unless a loop is already running.
 
@@ -69,6 +73,8 @@ def _run_sync[T](
         [], collections.abc.Coroutine[Any, Any, T]
     ]
         Builds the coroutine to run. It is called at most once.
+    has_line_callback : bool
+        Select bounded task shutdown for text runs with line hooks.
     entry_point : str
         The synchronous method name reported in the error.
     async_alternative : str
@@ -87,6 +93,8 @@ def _run_sync[T](
     try:
         asyncio.get_running_loop()
     except RuntimeError:
+        if has_line_callback:
+            return _run_with_sync_callbacks(coroutine_factory)
         return asyncio.run(coroutine_factory())
     raise RunningEventLoopError(
         entry_point=entry_point,

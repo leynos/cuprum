@@ -22,10 +22,12 @@ the read loop and, through it, the child's pipe.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 
 from cuprum._line_event_emitter import _LineEventEmitter
+from cuprum._sync_callbacks import _scope_line_callback, _sync_callback_cancelled
 from cuprum.lines import (
     LineEvent,
     LineStreamName,
@@ -212,9 +214,12 @@ def _invoke_on_line(
     """Stamp ``line`` — or reuse a deferred stamp — for the caller's hook."""
     if context.on_line is None:
         return None
-    return context.on_line(
+    if _sync_callback_cancelled():
+        raise asyncio.CancelledError
+    outcome = context.on_line(
         _stamp_line(line, context=context) if event is None else event
     )
+    return _scope_line_callback(outcome)
 
 
 async def _emit_line_when_capacity(
