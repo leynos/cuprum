@@ -48,12 +48,12 @@ ExecutionContext(process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS)
 and observe, on Linux:
 
 - command output, exit status, and resource usage are unchanged;
-- on timeout, async cancellation, and ordinary command exit, every descendant
-  of the command (including a worker in its own session) is stopped and reaped
-  within a documented cleanup allowance; cleanup is bounded rather than
-  absolute, so a descendant in uninterruptible sleep, or one the kernel
-  reparents outside the supervisor's subtree, can survive it, and any such
-  survivor is reported as an incomplete cleanup rather than silently ignored;
+- on timeout, async cancellation, and ordinary command exit, the supervisor
+  stops and reaps descendants within the documented cleanup allowance,
+  including a worker in its own session. A child in uninterruptible sleep can
+  survive. The supervisor reports detected survivors as incomplete cleanup. A
+  descendant reparented outside its subtree can escape detection and survive
+  without a diagnostic, as described in ADR-0040;
 - an unrelated process, and the wait status of any other child of Cuprum's
   host process, are untouched;
 - clean-up signals are delivered only to processes that are provably still
@@ -264,8 +264,9 @@ differs; injected-double tests assert the double was actually called.
 - [x] M3 spawn and wrapper.
 - [x] M4 teardown and diagnostics.
 - [x] M5 lifecycle tests.
-- [x] M6 documentation: ADR-040, users' guide, design, contents, changelog.
-- [ ] M7 gates, CodeRabbit review, draft pull request #794, merge.
+- [x] M6 documentation: ADR-0040, users' guide, design, contents, changelog.
+- [x] M7 opened PR #794 and passed local and hosted gates on `a3491a8bf`.
+- [ ] M7 complete review and merge the validated stack.
 
 ## Surprises & discoveries
 
