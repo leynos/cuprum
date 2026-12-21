@@ -1,11 +1,13 @@
 """Narrow descriptor-relative filesystem boundary for artefact extraction.
 
 Every operation here is relative to an already verified directory descriptor
-and refuses to follow a symbolic link. This module is the single owner of the
-raw ``dir_fd`` calls that :mod:`pathlib` cannot anchor: the open flags, the
-anchor and entry walks, creation, rename, identity, and cleanup all live here,
-so a change to containment policy has exactly one place to change. Callers
-keep ``Path`` for their public interface and diagnostics.
+and refuses to follow a symbolic link. This module owns the shared raw
+``dir_fd`` primitives that :mod:`pathlib` cannot anchor: the open flags, the
+anchor and entry walks, creation, rename, identity, and cleanup used across the
+publication modules. A few narrowly scoped transaction modules also issue
+``dir_fd`` calls of their own for verified restore and cleanup steps; shared
+containment policy still lives here. Callers keep ``Path`` for their public
+interface and diagnostics.
 
 Platforms without ``dir_fd``, ``O_DIRECTORY``, or ``O_NOFOLLOW`` support cannot
 meet the publication contract, so :func:`require_operations` rejects them
@@ -16,9 +18,8 @@ from __future__ import annotations
 
 import errno
 import os
-import stat
 import typing as typ
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -30,11 +31,11 @@ _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # A walk needs only `fstat` and `dir_fd`-relative opens, which `O_PATH` supports
 # without read permission, so a search-only ancestor still opens. The lock needs
-# a readable descriptor for `flock`, so `_LOCK_OPEN` stays `O_RDONLY`.
+# a readable descriptor for `flock`, so `_LOCK_OPEN` stays `O_RDONLY`. Payload
+# creation and leaf-type policy live in `benchmarks._archive_leaf`.
 _DIRECTORY_ACCESS = getattr(os, "O_PATH", os.O_RDONLY)
 _DIRECTORY_OPEN = _DIRECTORY_ACCESS | _O_DIRECTORY | _O_NOFOLLOW
 _LOCK_OPEN = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW
-_FILE_OPEN = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
 
 #: Flags for opening a directory descriptor without following a symlink.
 DIRECTORY_OPEN_FLAGS = _DIRECTORY_OPEN
@@ -96,11 +97,28 @@ def open_file_descriptor(descriptor: int, *, mode: str) -> typ.IO[bytes]:
 
 @contextmanager
 def closing_descriptor(descriptor: int) -> cabc.Iterator[int]:
-    """Close *descriptor* when the context exits, however it exits."""
+    """Close *descriptor* when the context exits, however it exits.
+
+    A close failure while another error is active is attached to that error
+    as a note rather than replacing it. On the success path a close failure
+    propagates, because it is then the only failure.
+
+    Yields
+    ------
+    int
+        The borrowed descriptor while the context is active.
+    """
     try:
         yield descriptor
-    finally:
-        os.close(descriptor)
+    except BaseException as active:
+        try:
+            os.close(descriptor)
+        except OSError as close_error:
+            active.add_note(
+                f"descriptor {descriptor} could not be closed: {close_error}"
+            )
+        raise
+    os.close(descriptor)
 
 
 def close_descriptor(descriptor: int) -> None:
@@ -183,6 +201,28 @@ def open_directory_child(parent_fd: int, name: str) -> int:
     return os.open(name, _DIRECTORY_OPEN, dir_fd=parent_fd)
 
 
+def open_readable_directory_child(parent_fd: int, name: str) -> int:
+    """Open one child directory with read access, without following a link.
+
+    ``O_PATH`` suffices for ``dir_fd``-relative ``stat``, ``unlink``, and
+    ``rmdir``, but not for ``listdir``, which needs a readable descriptor.
+    Only a caller that must enumerate a directory needs this.
+
+    Parameters
+    ----------
+    parent_fd : int
+        Borrowed descriptor for the directory that contains *name*.
+    name : str
+        Single component resolved relative to *parent_fd*.
+
+    Returns
+    -------
+    int
+        A new descriptor the caller owns and must close.
+    """
+    return os.open(name, _LOCK_OPEN, dir_fd=parent_fd)
+
+
 def mkdir_entry(parent_fd: int, name: str, *, mode: int = 0o777) -> None:
     """Create one directory entry exclusively.
 
@@ -204,7 +244,7 @@ def create_directory_entry(
     name: str,
     *,
     mode: int = 0o777,
-) -> None:
+) -> bool:
     """Create a directory entry only if it is missing.
 
     Parameters
@@ -216,9 +256,18 @@ def create_directory_entry(
         Single component to create. An existing entry is left untouched.
     mode : int
         Permission bits for a created directory.
+
+    Returns
+    -------
+    bool
+        ``True`` when this call created the entry, ``False`` when it already
+        existed.
     """
-    with suppress(FileExistsError):
+    try:
         os.mkdir(name, mode, dir_fd=parent_fd)
+    except FileExistsError:
+        return False
+    return True
 
 
 def rename_entry(
@@ -288,54 +337,6 @@ def open_directory_entry(
         if exc.errno in _NOT_A_DIRECTORY_ERRORS:
             raise ValueError(message.format(path=path)) from exc
         raise
-
-
-def open_payload_file(parent_fd: int, name: str) -> int:
-    """Create one exclusive payload file below its staged parent directory.
-
-    Parameters
-    ----------
-    parent_fd : int
-        Borrowed descriptor for the payload directory. An absolute *name*
-        would bypass it.
-    name : str
-        Single component to create. An existing entry is an error.
-
-    Returns
-    -------
-    int
-        A new descriptor the caller owns and must close.
-    """
-    return os.open(name, _FILE_OPEN, 0o600, dir_fd=parent_fd)
-
-
-def leaf_mode(parent_fd: int, name: str) -> int | None:
-    """Return the leaf's mode without following a symlink.
-
-    Parameters
-    ----------
-    parent_fd : int
-        Borrowed descriptor for the leaf's directory.
-    name : str
-        Single component to inspect.
-
-    Returns
-    -------
-    int or None
-        The leaf's mode, or ``None`` only when it is absent. Any other stat
-        failure propagates.
-    """
-    try:
-        return os.stat(name, dir_fd=parent_fd, follow_symlinks=False).st_mode
-    except FileNotFoundError:
-        return None
-
-
-def require_regular_leaf(mode: int | None, *, destination: pth.Path) -> None:
-    """Reject an existing leaf that is not a regular file."""
-    if mode is not None and not stat.S_ISREG(mode):
-        msg = f"extraction destination is not a regular file: {destination}"
-        raise ValueError(msg)
 
 
 def remove_owned_entries(

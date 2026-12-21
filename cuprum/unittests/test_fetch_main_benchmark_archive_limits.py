@@ -134,7 +134,7 @@ def test_extract_rejects_high_ratio_member_before_decompression(
         raise AssertionError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._artefact_archive.stream_member_to_disk",
+        "benchmarks._artefact_member_staging.stream_member_to_disk",
         fail_stream,
     )
     output_dir = tmp_path / "output"
@@ -207,7 +207,7 @@ def test_extract_removes_partial_outputs_after_a_write_failure(
         _real_stream_member_to_disk(compressed, member, sink, budget)
 
     monkeypatch.setattr(
-        "benchmarks._artefact_archive.stream_member_to_disk",
+        "benchmarks._artefact_member_staging.stream_member_to_disk",
         fail_second,
     )
 
@@ -341,7 +341,7 @@ def test_staging_cleanup_failure_preserves_the_extraction_error(
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._artefact_archive.stream_member_to_disk",
+        "benchmarks._artefact_member_staging.stream_member_to_disk",
         fail_stream,
     )
     monkeypatch.setattr(

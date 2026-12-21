@@ -145,6 +145,29 @@ _Applications upgrading from 0.2.0-beta3 should follow
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
+- **Benchmark artefact publication is now transactional:** extraction could
+  replace some archived baseline files and then fail, leaving a mixed set of
+  old and new baselines with no copy of the overwritten ones. Publication now
+  stages every member first, backs up each existing destination beside itself,
+  and replaces each destination atomically. If any later step fails, every
+  destination the run replaced is restored from its backup (or removed when it
+  had none), provided the run still owns it; ownership is decided from an
+  inode, size, modification-time, and permission-mode signature, so a file
+  another writer has taken, a mode change, or a symlink is left untouched and
+  reported instead. The final ownership check narrows the race with a foreign
+  writer but cannot guarantee that every foreign file remains untouched: a
+  writer that acts after the check and before the rename or unlink can still
+  lose its file. An incomplete rollback retains the staging directory and writes
+  `backup/manifest.json`, mapping each backup to its destination, and
+  `backup/unresolved.json`, naming the outputs left pending; both are
+  best-effort and either may be absent or stale if writing it fails. It then
+  raises `RollbackIncompleteError` chained to the original failure. Staging
+  cleanup runs after publication returns: a failure there raises `OSError` with
+  the new outputs still installed and does not roll back publication, and
+  backup removal is best-effort, so a backup whose removal fails may remain on
+  disk. A refresh also keeps a destination's original permission bits
+  ([#785](https://github.com/leynos/cuprum/issues/785)).
+
 - **A configured timeout is one budget from the spawn onwards, not one per
   wait:** the exit wait used to start a fresh relative `timeout` after the
   spawn, while the post-exit boundaries subtracted elapsed time from the run's
