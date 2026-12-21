@@ -93,14 +93,21 @@ def test_async_cancellation_stops_and_reaps_the_worker(tmp_path: Path) -> None:
         async with _reap_on_failure_async(pid_file, context="cancelled worker"):
             run = await start_tree(pid_file)
             assert_running(run.worker_pid, context="sessioned worker")
+            assert_running(run.leader_pid, context="supervised leader")
+            started = time.monotonic()
             run.task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await run.task
+            elapsed = time.monotonic() - started
             assert not process_is_running(run.worker_pid), (
-                "the worker must be dead when cancellation returns"
+                "the worker must be reaped when cancellation returns"
             )
-            await wait_dead(run.worker_pid, context="cancelled sessioned worker")
-            await wait_dead(run.leader_pid, context="cancelled supervised leader")
+            assert not process_is_running(run.leader_pid), (
+                "the leader must be reaped when cancellation returns"
+            )
+            assert elapsed < supervised_context().cancel_grace + 4.0, (
+                f"cancellation exceeded the supervisor allowance at {elapsed:.3f}s"
+            )
 
     asyncio.run(run_case())
 
