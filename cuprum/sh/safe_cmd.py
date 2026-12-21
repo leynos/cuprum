@@ -366,6 +366,7 @@ class SafeCmd(
             ),
             entry_point="run_sync()",
             async_alternative="run()",
+            has_line_callback=output is not None and output.on_line is not None,
         )
 
 

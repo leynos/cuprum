@@ -253,6 +253,7 @@ class Pipeline:
             lambda: self.run(output=out, timeout=timeout, context=context),
             entry_point="run_sync()",
             async_alternative="run()",
+            has_line_callback=out.on_line is not None,
         )
 
     async def run_bytes(

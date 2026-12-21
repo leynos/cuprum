@@ -181,6 +181,10 @@ _Applications upgrading from 0.2.0-beta3 should follow
   disk. A refresh also keeps a destination's original permission bits
   ([#785](https://github.com/leynos/cuprum/issues/785)).
 
+- `run_sync()` now raises `TimeoutExpired` even when an asynchronous
+  `on_line` callback catches cancellation and keeps waiting. Previously the
+  callback could hold the caller indefinitely after the child had exited.
+
 - **A configured timeout is one budget from the spawn onwards, not one per
   wait:** the exit wait used to start a fresh relative `timeout` after the
   spawn, while the post-exit boundaries subtracted elapsed time from the run's
