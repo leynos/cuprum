@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import typing as typ
 
 import pytest
@@ -103,7 +104,7 @@ def test_sync_executor_shutdown_returns_before_a_worker_needs_its_caller(
     assert expected in stdout, (
         f"the probe must confirm {mode} behaviour; got {stdout!r}"
     )
-    if mode == "warning":
+    if mode == "warning" and sys.version_info[:3] >= (3, 12, 3):
         assert "The executor did not finish" in stderr, (
             f"ordinary executor timeout warnings must remain visible; got {stderr!r}"
         )
@@ -113,5 +114,5 @@ def test_sync_executor_shutdown_returns_before_a_worker_needs_its_caller(
         )
     else:
         assert "synchronous callback executor shutdown allowance expired" in stderr, (
-            f"a warning promoted to an error must retain its diagnostic; got {stderr!r}"
+            f"a timed-out join must retain its diagnostic; got {stderr!r}"
         )
