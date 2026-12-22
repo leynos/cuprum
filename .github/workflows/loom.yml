@@ -99,7 +99,7 @@ jobs:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@dc8aa76b0f5d0fa28d7c865231207a0c6700f3b9
         with:
           toolchain: '1.88.0'
           cache-provider: external

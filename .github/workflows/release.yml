@@ -51,7 +51,7 @@ jobs:
       # `0.2.0-beta1` and any other spelling fails.
       - name: Check the Cargo manifest version against the tag
         id: cargo-version
-        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@dc8aa76b0f5d0fa28d7c865231207a0c6700f3b9
         with:
           manifests: rust/cuprum-rust/Cargo.toml
       # The shared validator for pyproject.toml exists only inside
