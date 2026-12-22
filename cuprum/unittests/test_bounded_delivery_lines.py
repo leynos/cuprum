@@ -39,11 +39,14 @@ def test_lines_defers_delivery_setup_until_iteration(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
         *,
+        resources: bounded_delivery._DeliveryResources,
         startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record worker ownership while preserving its actual behaviour."""
         created_workers.append(True)
-        return original_worker(destinations, max_queued_bytes, startup=startup)
+        return original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
 
     monkeypatch.setattr(
         bounded_delivery,

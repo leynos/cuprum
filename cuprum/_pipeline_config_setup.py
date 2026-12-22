@@ -40,8 +40,10 @@ def _build_pipeline_delivery_worker(
     """Start one shared worker for the pipeline's resolved stream sinks."""
     return _configure_delivery(
         output,
-        sink_bracket.resolve_destination(stdout_sink),
-        sink_bracket.resolve_destination(stderr_sink),
+        (
+            sink_bracket.resolve_destination(stdout_sink),
+            sink_bracket.resolve_destination(stderr_sink),
+        ),
         bracket=sink_bracket,
     )
 

@@ -262,7 +262,7 @@ def test_session_property_failure_is_closed_by_opening_worker() -> None:
     )
     destination = io.StringIO()
     worker = _attach_delivery_worker(
-        BoundedDelivery(128), destination, destination, bracket=bracket
+        BoundedDelivery(128), (destination, destination), bracket=bracket
     )
     with pytest.raises(ValueError, match="routing"):
         asyncio.run(_prepare_presentation(bracket, None, 0.0, lambda: 0.0))

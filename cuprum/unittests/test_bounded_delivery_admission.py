@@ -55,6 +55,29 @@ def test_abandonment_retains_capacity_until_actual_exit() -> None:
     replacement.close()
 
 
+def test_factory_rolls_back_constructor_failure_before_retry() -> None:
+    """The configured pool must release a failed reservation without starting."""
+    from cuprum._delivery_factory import _configure_delivery
+    from cuprum._sink_lifecycle import _SinkBracket
+
+    def refuse_construction(_target: cabc.Callable[[], None]) -> threading.Thread:
+        """Fail after reservation and before the thread can start."""
+        raise BlockingIOError
+
+    pool = _WorkerPool(1, thread_factory=refuse_construction)
+    worker = _configure_delivery(
+        RunOutputOptions(echo_stdout=True),
+        (io.StringIO(), io.StringIO()),
+        bracket=_SinkBracket(None),
+        resources=_DeliveryResources(pool),
+    )
+    assert worker is not None, "echo should create a lazy owner"
+    for _ in range(2):
+        with pytest.raises(BlockingIOError):
+            worker.start()
+        assert pool.sample() == (0, 0, 0), "failed construction must restore credit"
+
+
 def test_start_failure_restores_exactly_one_permit() -> None:
     """A failed start must leave the complete original capacity available."""
     attempts = iter((False, True))

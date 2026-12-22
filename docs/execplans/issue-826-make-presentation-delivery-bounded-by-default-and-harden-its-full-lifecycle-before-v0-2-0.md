@@ -1,6 +1,7 @@
 # Bound presentation across the sink lifecycle before v0.2.0
 
-Status: IN PROGRESS. Approved revision `45c20909d`.
+Status: Milestones complete. Release verification remains open. Approved
+revision `45c20909d`.
 
 [Issue #826](https://github.com/leynos/cuprum/issues/826) supersedes the
 documentation-only proposal. [Lody session][session].
@@ -134,6 +135,19 @@ and operating-system reaping remain outside hard timing guarantees.
   `UNDELIVERED`. This was a local beta build. No version changed and no package
   was published. The release owner must verify the distributed artefact before
   final release.
+
+- [x] 2026-12-22. The evidence and guide repairs in `6ffd02d` and
+  `a8b2c93` passed `make check-fmt`, `make markdownlint` and `make nixie`. The
+  ownership repair in `c1de8c6` passed those commands, `make lint`,
+  `make typecheck`, `make test`, `make delivery-bench`, `make delivery-model`,
+  `make delivery-model-negative`, the CrossHair contracts, behavioural tests
+  and trace checks. Local CodeRabbit returned zero findings on each commit.
+  Hosted CI and CodeScene passed at `c1de8c6`. Repeated the isolated CPython
+  3.14.7 trial using the wheel built from that tree. Its SHA-256 digest was
+  `300de720a4064cacecb265ef4ab1b935458173b4b59b37ccf41351c9b86a3401`. Lading
+  `03efff6` returned exit zero and both exact 8,193-character prefixes with 16
+  permits occupied. The default blocked-write probe took 62 ms and reported
+  undelivered output with complete capture.
 
 ## Surprises and discoveries
 
@@ -375,7 +389,15 @@ routing. Tests distinguish plain destinations, fallback and worker-only
 descriptor resolution. The post-adoption budget guard remains after transfer so
 failure always has an owner.
 
+At `c1de8c6`, command and pipeline boundaries inject stderr and the complete
+policy into the bracket. Queue admission updates decoder reservations only
+after all limits succeed. A close waiter requires a pre-existing expiry.
+
 ## Revision note
+
+2026-12-22. Recorded the second installed beta trial and review repairs. The
+delivery factory now passes its resource bundle to the worker. A constructor
+failure test exercises that path without starting a thread.
 
 2026-12-16. Recorded approval and initial worker measurements for M1.
 

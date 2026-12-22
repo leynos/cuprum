@@ -137,10 +137,13 @@ def test_lines_delivery_worker_survives_an_allowed_run(
         destinations: dict[EchoStream, _DeliveryDestination],
         max_queued_bytes: int,
         *,
+        resources: bounded_delivery._DeliveryResources,
         startup: cabc.Callable[[], bool] | None = None,
     ) -> bounded_delivery._DeliveryWorker:
         """Record the created worker while preserving its behaviour."""
-        worker = original_worker(destinations, max_queued_bytes, startup=startup)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         workers.append(worker)
         return worker
 

@@ -97,7 +97,7 @@ def _build_subprocess_execution(
     capture_stdout, capture_stderr = state.output.resolved_capture
     delivery = state.output.delivery
     delivery_worker = _configure_delivery(
-        state.output, stdout_destination, stderr_destination, bracket=sink_bracket
+        state.output, (stdout_destination, stderr_destination), bracket=sink_bracket
     )
     try:
         relay_diagnostics, idle_delivery = _build_delivery_diagnostics(delivery_worker)

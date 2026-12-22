@@ -158,10 +158,13 @@ def test_handle_spawn_failure_closes_prepared_delivery_worker(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
         *,
+        resources: bounded_delivery._DeliveryResources,
         startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Keep a reference to the real worker created during preparation."""
-        worker = original_worker(destinations, max_queued_bytes, startup=startup)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         created_workers.append(worker)
         return worker
 

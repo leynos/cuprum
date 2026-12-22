@@ -35,6 +35,11 @@ class _WorkerUsage:
     abandoned: bool = False
 
 
+def _delivery_thread(target: cabc.Callable[[], None]) -> threading.Thread:
+    """Construct an unstarted daemon after reserving its permit."""
+    return threading.Thread(target=target, name="cuprum-output-delivery", daemon=True)
+
+
 class _WorkerPool:
     """Reserve before construction and reclaim only after confirmed thread exit."""
 
@@ -42,9 +47,13 @@ class _WorkerPool:
         self,
         capacity: int,
         *,
+        thread_factory: cabc.Callable[
+            [cabc.Callable[[], None]], threading.Thread
+        ] = _delivery_thread,
         start_thread: cabc.Callable[[threading.Thread], None] = threading.Thread.start,
     ) -> None:
         """Create a shared pool with no outstanding reservations."""
+        self._thread_factory = thread_factory
         self._start_thread = start_thread
         self._permits = threading.BoundedSemaphore(capacity)
         self._lock = threading.Lock()
@@ -60,11 +69,7 @@ class _WorkerPool:
             msg = "bounded presentation worker capacity exhausted"
             raise _DeliveryCapacityError(msg)
         try:
-            thread = threading.Thread(
-                target=target,
-                name="cuprum-output-delivery",
-                daemon=True,
-            )
+            thread = self._thread_factory(target)
             self._start_thread(thread)
         except BaseException:
             with self._lock:

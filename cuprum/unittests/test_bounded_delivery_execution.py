@@ -200,10 +200,13 @@ def test_failed_execution_bundle_build_closes_delivery_worker(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
         *,
+        resources: bounded_delivery._DeliveryResources,
         startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record worker ownership while preserving its real thread lifecycle."""
-        worker = original_worker(destinations, max_queued_bytes, startup=startup)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         created_workers.append(worker)
         return worker
 
@@ -256,10 +259,13 @@ def test_failed_pipeline_config_build_closes_delivery_worker_and_sink(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
         *,
+        resources: bounded_delivery._DeliveryResources,
         startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record the pipeline worker while retaining its real lifecycle."""
-        worker = original_worker(destinations, max_queued_bytes, startup=startup)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         created_workers.append(worker)
         return worker
 
