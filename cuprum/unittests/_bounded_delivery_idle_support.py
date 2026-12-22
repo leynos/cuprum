@@ -1,4 +1,9 @@
-"""Shared public-run helpers for bounded idle-delivery tests."""
+"""Shared public-run helpers for bounded idle-delivery tests.
+
+Build commands and pipelines for idle-output tests and inject a recording
+queue at the delivery factory. The recorder observes accepted payloads so
+tests can compare sink output with admission order across both streams.
+"""
 
 from __future__ import annotations
 

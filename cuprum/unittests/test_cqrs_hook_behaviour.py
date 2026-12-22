@@ -1,4 +1,9 @@
-"""Runtime coverage for CQRS hook and task-scheduling behaviour."""
+"""Runtime coverage for CQRS hook and task-scheduling behaviour.
+
+Exercise command authorization, execution event ordering and pipeline
+finalization. Inject hook and task failures to check that cleanup drains
+pending observations and preserves the original error.
+"""
 
 from __future__ import annotations
 

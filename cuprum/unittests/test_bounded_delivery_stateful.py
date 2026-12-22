@@ -1,4 +1,9 @@
-"""Model generated delivery, sink-failure, and close interleavings."""
+"""Model generated delivery, sink-failure, and close interleavings.
+
+Drive the production worker against a stepped sink and compare each action
+with a Hypothesis state machine. The model tracks queued and active bytes,
+delivery failures and the losses reported across repeated closes.
+"""
 
 from __future__ import annotations
 

@@ -1,4 +1,9 @@
-"""Delivery-worker ownership for ``SafeCmd.lines()``."""
+"""Delivery-worker ownership for ``SafeCmd.lines()``.
+
+Exercise deferred setup on first iteration and hold the destination inside
+a write. Normal exhaustion and early stream closure must both settle the
+delivery worker without waiting indefinitely for that write.
+"""
 
 from __future__ import annotations
 

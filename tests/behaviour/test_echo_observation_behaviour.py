@@ -1,4 +1,9 @@
-"""Public-boundary coverage for stream-echo observation hooks."""
+"""Public-boundary coverage for stream-echo observation hooks.
+
+Run a catalogue command with multiple echo observers. Inject a coroutine
+disposal failure and check that later observers still receive events and
+the destination still receives the echoed output.
+"""
 
 from __future__ import annotations
 

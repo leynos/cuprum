@@ -1,4 +1,9 @@
-"""Metrics coverage for bounded-delivery echo events."""
+"""Metrics coverage for bounded-delivery echo events.
+
+Feed categorical delivery events into EchoMetricsHook and check the labels
+and byte counts recorded by the metrics collector. Replace the worker pool
+to verify that new hooks sample the current occupancy source.
+"""
 
 from __future__ import annotations
 
