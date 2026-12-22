@@ -353,7 +353,7 @@ and the shared teardown modules own one responsibility each:
 | `cuprum/_group_teardown.py`               | The unsettled-teardown reports and the `group_teardown` execution event                          |
 | `cuprum/_signal_reporting.py`             | The signal-target wrapper `signal_target_or_report` and its refusal report                       |
 
-_Table 6: Supervised-descendant, process-group ownership, and teardown modules._
+_Table 8: Supervised-descendant, process-group ownership, and teardown modules._
 
 The internals, the ownership rules, and the test seams are described under
 [supervised descendant internals][dg-supervised].
