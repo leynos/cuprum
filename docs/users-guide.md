@@ -2033,7 +2033,8 @@ assert asyncio.run(first_line()) == "0"
 ```
 
 After a loop that runs to completion, `stream.result` holds the same
-`CommandResult` that `run()` would have returned.
+`CommandResult` that `run()` would have returned, including the wall-clock
+spawn instant in `started_at`.
 
 When the options configure a presentation sink — `group=True` or
 `annotate_failure=True` on GitHub Actions, or an explicit `sink=` — the sink

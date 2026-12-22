@@ -7,15 +7,17 @@ import time
 import types
 import typing as typ
 
-from cuprum import RunOutputOptions
+from cuprum import RunOutputOptions, observe
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     import pytest
 
+    from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum.events import ExecEvent
     from cuprum.lines import LineEvent
-    from cuprum.sh import SafeCmd
+    from cuprum.sh import CommandResult, SafeCmd
 
 
 def test_run_on_line_observes_without_capture_or_echo(
@@ -125,6 +127,158 @@ def test_lines_stamp_events_from_the_observation_clock(
     assert result is not None, (
         "a run whose post-exit drain stays inside its deadline must complete "
         "rather than report an expiry"
+    )
+
+
+def test_lines_result_reports_the_spawn_wall_clock_reading(
+    monkeypatch: pytest.MonkeyPatch,
+    python_builder: cabc.Callable[..., SafeCmd],
+) -> None:
+    """A completed line stream reports its spawn wall-clock reading, not 0.0.
+
+    The wall clock advances by one on every read, so the spawn reading is
+    distinct from every event timestamp. The result's ``started_at`` must be
+    the one wall-clock reading no event carries: the spawn reading sampled
+    before ``_spawn_subprocess`` and held for the result, not the placeholder
+    ``0.0`` default and not any event's timestamp. The plan, start, line,
+    exit, and settled events each take their own reading, which is why the
+    spawn reading is the only one left over.
+    """
+    from cuprum import _command_internals
+
+    wall_origin = 1_700_000_000.0
+    wall_readings: list[float] = []
+
+    def wall_clock() -> float:
+        """Return the next distinct wall-clock reading."""
+        reading = wall_origin + len(wall_readings)
+        wall_readings.append(reading)
+        return reading
+
+    monotonic_readings = iter([1e12])
+
+    def monotonic_clock() -> float:
+        """Answer the injected monotonic start once, then the injected now."""
+        return next(monotonic_readings, 1e12 + 3.25)
+
+    monkeypatch.setattr(
+        _command_internals,
+        "time",
+        types.SimpleNamespace(perf_counter=monotonic_clock, time=wall_clock),
+    )
+    command = python_builder("-c", "print('clock')")
+    observed: list[ExecEvent] = []
+
+    async def collect() -> tuple[list[LineEvent], CommandResult | None]:
+        """Iterate the command under observation and return its result."""
+        stream = command.lines(timeout=30.0)
+        events = [event async for event in stream]
+        return events, stream.result
+
+    with observe(observed.append):
+        events, result = asyncio.run(collect())
+
+    assert result is not None, "the completed stream must expose its result"
+    event_stamps = {event.timestamp for event in observed}
+    uncarried = [reading for reading in wall_readings if reading not in event_stamps]
+    assert len(wall_readings) == len(observed) + 1, (
+        "the wall clock must be read once for each event plus once at spawn, "
+        f"got {len(wall_readings)} readings for {len(observed)} events"
+    )
+    assert uncarried == [result.started_at], (
+        "the result's started_at must be the one wall-clock reading no event "
+        f"carries, got {result.started_at!r} against {uncarried!r}"
+    )
+    assert result.started_at > 0.0, (
+        "the result must not report the started_at placeholder"
+    )
+    assert result.started_at not in event_stamps, (
+        f"the spawn reading {result.started_at!r} must differ from every event "
+        f"reading; got {sorted(event_stamps)!r}"
+    )
+    assert [event.at for event in events] == [3.25], (
+        "line stamps must still be measured from the monotonic start reference, "
+        f"got {events!r}"
+    )
+
+
+def test_lines_spawn_wall_clock_is_sampled_before_the_spawn_await(
+    monkeypatch: pytest.MonkeyPatch,
+    python_builder: cabc.Callable[..., SafeCmd],
+) -> None:
+    """The published start is taken before the spawn await, spawn latency included.
+
+    The wall clock is stepped forward while the spawn await is pending, so a
+    reading taken after that await is visibly later than every reading
+    available when the spawn began. The result's ``started_at`` must equal the
+    last reading taken at spawn entry; a reading moved after the await would
+    report the stepped value instead.
+    """
+    from cuprum import _command_internals
+    from cuprum._line_stream import spawn as spawn_module
+
+    wall_origin = 1_700_000_000.0
+    wall_offset = 0.0
+    wall_readings: list[float] = []
+
+    def wall_clock() -> float:
+        """Return a distinct reading; the offset steps the clock at spawn."""
+        reading = wall_origin + wall_offset + len(wall_readings)
+        wall_readings.append(reading)
+        return reading
+
+    monotonic_readings = iter([1e12])
+
+    def monotonic_clock() -> float:
+        """Answer the injected monotonic start once, then the injected now."""
+        return next(monotonic_readings, 1e12 + 3.25)
+
+    monkeypatch.setattr(
+        _command_internals,
+        "time",
+        types.SimpleNamespace(perf_counter=monotonic_clock, time=wall_clock),
+    )
+    real_spawn = spawn_module._spawn_subprocess
+    spawn_entry_readings: list[list[float]] = []
+
+    async def stepping_spawn(
+        execution: _SubprocessExecution,
+    ) -> asyncio.subprocess.Process:
+        """Snapshot the clock at spawn entry, then step it during the await."""
+        nonlocal wall_offset
+        spawn_entry_readings.append(list(wall_readings))
+        wall_offset = 100.0
+        return await real_spawn(execution)
+
+    monkeypatch.setattr(spawn_module, "_spawn_subprocess", stepping_spawn)
+    command = python_builder("-c", "print('spawn')")
+
+    async def collect() -> CommandResult | None:
+        """Iterate the command to completion and return its result."""
+        stream = command.lines(timeout=30.0)
+        _ = [event async for event in stream]
+        return stream.result
+
+    with observe(lambda _event: None):
+        result = asyncio.run(collect())
+
+    assert result is not None, "the completed stream must expose its result"
+    assert len(spawn_entry_readings) == 1, (
+        "the line stream must spawn exactly one child; got "
+        f"{len(spawn_entry_readings)} spawn entries"
+    )
+    at_entry = spawn_entry_readings[0]
+    assert at_entry, (
+        "the plan event must read the injected wall clock before the spawn begins"
+    )
+    assert result.started_at == at_entry[-1], (
+        "the result's started_at must be the last wall-clock reading taken "
+        f"before the spawn await; spawn-entry readings were {at_entry!r} and "
+        f"the result reports {result.started_at!r}"
+    )
+    assert result.started_at < wall_origin + 100.0, (
+        "the result's started_at must precede the clock step taken during the "
+        f"spawn await; got {result.started_at!r}"
     )
 
 

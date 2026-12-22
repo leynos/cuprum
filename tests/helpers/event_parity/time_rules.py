@@ -4,16 +4,18 @@ Split from :mod:`tests.helpers.event_parity.rules` so each module stays within
 the repository's file-size ceiling. Six clauses are checked, per Table 2 of the
 plan: T1 every timestamp is a wall-clock reading, T2 each emission takes a
 fresh reading, T3 timestamps increase per (stage, stream), T4 the readings no
-event carries are one per stage and equal the results' ``started_at`` values
-(except a ``lines()`` run, which takes no spawn-time wall-clock reading and is
-checked only for stray readings, D13), T5 a callback's ``LineEvent.at`` is
-non-negative and non-decreasing per (stage, stream), and T6 the k-th emission
-carries the k-th post-spawn reading.
+event carries are one per stage and equal the results' ``started_at`` values,
+T5 a callback's ``LineEvent.at`` is non-negative and non-decreasing per
+(stage, stream), and T6 the k-th emission carries the k-th post-spawn reading.
+A line-stream run is judged by T4 like every other subject once the tree under
+test carries the spawn wall-clock reading on its line-stream run record; trees
+that predate that record are checked only for stray readings.
 """
 
 from __future__ import annotations
 
 import collections
+import dataclasses as dc
 import math
 import typing as typ
 
@@ -51,9 +53,11 @@ def _time_rule(run: CellRun) -> tuple[list[_Finding], int]:
     (T6), so a swap between two events is caught even though it leaves every
     multiset above unchanged.
 
-    Line iteration takes no wall-clock reading before its spawn and publishes
-    a placeholder start, so its run has nothing for T4 to compare and is
-    checked only for stray readings (plan Decision D13).
+    A line-stream run is held to T4 like every other subject on a tree whose
+    line-stream run record carries the spawn wall-clock reading. A tree that
+    predates that record publishes no spawn-time reading and a placeholder
+    start, so its line-stream run has nothing for T4 to compare and is checked
+    only for stray readings.
 
     Returns
     -------
@@ -103,16 +107,38 @@ def _readings_outside(run: CellRun, carried: cabc.Set[float]) -> list[float]:
     return [reading for reading in run.clock_readings if remaining[reading]]
 
 
+def _lines_start_is_recorded() -> bool:
+    """Whether the tree under test records a spawn wall-clock start for lines.
+
+    The line-stream run record carries the wall-clock reading sampled at spawn
+    only on trees that stamp it. Older trees keep the ``_LineStreamRun`` without
+    that field and publish the ``CommandResult.started_at`` default, so the
+    harness can tell from the declaration whether T4's start comparison
+    applies.
+
+    Returns
+    -------
+    bool
+        ``True`` when ``_LineStreamRun`` declares ``wall_clock_started_at``.
+    """
+    from cuprum._line_stream.line_queue import _LineStreamRun
+
+    return any(
+        field.name == "wall_clock_started_at" for field in dc.fields(_LineStreamRun)
+    )
+
+
 def _expected_starts(run: CellRun) -> list[float]:
     """Return the start readings this subject's results must publish, in order.
 
     Returns
     -------
     list[float]
-        ``started_at`` in stage order, or an empty list for line iteration,
-        which takes no wall-clock reading before its spawn (D13).
+        ``started_at`` in stage order. A line-stream run on a tree that
+        publishes no spawn wall-clock reading contributes an empty list, since
+        it has no reading for T4 to compare.
     """
-    if run.cell.subject is matrix.Subject.LINES:
+    if run.cell.subject is matrix.Subject.LINES and not _lines_start_is_recorded():
         return []
     return list(run.started_at)
 
@@ -254,9 +280,11 @@ def _start_readings_rule(
     stage reorders the result values away from the stages.
 
     ``run.clock_readings`` is a multiset, so a reading taken twice leaves two
-    entries and the extra one is visible. Line iteration takes no wall-clock
-    reading at all before its spawn and publishes a placeholder start, so its
-    run has nothing to compare and is checked only for stray readings (D13).
+    entries and the extra one is visible. A line-stream run on a tree that
+    records its spawn wall-clock reading is compared here like every other
+    subject; a tree that predates that record takes no wall-clock reading
+    before its spawn and publishes a placeholder start, so its run has nothing
+    to compare and is checked only for stray readings.
 
     The comparison is by *position*, not as two sorted multisets. Every stage
     spawns once, in stage order, before any emission, so the unspent readings

@@ -2510,11 +2510,11 @@ reading depending on which stream the run drained first; both are the correct
 reading of the emission that delivered it. The wall-clock invariant carries a
 per-child term as well as a per-event one, because `wall_clock_started_at` is
 read once when a child is spawned, over and above the once-per-event reading a
-line takes. `SafeCmd.lines()` is the exception: it takes no spawn-time
-wall-clock reading, and its result reports `started_at` as `0.0` (execution
-plan Decision D13; tracked as issue #846). The full commands, counts, and
-results are in [the developers' guide][event-parity-guide] and the completed
-execution plan `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
+line takes. `SafeCmd.lines()` reports the same spawn-time wall-clock reading on
+its completed result, so T4 compares it against the reading no event carries
+just as it does for every other subject. The full commands, counts, and results
+are in [the developers' guide][event-parity-guide] and the completed execution
+plan `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 
 ### 8.1.4 Timeouts
 

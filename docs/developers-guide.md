@@ -2806,11 +2806,14 @@ judges every revision without branching on which it is:
   hook parks past `exit`, this is also the waiting check.
 - **time**: each event's timestamp is a distinct fresh reading of the injected
   wall clock, strictly increasing within a (stage, stream), and the k-th
-  emission carries the k-th reading taken after the per-stage spawn reads. That
-  last relation ties an event to the reading its own emission took, in the
-  order the hooks observed the emissions; it fixes no order between stdout and
-  stderr, which Cuprum does not guarantee. The separate monotonic clock lets a
-  line stamped from the wrong clock be named as such.
+  emission carries the k-th reading taken after the per-stage spawn reads. The
+  readings no event carries are exactly one per stage and equal the results'
+  `started_at` values, including a `SafeCmd.lines()` result on a tree that
+  records its spawn wall-clock reading. That last relation ties an event to the
+  reading its own emission took, in the order the hooks observed the emissions;
+  it fixes no order between stdout and stderr, which Cuprum does not guarantee.
+  The separate monotonic clock lets a line stamped from the wrong clock be
+  named as such.
 - **hook**: a mixed cell's two hooks receive the same event objects.
 - **order**: with a synchronous hook and a callback, each line reaches the hook
   then the callback.
@@ -11080,12 +11083,12 @@ run. The seam is shared; the announcement is not.
 `_start_owned_process` takes the already-sampled `started_at` as an argument
 rather than reading a clock, because *when* that reading is taken is what its
 meaning depends on: a run's published duration must include the time its own
-spawn blocked, so `_execute_subprocess` samples before it calls this helper,
-while `SafeCmd.lines()` samples after its spawn. Passing the value in keeps
-that per-caller ordering where it belongs and stops a clock read here from
-being reordered against the spawn await. Everything between the spawn and the
-`start` emission is synchronous, so no child is ever running without a
-`started_at`-stamped bundle and an announced PID to match it.
+spawn blocked, so `_execute_subprocess` samples before it calls this helper, and
+`SafeCmd.lines()` samples before its own spawn await for the same reason.
+Passing the value in keeps that per-caller ordering where it belongs and stops
+a clock read here from being reordered against the spawn await. Everything
+between the spawn and the `start` emission is synchronous, so no child is ever
+running without a `started_at`-stamped bundle and an announced PID to match it.
 
 `cuprum/_subprocess_execution.py` re-exports `_SubprocessExecution` and the
 stream-wiring names it no longer defines, so `cuprum._subprocess_execution`
@@ -11504,13 +11507,16 @@ path deliberately reports `unavailable`, because it signals the child rather
 than reaping it.
 
 The execution boundary supplies the wall-clock callable used for
-`CommandResult.started_at`; direct commands and pipeline stages read it
-immediately before their respective spawn awaits. The monotonic start reading
-is taken at the same boundary and is paired with the exit reading to compute a
-non-negative `duration`. This keeps spawn-await latency inside the measured
-interval and leaves the clocks replaceable in tests. The public dataclass gives
-both timing fields a `0.0` default so legacy six-argument positional
-construction remains valid; normal execution always supplies measurements.
+`CommandResult.started_at`; direct commands, pipeline stages, and
+`SafeCmd.lines()` read it immediately before their respective spawn awaits. The
+monotonic start reading is taken at the same boundary. Direct commands and
+pipeline stages pair it with the exit reading to compute a non-negative
+`duration`; a `SafeCmd.lines()` result leaves `duration` at its `0.0` default
+and uses the monotonic reference for its line stamps and deadlines. This keeps
+spawn-await latency inside each measured interval and leaves the clocks
+replaceable in tests. The public dataclass gives both timing fields a `0.0`
+default so legacy six-argument positional construction remains valid; execution
+paths supply the fields they measure.
 
 The subprocess wait path uses caller-owned deadlines: `asyncio.timeout()` was
 adopted in place of `asyncio.wait_for()`, so the deadline is applied by the
