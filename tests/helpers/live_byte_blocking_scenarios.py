@@ -248,9 +248,13 @@ async def terminate_releases_a_blocked_trailer() -> None:
         "    sys.stdout.buffer.write(b'trailer' * 20000)\n"
         "    sys.stdout.buffer.flush()\n"
         "    sys.exit(0)\n"
+        # Queue pressure can be visible before flush returns. Deliver a pending
+        # SIGTERM only when its handler can safely use the same buffered writer.
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
         "signal.signal(signal.SIGTERM, handler)\n"
         "sys.stdout.buffer.write(b'x' * 8192)\n"
         "sys.stdout.buffer.flush()\n"
+        "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})\n"
         "time.sleep(30)\n"
     )
     handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=1024)
@@ -262,7 +266,8 @@ async def terminate_releases_a_blocked_trailer() -> None:
     result = await handle.terminate(grace=10.0)
     _require(
         result.exit_code == 0,
-        f"a released queue must let the trailer finish, got {result.exit_code}",
+        f"a released queue must let the trailer finish, got {result.exit_code}, "
+        f"stderr tail {(result.stderr or b'')[-1024:]!r}",
     )
     captured = result.stdout or b""
     _require(
