@@ -4562,13 +4562,18 @@ for the whole run. Whatever the wait for the child leaves unused is what the
 collection that follows gets, so a run whose child exited promptly still ends
 at the configured deadline if its readers cannot finish.
 
-A pipeline starts that budget when output collection begins, so the time spent
-spawning its stages is not deducted from it. The deadline is therefore measured
-from slightly later than the moment `Pipeline.run()` was called, while a direct
-run or `lines()` measures it from before the child was spawned.
+With bounded delivery (the default), a pipeline starts its timeout clock before
+preparing presentation for the first stage. Opening the sink and spawning the
+stages reduce the time left to wait for processes and collect output. Explicit
+`RunOutputOptions(delivery=None)` keeps the inline pipeline clock starting at
+collection, after stage spawn. A direct run or `lines()` starts its clock
+before spawning the child.
 
-A run can exceed the deadline by the cleanup allowances and nothing else:
+These cleanup waits can extend the call beyond the execution deadline.
 
+- Bounded presentation has one separate allowance for drain and close
+  together (50 ms by default). A sink call already in progress may finish
+  later. Inline delivery can block the event loop indefinitely.
 - `ExecutionContext.cancel_grace` (0.5 s by default) — the wait after asking a
   process to terminate before it is killed.
 - The 0.25 s end-of-file window above, once per capturing run whose readers
@@ -5775,10 +5780,10 @@ the child's timeout expired inside that window it would kill only the
 interpreter and leave the stages behind. A margin comfortably above the grace
 period — the 30 seconds here against 0.5 — makes it far more likely that the
 pipeline teardown finishes before the outer timeout fires. It reduces the risk
-of orphaned stages; it does not guarantee cleanup. The pipeline deadline starts
-after the stages are spawned, and teardown adds its own time on top, so an
-outer timeout can still win the race. When the pipeline deadline never fires,
-only the outer timeout applies, and it kills just the child interpreter.
+of orphaned stages. With bounded delivery, the pipeline clock starts before
+presentation preparation and stage spawn. Inline pipelines start their clock at
+collection after spawn. In either case, allow for teardown and scheduling
+delays. If the outer timeout wins, it kills only the child interpreter.
 
 Pass the value through explicitly, as above: a child started with no `env`
 argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit

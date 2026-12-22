@@ -2693,29 +2693,27 @@ Test scenario: within `with sh.scoped(ScopeConfig(timeout=3.0)):`, passing
 Semantics (aligned with `subprocess.run` and plumbum):
 
 - `timeout` is a wall-clock limit in seconds (float accepted).
-- `timeout` is one budget for the *run* from the spawn onwards, not one per
-  wait. The run samples a monotonic start immediately before it spawns and
-  spends the remainder from that instant across every later phase: the exit
-  wait, the streamed post-exit boundary, and the line-stream collect. A slow
-  spawn therefore debits the budget rather than granting a fresh full timeout
-  at the first exit wait. The preparation that runs *before* the start is
-  sampled — the allowlist and catalogue checks, the `plan` event, and the
-  before hooks — is outside the budget, so a slow preparation is not bounded by
-  `timeout`. A non-positive remainder expires deterministically, and the
-  configured timeout — not the remainder — is what `TimeoutExpired.timeout` and
-  the timeout diagnostics report.
-- On expiry, Cuprum terminates the process, waits for `cancel_grace`, and then
-  kills if needed, matching existing cancellation behaviour.
+- A configured `timeout` gives the exit wait and post-exit collection one
+  shared budget. With bounded delivery, a command or pipeline samples its
+  monotonic clock before sink opening. Opening and slow process creation reduce
+  the remaining time. With explicit inline delivery, a direct command or
+  `lines()` starts its clock before spawn, while a pipeline starts at
+  collection after spawning its stages. Inline sink operations can block
+  deadline handling. Preparation before the clock sample lies outside the
+  budget. Expiry reports the configured timeout in diagnostics and
+  `TimeoutExpired.timeout`.
+- On expiry during bounded opening, Cuprum retires any late session without
+  spawning a child. For a running process, Cuprum requests termination, waits
+  for `cancel_grace` and kills if needed.
 - Raise a `TimeoutExpired` exception that mirrors
   `subprocess.TimeoutExpired`:
   - `.cmd` contains the executed argv (or a pipeline description).
   - `.timeout` contains the configured timeout value.
   - `.stdout` / `.stderr` carry any captured output, so callers can inspect
     partial results (set to `None` when `capture=False`).
-- For pipelines, the timeout applies to the entire pipeline run, and all
-  stages are terminated on expiry. Partial output is surfaced using the same
-  capture rules as successful runs (final stage stdout plus all stderr when
-  capture is enabled).
+- Pipeline stages share the same deadline. On expiry Cuprum terminates all
+  running stages. Partial output is surfaced using the same capture rules as
+  successful runs (final stage stdout plus all stderr when capture is enabled).
 
 For screen readers: The following sequence diagram shows the logging hook's
 start and exit sequence around one command. The user calls `run_sync()` on a
@@ -3074,25 +3072,24 @@ sequenceDiagram
   child. `_subprocess_wait._deadline_for_collection` computes what is left of
   the configured `timeout` at the point collection begins, measured from the
   same reference the exit wait used, so a child that exited promptly does not
-  hand the following collection a fresh full budget. A pipeline uses the same
-  absolute-deadline shape but stamps it when collection begins rather than at
-  spawn; the pipeline collection passage below records that difference. A run
-  with `timeout=None` collects unbounded, exactly as before. On the routes that
-  end in an expiry, the overshoot past the deadline is bounded by the cleanup
-  allowances alone: `cancel_grace`, the 0.25 s `_CAPTURE_EOF_GRACE_S` window
-  once per capturing run, and up to 1.25 s to settle a stdin writer for a run
-  given `stdin` data: its 0.5 s pipe close, two 0.25 s producer-finalization
-  windows, and one 0.25 s scheduling grace. A pipeline takes no stdin, so it
-  owes only the first two. Every run that owns its process group owes one more
-  allowance on an expiry route: the `_POST_KILL_SETTLEMENT_S` wait of up to one
-  second that `_process_group` applies after forcibly killing the group. Every
-  owning teardown reaches that wait, but not through one helper: a direct run,
-  a streamed run, and a `lines()` run call
-  `_settle_owned_group_before_draining`, the owned handle has its own
-  equivalent in `cuprum._process_handle.coordinator`, and a pipeline reaches
-  the same wait through `_terminate_all_shielded`, because it owns several
-  stage groups rather than one. A run that inherits its caller's group settles
-  nothing and owes no such wait.
+  hand the following collection a fresh full budget. Bounded pipelines reuse
+  the pre-opening timestamp described below. An inline pipeline starts its
+  clock at collection. With `timeout=None` there is no execution deadline.
+  Bounded delivery allows one separate settlement window for drain and close
+  (50 ms by default). The process cleanup allowances include `cancel_grace`,
+  the 0.25 s `_CAPTURE_EOF_GRACE_S` window once per capturing run, and up to
+  1.25 s to settle a stdin writer for a run given `stdin` data: its 0.5 s pipe
+  close, two 0.25 s producer-finalization windows, and one 0.25 s scheduling
+  grace. A pipeline takes no stdin, so it owes only the first two. Every run
+  that owns its process group owes one more allowance on an expiry route: the
+  `_POST_KILL_SETTLEMENT_S` wait of up to one second that `_process_group`
+  applies after forcibly killing the group. Every owning teardown reaches that
+  wait, but not through one helper: a direct run, a streamed run, and a
+  `lines()` run call `_settle_owned_group_before_draining`, the owned handle
+  has its own equivalent in `cuprum._process_handle.coordinator`, and a
+  pipeline reaches the same wait through `_terminate_all_shielded`, because it
+  owns several stage groups rather than one. A run that inherits its caller's
+  group settles nothing and owes no such wait.
 
 For screen readers: The following sequence diagram shows how
 `_drain_stream_consumers` gives capturing stream readers a bounded EOF-grace
@@ -3154,24 +3151,23 @@ consumers; `_pipeline_collect` settles and reads each collector after its stage
 outputs settle, then `_pipeline_results` assigns the records to the owning
 stage result in stage order.
 
-Collecting a pipeline's output is bounded by the same absolute deadline as
-waiting for its stages: `_collect_pipeline_inputs` stamps
-`time.monotonic() + timeout` once, hands the remainder to the stage wait, and
-hands what is left of it to the gather. A descendant holding the inherited
-pipes therefore cannot extend the run past the caller's deadline once the
-budget has been spent on the wait. The stamp is taken when collection begins
-rather than when the stages were spawned, which is a deliberate simplification
-the direct run does not share: a pipeline's stages are spawned before this
-function is reached, so a spawn that itself took an appreciable share of the
-budget is not deducted here. `_pipeline_stream_results._bounded_payloads`
-expresses the bound as `asyncio.wait`'s remaining timeout rather than as a
-cancellation, so a reader that already produced a payload keeps it and one
-still running is reported unfinished. Unfinished readers are then settled
-through `cuprum._pipeline_settlement`, which terminates the stages before it
-cancels anything — the termination is what releases the pipes and lets a reader
-capture what its stage had already written. Both the wait-timeout route and the
-success route that discovers an unfinished gather call that one sequence, so a
-pipeline cannot report output that depends on which route ended it.
+Pipeline stage waits and output gathering share one absolute deadline. For
+bounded delivery, `_prepare_pipeline_presentation` samples the first stage's
+monotonic clock before sink opening and stage spawn. `_collection_deadline`
+adds the configured timeout to that timestamp. With explicit inline delivery it
+uses the start of collection after spawn instead. `_collect_pipeline_inputs`
+gives the stage wait the remaining budget and the gather only what is left. A
+descendant holding inherited pipes cannot renew the budget.
+
+`_pipeline_stream_results._bounded_payloads` expresses the bound as
+`asyncio.wait`'s remaining timeout rather than as a cancellation, so a reader
+that already produced a payload keeps it and one still running is reported
+unfinished. Unfinished readers are then settled through
+`cuprum._pipeline_settlement`, which terminates the stages before it cancels
+anything — the termination is what releases the pipes and lets a reader capture
+what its stage had already written. Both the wait-timeout route and the success
+route that discovers an unfinished gather call that one sequence, so a pipeline
+cannot report output that depends on which route ended it.
 
 The expiry route observes nothing. Both ways it is reached have already spent
 the run's budget — the stage wait consumed it, or the final gather did — so a

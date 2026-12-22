@@ -1013,10 +1013,16 @@ data: a 0.5 s pipe close, two 0.25 s producer-finalization windows, and a 0.25
 s scheduling grace. An `OWN_GROUP` command, `lines()` run, or pipeline can also
 use up to one second after forcibly killing the group for settlement.
 `OWN_GROUP` permits Cuprum to reclaim descendants in the owned group; under
-`INHERIT`, only the direct child may be signalled. A pipeline starts its
-timeout budget when output collection begins, after stage spawn. With
-`timeout=None`, there is no run deadline or timeout expiry, as before; the
-direct run's stdin writer still uses its shared settle window.
+`INHERIT`, only the direct child may be signalled.
+
+With bounded delivery (the default), the pipeline timeout starts before
+presentation preparation for stage one. Sink opening and stage spawn reduce the
+remaining wait and collection budget. Explicit
+`RunOutputOptions(delivery=None)` keeps the inline pipeline timeout starting at
+collection after spawn. Inline sink operations can block deadline handling.
+Bounded drain and close share a separate settlement allowance (50 ms by
+default). With `timeout=None`, there is no execution deadline. The direct run's
+stdin writer still uses its shared settlement window.
 
 ### Single-project catalogue construction
 

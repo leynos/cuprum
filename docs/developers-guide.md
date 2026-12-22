@@ -12186,21 +12186,19 @@ one a teardown merely absorbed.
 
 ### One execution budget
 
-A configured `timeout` is a budget for the *run*, not for each wait inside it.
-The run samples one monotonic instant immediately before it spawns and carries
-it as `_SubprocessExecution.started_at`; every phase from that instant on — the
-spawn itself, the exit wait, and the post-exit boundaries — then spends the
-remainder measured from it, through the single expression
-`cuprum._subprocess_deadline._deadline_for_collection`. Its arithmetic lives in
-the pure kernel `_remaining_budget`, which the exit wait, the streamed
-post-exit boundary, and the line-stream collect all reach.
+A configured `timeout` provides one budget for the exit wait and post-exit
+collection. With bounded delivery, start the clock before opening the sink.
+Both opening and spawning consume the budget. With inline delivery, a direct
+run or `lines()` starts before spawn and a pipeline starts at collection after
+stage spawn. The pipeline uses `_collection_deadline` to preserve that
+distinction.
 
-The start is sampled *after* the preparation that precedes the spawn — the
-allowlist and catalogue checks, the `plan` event, the before hooks, and
-building the execution bundle, all in `_prepare_owned_command` — so that
-preparation is outside this budget and a slow preparation is not bounded by
-`timeout`. The budget covers the spawn and everything after it, and nothing
-before it.
+For direct commands, `_SubprocessExecution.started_at` carries the monotonic
+start into the exit wait and post-exit boundaries. The pure kernel
+`_remaining_budget` supplies the arithmetic used by
+`cuprum._subprocess_deadline._deadline_for_collection`. Preparation in
+`_prepare_owned_command`, including authorization, the plan event and before
+hooks, precedes that clock sample. Bounded sink initialization follows it.
 
 The exit wait used to be the exception: it wrapped itself in a fresh relative
 `execution.timeout`, which refunded the time the spawn had already spent. A run
