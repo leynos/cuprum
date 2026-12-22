@@ -12,6 +12,7 @@ from unittest import mock
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from cuprum import _sync_callback_shutdown as policy
 from cuprum import _sync_callbacks
 
 if typ.TYPE_CHECKING:
@@ -138,7 +139,10 @@ async def _drive_batch(cases: list[tuple[bool, bool, bool]]) -> _ShutdownOutcome
         await batch.start()
         pending_before = asyncio.all_tasks() - {asyncio.current_task()}
         started_at = time.monotonic()
-        await _sync_callbacks._shutdown_callbacks()
+        await policy._shutdown_callbacks(
+            set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
+            _sync_callbacks._report_shutdown_failure,
+        )
         elapsed = time.monotonic() - started_at
         assert all(task.cancelling() > 0 for task in pending_before), (
             "shutdown must request cancellation for every live callback layer"
@@ -208,14 +212,14 @@ def test_callback_shutdown_is_bounded_across_task_shapes(
     """Cancellation, nesting, and late errors share one bounded shutdown."""
     logger = logging.getLogger("cuprum._sync_callbacks")
     handler = _WarningHandler()
-    previous_allowance = _sync_callbacks._CALLBACK_SETTLE_S
-    _sync_callbacks._CALLBACK_SETTLE_S = _SETTLE_WINDOW_S
+    previous_allowance = policy._CALLBACK_SETTLE_S
+    policy._CALLBACK_SETTLE_S = _SETTLE_WINDOW_S
     logger.addHandler(handler)
     try:
         outcome = asyncio.run(_drive_batch(cases))
     finally:
         logger.removeHandler(handler)
-        _sync_callbacks._CALLBACK_SETTLE_S = previous_allowance
+        policy._CALLBACK_SETTLE_S = previous_allowance
     _assert_batch_outcome(cases, outcome, handler.records)
 
 

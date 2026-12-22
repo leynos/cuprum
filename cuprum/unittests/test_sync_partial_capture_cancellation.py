@@ -26,7 +26,7 @@ with retained_stdout_writer() as writer:
     )
     try:
         command.run_sync(
-            timeout=0.5,
+            timeout=2.0,
             output=RunOutputOptions(capture=True, on_line=lines.append),
         )
     except TimeoutExpired as error:

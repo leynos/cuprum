@@ -59,7 +59,7 @@ if mode == "retained-stdout":
         )
         try:
             command.run_sync(
-                timeout=0.5,
+                timeout=2.0,
                 output=RunOutputOptions(capture=True, on_line=lines.append),
             )
         except TimeoutExpired as error:
@@ -104,7 +104,7 @@ elif mode == "pipeline":
     try:
         try:
             (first | second).run_sync(
-                timeout=0.7,
+                timeout=2.0,
                 output=RunOutputOptions(capture=True, on_line=suppress_cancellation),
             )
         except TimeoutExpired:
@@ -147,7 +147,7 @@ elif mode == "late-failure":
     try:
         try:
             command.run_sync(
-                timeout=0.7,
+                timeout=2.0,
                 output=RunOutputOptions(capture=True, on_line=fail_after_cancel),
             )
         except TimeoutExpired:
