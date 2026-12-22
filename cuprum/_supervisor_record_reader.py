@@ -66,7 +66,7 @@ class _SupervisorRecordReader:
                 self._pid,
                 stage=record.stage,
                 errno=record.errno,
-                message=record.message,
+                message=record.diagnostic,
             )
         return _RecordRead(record=record, error=None)
 

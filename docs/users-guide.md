@@ -5112,6 +5112,12 @@ to a Cuprum logger at `WARNING`:
   wait for an unidentified child appears as `-1` even when a later wait obtains
   the command status. Recorded by the `cuprum._group_teardown` logger for a run
   using `SUPERVISE_DESCENDANTS`.
+- `cuprum.supervised_descriptor_close_failed` — the supervisor reported a
+  result but encountered errors releasing its stream or wake-up descriptors.
+  `close_errnos` lists the error numbers, with zero for an unknown number. The
+  command status is preserved. On a supervision failure the same details
+  accompany the original diagnostic. On a spawn failure they appear in an
+  exception note.
 - `cuprum.supervised_record_missing` — a supervisor ended without sending its
   final record, so descendant cleanup is unproven. The command's reported usage
   is unproven too when no valid exit record arrived; one that did arrive is
@@ -5166,12 +5172,11 @@ in the developers' guide for why.
 
 An expiry on the streamed `run()` / `run_sync()`, `lines()`, and pipeline paths
 writes a structured `WARNING` record to the `cuprum.timeout` logger, even when
-no observe hook is registered. One route is quieter: a `run()` whose child had
-already exited, and whose deadline then passed while its output was still being
-collected, raises `TimeoutExpired` without this record and without the
-`timeout` event, so `cuprum_timeouts_total` does not count it either. Its
-`settled` event still reports a `terminal_outcome` of `timeout`, which is the
-signal to count where every expiry matters. The
+no observe hook is registered. This includes a configured deadline that expires
+while collecting output or settling late I/O after the child exits. The
+`timeout` event accompanies the warning and contributes to
+`cuprum_timeouts_total` when the metrics adapter is attached. The `settled`
+event also reports a `terminal_outcome` of `timeout`. The
 `subprocess_timeout_expired pid=… timeout=… mode=…` record carries:
 
 - `cuprum_operation`: `"wait"`

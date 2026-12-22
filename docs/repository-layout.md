@@ -331,7 +331,7 @@ and the shared teardown modules own one responsibility each:
 | `cuprum/_supervisor_cleanup.py`           | Direct-child scanning, signal delivery, and the cleanup ledger                                   |
 | `cuprum/_supervisor_cleanup_round.py`     | One cleanup round's decisions and escalation                                                     |
 | `cuprum/_supervisor_teardown.py`          | Host-side teardown and the bounded allowance                                                     |
-| `cuprum/_supervisor_failures.py`          | Startup-failure records and their staging                                                        |
+| `cuprum/_supervisor_failures.py`          | Translation of failure records into host exceptions                                              |
 | `cuprum/_supervisor_diagnostics.py`       | The final-record diagnostic predicate and the supervisor-failure record                          |
 | `cuprum/_supervised_cleanup_report.py`    | The supervised cleanup records and their bounded `group_teardown` outcomes                       |
 | `cuprum/_subprocess_stream_direct.py`     | The direct reconciliation routes, their cleanup allowance, and the release they owe              |

@@ -278,24 +278,42 @@ def _prepare_run(descriptor_fd: int) -> _SpawnRequest:
 def _run_supervised(
     control: socket.socket,
     request: _SpawnRequest,
-) -> cabc.Mapping[str, object] | None:
-    """Run one command with scoped handlers, reporting spawn failure in place."""
+) -> dict[str, object]:
+    """Collect release diagnostics before publishing the terminal message."""
     flags = {"terminate": False}
     wake_pipe = install_signal_handlers(flags)
+    errors: list[OSError] = []
+    try:
+        awaiting = _Awaiting(control, wake_pipe.read_fd, flags)
+        message = _run_command(awaiting, request, errors)
+    except _SupervisionError as failure:
+        message = _failure("supervision", failure.error)
+        if not failure.reaped:
+            message["message"] = f"{failure.error} (command reaping unconfirmed)"
+    finally:
+        errors.extend(restore_signal_handlers(wake_pipe))
+    if errors:
+        message["close_errnos"] = [error.errno or 0 for error in errors]
+    return message
+
+
+def _run_command(
+    awaiting: _Awaiting,
+    request: _SpawnRequest,
+    errors: list[OSError],
+) -> dict[str, object]:
+    """Start and supervise the command, retaining any stream release errors."""
     command: subprocess.Popen[bytes] | None = None
     ledger: _Ledger | None = None
     try:
         try:
             command = _spawn_command(request)
         except OSError as error:
-            _send(control, _failure("spawn", error))
-            return None
+            return _failure("spawn", error)
         ledger = _Ledger(command_pid=command.pid)
-        _send(control, {"type": "started", "pid": command.pid})
-        close_standard_streams(control.fileno())
-        final = _supervise(
-            _Awaiting(control, wake_pipe.read_fd, flags), request, ledger
-        )
+        _send(awaiting.control, {"type": "started", "pid": command.pid})
+        errors.extend(close_standard_streams(awaiting.control.fileno()))
+        final = _supervise(awaiting, request, ledger)
     except BaseException as error:
         # Every failure escapes as the report the host is owed. The category is
         # deliberately broad: a permission error, a protocol error, and a
@@ -306,8 +324,6 @@ def _run_supervised(
             reaped = _reaping_confirmed(command, ledger)
             raise _SupervisionError(error, reaped=reaped) from reclaim_error
         raise _SupervisionError(error, reaped=reaped) from error
-    finally:
-        restore_signal_handlers(wake_pipe)
     return final_message(final)
 
 
@@ -333,11 +349,6 @@ class _SupervisionError(Exception):
 
 def main(argv: cabc.Sequence[str] | None = None) -> int:
     """Run the supervisor process, reporting each stage's outcome.
-
-    Sequencing only: parse the arguments, open the control channel, prepare the
-    run, supervise it, and send what the stages produced. Installing and
-    restoring the signal handlers belongs to :func:`_run_supervised`, and every
-    report belongs to the helper that learned the fact it carries.
 
     Parameters
     ----------
@@ -365,20 +376,9 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         except _StartupError as failure:
             _send(control, _failure(failure.stage, failure.error))
             return 70
-        try:
-            final = _run_supervised(control, request)
-        except _SupervisionError as failure:
-            message = _failure("supervision", failure.error)
-            if not failure.reaped:
-                message["message"] = f"{failure.error} (command reaping unconfirmed)"
-            _send(control, message)
-            return 70
-        if final is None:
-            # The spawn failure was already reported; the process must still
-            # exit non-zero so the host sees a supervisor that never supervised.
-            return 70
-        _send(control, final)
-        return 0
+        message = _run_supervised(control, request)
+        _send(control, message)
+        return 0 if message["type"] == "final" else 70
     finally:
         # Released on every path, so a caller that owns the descriptor — the
         # spawn handshake in a test, or the host in a real run — is not left

@@ -17,6 +17,7 @@ import logging
 import types
 import typing as typ
 
+from cuprum._fail_open_logging import _emit_record
 from cuprum._group_teardown import GroupOutcomeEvent, publish_group_outcome
 from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics
 from cuprum.events import GroupTeardownOutcome
@@ -188,6 +189,16 @@ def report_supervised_final(
             ),
         )
         return
+    if final.close_errnos:
+        _emit_record(
+            _LOGGER,
+            logging.WARNING,
+            (
+                "cuprum.supervised_descriptor_close_failed pid=%s close_errnos=%s",
+                (command_pid, final.close_errnos),
+            ),
+            extra={},
+        )
     if not _has_cleanup_diagnostics(final):
         return
     report_supervised_cleanup(

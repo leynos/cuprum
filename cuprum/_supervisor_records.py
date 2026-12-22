@@ -60,6 +60,14 @@ class _Failure:
     errno: int | None
     message: str
     filename: str | None = None
+    close_errnos: tuple[int, ...] = ()
+
+    @property
+    def diagnostic(self) -> str:
+        """Describe the primary error and any subsequent release failures."""
+        if self.close_errnos:
+            return f"{self.message} (close_errnos={self.close_errnos})"
+        return self.message
 
     @property
     def is_pre_command(self) -> bool:
@@ -89,6 +97,7 @@ class _Final:
     budget_expired: bool
     elapsed_s: float
     escalated: bool = False
+    close_errnos: tuple[int, ...] = ()
 
 
 __all__ = [

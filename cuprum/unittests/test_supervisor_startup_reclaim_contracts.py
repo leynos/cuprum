@@ -55,8 +55,8 @@ def _stub_supervisor_process_state(
         "install_signal_handlers",
         lambda _flags: _supervisor_signals._WakeUpPipe(-1, -1),
     )
-    monkeypatch.setattr(runtime, "restore_signal_handlers", lambda _wake_pipe: None)
-    monkeypatch.setattr(runtime, "close_standard_streams", lambda _protected: None)
+    monkeypatch.setattr(runtime, "restore_signal_handlers", lambda _wake_pipe: ())
+    monkeypatch.setattr(runtime, "close_standard_streams", lambda _protected: ())
 
 
 class _StartupDelegate:

@@ -52,6 +52,7 @@ def final_message(record: _Final) -> dict[str, object]:
     usage = record.usage
     return {
         "type": "final",
+        **({"close_errnos": list(record.close_errnos)} if record.close_errnos else {}),
         "status": record.status,
         "exit_code": record.exit_code,
         "usage": None if usage is None else dc.asdict(usage),

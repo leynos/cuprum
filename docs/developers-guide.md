@@ -3213,7 +3213,8 @@ teardown modules now lives in the repository layout guide, under
 [supervised-descendant modules][layout-supervised]. The supervisor entry point
 is `_supervisor_runtime.py`; `_supervisor_pipes.py` owns stream transport work,
 `_supervisor_channel.py` owns control-channel framing, and
-`_supervisor_failures.py` turns startup and runtime failures into exit records.
+`_supervisor_failures.py` maps failure records to host exceptions.
+`_supervisor_runtime.py` creates the error records.
 
 Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
 through the `cuprum._group_teardown` logger and delegates event publication to
@@ -3351,11 +3352,14 @@ original failure and reports when it cannot confirm command reaping. Standard
 stream and wake-up descriptor release return unexpected close errors. These
 closes are best effort in the disposable supervisor. Already closed slots are
 harmless, retrying a close risks a reused descriptor, and writing diagnostics
-to inherited stderr would contaminate command output. `_supervisor_fds.py`
-keeps internal descriptors clear of standard streams. `_supervisor_messages.py`
-constructs exit and final messages. `_supervisor_errors.py` supplies shared
-errors and constants. `_supervisor_diagnostics.py` identifies incomplete
-cleanup and describes supervisor failures.
+to inherited stderr would contaminate command output. Instead, the terminal
+message carries an optional `close_errnos` list, with zero for an unknown error
+number. The host logs these separately on a final result and retains them
+alongside the original error on failure. `_supervisor_fds.py` keeps internal
+descriptors clear of standard streams. `_supervisor_messages.py` constructs
+exit and final messages. `_supervisor_errors.py` supplies shared errors and
+constants. `_supervisor_diagnostics.py` identifies incomplete cleanup and
+describes supervisor failures.
 
 ### Test seams
 
