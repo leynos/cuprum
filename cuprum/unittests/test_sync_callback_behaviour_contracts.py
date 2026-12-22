@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import typing as typ
 
 import pytest
@@ -13,9 +12,8 @@ from cuprum.unittests._sync_callback_probe_support import run_isolated_sync_prob
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
-_DRIVER = r'''
+_DRIVER = r"""
 import asyncio
-import ctypes
 import os
 import signal
 import sys
@@ -48,72 +46,34 @@ def reap_probe_child(pid_file):
         except ChildProcessError:
             pass
 
-if mode == "multi-line":
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(36, 1, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "could not enable test child subreaping")
-    worker_file = root / "worker.pid"
-    command_file = root / "command.pid"
-    child_script = r"""
-import os
-import sys
-import time
-with open(sys.argv[2], 'w', encoding='ascii') as marker:
-    marker.write(str(os.getpid()))
-ready_read, ready_write = os.pipe()
-worker = os.fork()
-if worker == 0:
-    os.close(ready_read)
-    with open(sys.argv[1], 'w', encoding='ascii') as marker:
-        marker.write(str(os.getpid()))
-    os.write(ready_write, b'1')
-    os.close(ready_write)
-    time.sleep(60)
-    os._exit(0)
-os.close(ready_write)
-assert os.read(ready_read, 1) == b'1', 'the worker must hold stdout before the deadline'
-os.close(ready_read)
-os.write(1, b'first\nsecond')
-time.sleep(60)
-"""
-    command = make("-c", child_script, str(worker_file), str(command_file))
-    try:
+if mode == "retained-stdout":
+    from cuprum.unittests._sync_callback_probe_support import (
+        _RETAINED_STDOUT_COMMAND,
+        retained_stdout_writer,
+    )
+
+    with retained_stdout_writer() as writer:
+        command = make(
+            "-I", "-S", "-c", _RETAINED_STDOUT_COMMAND,
+            writer.address, b"first\nsecond".hex(),
+        )
         try:
             command.run_sync(
                 timeout=0.5,
                 output=RunOutputOptions(capture=True, on_line=lines.append),
             )
         except TimeoutExpired as error:
-            assert worker_file.exists(), 'the descendant must arm before timeout'
-            worker = int(worker_file.read_text(encoding='ascii'))
-            waited, _ = os.waitpid(worker, os.WNOHANG)
-            assert waited == 0, 'the descendant must hold stdout during finalization'
-            assert error.stdout == 'first\nsecond', (
-                f'timeout lost finalized partial output: {error.stdout!r}'
+            writer.assert_retained()
+            assert error.stdout == "first\nsecond", (
+                f"timeout lost finalized partial output: {error.stdout!r}"
             )
-            assert [line.text for line in lines] == ['first'], (
-                f'finalization must skip a callback after cancellation: {lines!r}'
+            assert [line.text for line in lines] == ["first"], (
+                f"finalization must skip a callback after cancellation: {lines!r}"
             )
         else:
-            raise AssertionError('the live pipe holder must force timeout')
-    finally:
-        reap_probe_child(command_file)
-        if worker_file.exists():
-            worker = int(worker_file.read_text(encoding='ascii'))
-            try:
-                waited, _ = os.waitpid(worker, os.WNOHANG)
-                if waited == 0:
-                    os.kill(worker, signal.SIGKILL)
-                    os.waitpid(worker, 0)
-            except ChildProcessError:
-                pass
-            try:
-                os.waitpid(worker, os.WNOHANG)
-            except ChildProcessError:
-                pass
-            else:
-                raise AssertionError('the test must reap its inherited pipe holder')
-    print('partial capture preserved and callback skipped', flush=True)
+            raise AssertionError("the live writer must force timeout")
+    writer.assert_released()
+    print("partial capture preserved and callback skipped", flush=True)
 elif mode == "pipeline":
     first_pid = root / "first.pid"
     second_pid = root / "second.pid"
@@ -210,20 +170,14 @@ elif mode == "late-failure":
     print('late callback failure was handled once', flush=True)
 else:
     raise AssertionError(f'unknown probe mode {mode!r}')
-'''
+"""
 
 
 @pytest.mark.skipif(os.name != "posix", reason="uses process-group cleanup")
 @pytest.mark.parametrize(
     "mode",
     [
-        pytest.param(
-            "multi-line",
-            id="cancelled-finalization",
-            marks=pytest.mark.skipif(
-                sys.platform != "linux", reason="uses isolated child subreaping"
-            ),
-        ),
+        pytest.param("retained-stdout", id="cancelled-finalization"),
         pytest.param("pipeline", id="pipeline-run-sync"),
         pytest.param("late-failure", id="callback-late-error"),
     ],
@@ -238,7 +192,7 @@ def test_sync_callback_failure_and_shutdown_behaviour(
         f"{mode} probe must satisfy its cleanup and callback assertions; "
         f"stdout={result.stdout!r}; stderr={result.stderr!r}"
     )
-    if mode == "multi-line":
+    if mode == "retained-stdout":
         assert "partial capture preserved and callback skipped" in result.stdout, (
             f"the probe must confirm partial capture preservation: {result.stdout!r}"
         )

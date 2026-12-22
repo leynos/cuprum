@@ -213,7 +213,8 @@ def test_shutdown_executor_uses_timeout_and_fails_open_on_log_error() -> None:
     asyncio.run(drive())
 
 
-def test_shutdown_executor_propagates_an_unrelated_runtime_warning() -> None:
+@pytest.mark.parametrize("patch", [2, 3])
+def test_shutdown_executor_propagates_an_unrelated_runtime_warning(patch: int) -> None:
     """Warnings outside the known executor timeout retain normal semantics."""
 
     async def drive() -> None:
@@ -224,6 +225,7 @@ def test_shutdown_executor_propagates_an_unrelated_runtime_warning() -> None:
         )
         with (
             mock.patch.object(loop, "shutdown_default_executor", shutdown),
+            mock.patch.object(_sync_callbacks, "sys", version_info=(3, 12, patch)),
             pytest.raises(RuntimeWarning, match="unrelated executor warning"),
         ):
             await _sync_callbacks._shutdown_executor(
@@ -249,9 +251,12 @@ def test_legacy_executor_bounds_the_wait_before_the_join(
             await release.wait()
 
         shutdown = mock.AsyncMock(side_effect=wait_before_join)
-        with mock.patch.object(loop, "shutdown_default_executor", shutdown):
+        with (
+            mock.patch.object(loop, "shutdown_default_executor", shutdown),
+            mock.patch.object(_sync_callbacks, "sys", version_info=(3, 12, 2)),
+        ):
             await asyncio.wait_for(
-                _sync_callbacks._join_legacy_executor(
+                _sync_callbacks._shutdown_executor(
                     typ.cast("asyncio.BaseEventLoop", loop)
                 ),
                 timeout=2.0,
@@ -262,3 +267,24 @@ def test_legacy_executor_bounds_the_wait_before_the_join(
     assert "executor shutdown allowance expired" in caplog.text, (
         "the legacy shutdown deadline must be observable"
     )
+
+
+def test_legacy_executor_join_warning_preserves_command_result() -> None:
+    """A completed shutdown can warn before the join thread has exited."""
+
+    async def command() -> int:
+        """Supply a successful result before the runner closes its loop."""
+        return await asyncio.to_thread(int, "42")
+
+    shutdown = mock.AsyncMock(
+        side_effect=RuntimeWarning(
+            "The executor did not finishing joining its threads within 0 seconds."
+        )
+    )
+    with (
+        mock.patch.object(_sync_callbacks, "sys", version_info=(3, 12, 2)),
+        mock.patch.object(asyncio.BaseEventLoop, "shutdown_default_executor", shutdown),
+    ):
+        result = _sync_callbacks._run_with_sync_callbacks(command)
+    assert result == 42, "a promoted join warning must preserve command success"
+    shutdown.assert_awaited_once_with(timeout=0)
