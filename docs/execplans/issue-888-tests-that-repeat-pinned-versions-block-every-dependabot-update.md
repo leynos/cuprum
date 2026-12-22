@@ -1,0 +1,216 @@
+# Remove duplicate pin assertions that block Dependabot updates (#888)
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances (exception triggers)`, `Risks`, `Progress`, `Surprises & discoveries`,
+`Decision log`, `Outcomes & retrospective`, `Conformance basis`, and
+`Verification plan` must be kept up to date as work proceeds.
+
+Status: IN PROGRESS
+
+## Purpose / big picture
+
+Three open Dependabot pull requests in `leynos/cuprum` cannot pass because
+repository tests hold a second copy of values Dependabot updates:
+
+- `#669` (GitHub Actions group) updates commit SHAs in workflow `uses:` fields,
+  while contract tests name the old SHAs literally.
+- `#875` (shared-actions group) bumps `generate-coverage`, while
+  `tests/test_ci_ratchet_publication.py` accepts only hand-listed revisions in
+  `GENERATE_COVERAGE_GUARDED_REVISIONS`.
+- `#880` (uv group) bumps Ruff in `pyproject.toml` and `uv.lock`, while the
+  Makefile and `.github/workflows/ci.yml` carry separate `RUFF_VERSION`
+  literals checked for equality.
+
+After the change, a workflow action update passes contract tests as long as
+`uses:` still names the same action and a full 40-character lowercase hex
+commit SHA. The guarantee that a pull request never publishes a coverage
+baseline lives and is tested in `leynos/shared-actions`, where the publication
+code lives, and Cuprum no longer keeps a revision allowlist. Ruff's Makefile
+default is read at runtime from the `pyproject.toml` dev group into which
+Dependabot raises the version, and no CI or Makefile Ruff version literal
+remains.
+
+Observable success: the three focused contract groups pass against each
+Dependabot diff without editing a test, `make check-tool-pins` passes after a
+Ruff-only manifest and lock update, and the refreshed Dependabot pull requests
+have green required checks.
+
+## Conformance basis
+
+- Governing issue: [#888](https://github.com/leynos/cuprum/issues/888).
+- The issue's coding plan (Phases 1-4): action identity plus SHA shape, upstream
+  shared-actions publication guarantee before retiring the Cuprum allowlist,
+  manifest-derived Ruff default, and verification against `#669`, `#875`, and
+  `#880`.
+- `AGENTS.md`, "Change quality & committing" and "Rust specific guidance":
+  tests must protect observable behaviour and must not pin workflow text.
+- [ADR-0003](docs/adrs/adr-0003-two-tier-python-linting.md): two-tier Python
+  linting and the tool-pin duplication the addendum updates.
+- `docs/developers-guide.md`, "Tool pin updates" and the workflow pin policy,
+  which this change updates with the new ownership.
+- Upstream `leynos/shared-actions` `.github/actions/generate-coverage/action.yml`
+  and its test suite, which own the baseline-publication guarantee.
+
+Trace chain:
+
+```plaintext
+ISSUE-888 -> CODING-PLAN-1..4 -> EP-M1..EP-M4 -> focused pytest and upstream checks
+```
+
+## Context and orientation
+
+Cuprum is a Python package at the repository root with Rust components under
+`rust/`. Workflow contract tests live under `tests/` and helpers under
+`tests/helpers/`. Tool pin synchronization lives in `scripts/tool_pins.py`,
+`scripts/sync_tool_pins.py`, and `cuprum/unittests/test_toolchain_pins.py`.
+
+Phase 1 touches `tests/helpers/ci_shared_actions.py` and three workflow contract
+modules. Phase 2 first changes the `leynos/shared-actions` repository and then
+retires the Cuprum allowlist in `tests/helpers/ci_shared_actions.py` and
+`tests/test_ci_ratchet_publication.py`. Phase 3 changes the Makefile Ruff
+default, removes the workflow Ruff pin, updates `scripts/tool_pins.py` and its
+tests, and updates documentation and an ADR addendum. Phase 4 exercises each
+Dependabot diff separately.
+
+The comparison base is `f09b86aac1d658e7ac82ad17b7d232ea0c26e2a0` on branch
+`issue-888-tests-that-repeat-pinned-versions-block-every-dependabot-update`.
+Budget limits exclude this ExecPlan file.
+
+## Constraints
+
+- Keep observable contracts: wheel build/download/install ordering and
+  native-only artifact selection; checkout credential isolation, shared Python
+  selector, and guarded locked environment execution; telemetry retention,
+  per-attempt archive, bounded payload, fail-open behaviour, and warning.
+- Do not remove the coverage revision allowlist before the upstream
+  `shared-actions` guarantee is implemented, tested, and available in the
+  revision Cuprum consumes. Do not replace it with another SHA list or
+  duplicate the upstream condition in Cuprum tests.
+- Ruff's Make default must be lazy `?=`, resolved through the existing host
+  Python selection and stdlib `tomllib`, with no uv invocation or environment
+  sync during Make expansion. A missing or malformed manifest pin must fail
+  clearly before invoking Ruff. An explicit `RUFF_VERSION` override and a Make
+  target that does not invoke Ruff must not need the default lookup.
+- Preserve guarded, isolated `uv tool run --from` execution for Ruff.
+- Workflow action pins and lockfile ownership remain unchanged unless a
+  Dependabot diff exercises them.
+- All code follows `AGENTS.md`: 400-line file limit, NumPy docstrings,
+  en-GB-oxendict prose, diagnostic assertion messages, no production API change.
+
+## Tolerances (exception triggers)
+
+- Scope: stop if Phase 1-3 requires more than 12 non-ExecPlan files or 900 net
+  code/config lines (excluding documentation and this ExecPlan).
+- Scope: stop if the upstream `shared-actions` change needs a public input or
+  caller contract change beyond excluding pull-request events from baseline
+  saves.
+- Test: stop if the upstream save-decision test cannot run without a real
+  cache service or privileged runner and no faithful isolated sink exists.
+- Dependency: no new runtime or development dependency is in scope.
+- If a tolerance is reached or an architectural deviation is required, record
+  the options and trade-offs in `Decision log` and stop for direction.
+
+## Risks
+
+- Upstream `shared-actions` is a separate repository. Its change must be made
+  through its own branch, tests, and pull request, and the revision consumed by
+  Cuprum must be verified by behaviour and checks before the allowlist is
+  retired.
+- The upstream `generate-coverage` action has both an in-action ratchet save
+  and a split-publisher save; both paths must obey the pull-request exclusion
+  or the guarantee is incomplete.
+- Make's lazy evaluation can run during `make -n` or on targets unrelated to
+  Ruff. The default resolver must be cheap, dependency-free, and side-effect
+  free.
+- Dependabot `#880` may also expose Ruff 0.17 rule or formatting changes. Those
+  must be fixed without restoring a second Ruff version.
+- Existing local bare `<repo>` worktrees may be stale; create an isolated
+  worktree for shared-actions rather than disturbing other sessions.
+
+## Progress
+
+- [x] Read issue #888, Coding Plan, and repository guidance; record branch
+      metadata and Lody session link on the issue.
+- [x] Create this living ExecPlan.
+- [x] EP-M1: Match workflow actions by identity and full SHA shape; update
+      wheel, macOS lifecycle, and benchmark telemetry contracts. Focused suite:
+      87 passed; Ruff check and format checks passed.
+- [ ] EP-M2: Implement and test the upstream shared-actions pull-request
+      baseline exclusion, consume its revision, and retire the Cuprum allowlist.
+- [ ] EP-M3: Resolve Ruff from `pyproject.toml` in Make, remove the CI
+      literal, update tool-pin sync, tests, docs, and ADR-0003 addendum.
+- [ ] EP-M4: Exercise `#669`, `#875`, and `#880` separately, run repository
+      gates, create the draft PR, run CodeRabbit review, and merge.
+
+## Surprises & discoveries
+
+- Upstream `leynos/shared-actions` main and the `#875` candidate
+  `dc8aa76b0f5d0fa28d7c865231207a0c6700f3b9` both currently allow
+  `publish-baseline: always` to save baselines on pull-request events. The
+  upstream prerequisite is genuinely absent.
+- `tests/helpers/ci_shared_actions.py` already has a shared-action prefix and a
+  full-SHA matcher with Hypothesis tests in
+  `cuprum/unittests/test_uses_shared_action.py`; the reusable generic predicate
+  can be extracted there.
+
+## Decision log
+
+- 2026-12-22: Followed the Coding Plan's ordering: land EP-M1 independently,
+  implement and verify the upstream `shared-actions` prerequisite before
+  retiring the allowlist, then implement Ruff manifest resolution. This keeps
+  each milestone a coherent rollback point and avoids dropping coverage
+  protection before the replacement exists.
+- 2026-12-22: Kept the existing `uses_shared_action` interface as a wrapper over
+  a generic action-identity predicate so existing callers do not change.
+
+## Verification plan
+
+- Invariant EP-M1-I1: a workflow action pin is accepted exactly when `uses`
+  names the expected action path followed by `@` and 40 lowercase hex digits.
+  Method: parameterized pytest plus Hypothesis properties extending
+  `cuprum/unittests/test_uses_shared_action.py` to the generic predicate, with
+  accept cases for distinct SHAs and reject cases for tags, branches, short or
+  uppercase or non-hex refs, missing refs, and similarly named actions. Negative
+  control: a malformed SHA must fail the same predicate used by all three
+  contracts.
+- Invariant EP-M1-I2: observable workflow contracts remain asserted. Method:
+  existing focused tests in `tests/test_ci_wheel_job.py`,
+  `tests/test_ci_macos_lifecycle_workflow_contract.py`, and
+  `tests/test_ci_benchmark_gate_telemetry.py`, with only duplicated literals
+  removed; compare `PYTHON_VERSION` and `UV_PYTHON` to each other and assert
+  uploader inputs individually.
+- Invariant EP-M2-I1: the upstream coverage action never saves a baseline on
+  `pull_request` or `pull_request_target`, including `publish-baseline: always`.
+  Method: upstream regression tests driving the real save decision against an
+  isolated/stubbed cache sink for PR default and always, auto main push, feature
+  push and dispatch, eligible trunk dispatch with always, and failed, build-only,
+  ratchet-disabled, and never runs. Negative control: removing the event guard
+  must fail the matrix.
+- Invariant EP-M2-I2: Cuprum consumes a shared-actions revision with that
+  guarantee and keeps no revision allowlist. Method: upstream CI check results
+  and behavior test, then focused Cuprum ratchet tests retaining shape
+  validation, PR no-opt-in, ratchet enablement, and publisher event/ref matrix.
+- Invariant EP-M3-I1: Ruff's effective Make invocation uses the exact
+  `pyproject.toml` dev pin by default and honours an explicit `RUFF_VERSION`
+  override, with no uv call during Make expansion. Method: `make check-tool-pins`,
+  `make -n check-fmt lint` with default and `RUFF_VERSION=9.9.9`, and the
+  formatting contract test reading the canonical pin. Negative control:
+  malformed/missing manifest pin fails clearly; unrelated targets and overrides
+  do not invoke the lookup.
+- Invariant EP-M3-I2: the sync command still updates ty and maturin literals
+  and detects Ruff manifest and lock drift without literal Ruff sites. Method:
+  updated `scripts/tests/test_sync_tool_pins.py` fixtures and the simulated
+  `#880` Ruff-only bump.
+- Final verification: focused pytest command from the Coding Plan, then
+  `make check-fmt`, `make lint`, `make typecheck`, `make test`,
+  `make test-workflow-contracts`, and `make markdownlint`, recorded with actual
+  outcomes in this plan and the PR.
+
+## Outcomes & retrospective
+
+Implementation has not started beyond reconnaissance.
+
+## Revision note
+
+Initial plan created from the issue and Coding Plan; it will be revised after
+each milestone with actual commands, evidence, and remaining gaps.

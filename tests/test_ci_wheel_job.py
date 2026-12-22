@@ -18,11 +18,12 @@ from tests.helpers.ci_runners import (
     step_inputs,
     steps,
 )
+from tests.helpers.ci_shared_actions import pins_action
 
 WORKFLOW = "build-wheels.yml"
 WHEEL_JOB = "verify-wheel-install"
 PURE_WHEEL_ACTION = "./.github/actions/pure-python-wheel"
-DOWNLOAD_ACTION = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
+DOWNLOAD_ACTION = "actions/download-artifact"
 PURE_ARTEFACT = "wheels-pure"
 PURE_WHEEL_DIR = "dist/wheels-pure"
 NATIVE_ARTEFACT_PATTERN = "wheels-native-*"
@@ -34,6 +35,20 @@ def _step_position(name: str) -> int:
     names = [str(step.get("name", "")) for step in steps(WORKFLOW, WHEEL_JOB)]
     assert names.count(name) == 1, f"{WHEEL_JOB} must have one {name!r} step"
     return names.index(name)
+
+
+def _download_position() -> int:
+    """Return the position of the job's single pinned download step."""
+    positions = [
+        index
+        for index, step in enumerate(steps(WORKFLOW, WHEEL_JOB))
+        if pins_action(step.get("uses"), DOWNLOAD_ACTION)
+    ]
+    assert len(positions) == 1, (
+        f"{WHEEL_JOB} must invoke {DOWNLOAD_ACTION} pinned to a full commit SHA "
+        f"exactly once, found {len(positions)}"
+    )
+    return positions[0]
 
 
 def test_the_pure_wheel_is_built_only_in_the_verifying_job() -> None:
@@ -69,7 +84,7 @@ def test_the_pure_wheel_is_built_before_the_artefacts_are_downloaded() -> None:
         f"the pure wheel must be built into {PURE_WHEEL_DIR!r}, the directory "
         f"the install step reads, not {inputs.get('out-dir')!r}"
     )
-    download = single_step_position_using(WORKFLOW, WHEEL_JOB, uses=DOWNLOAD_ACTION)
+    download = _download_position()
     install = _step_position(INSTALL_STEP)
     assert build < download < install, (
         f"{WHEEL_JOB} must build ({build}), download ({download}) and install "
@@ -85,7 +100,7 @@ def test_the_download_excludes_the_artefact_this_job_uploads() -> None:
     job's own upload, the download produced nothing and the install step found
     no pure wheel, so only the native legs' artefacts may be fetched here.
     """
-    download = single_step_position_using(WORKFLOW, WHEEL_JOB, uses=DOWNLOAD_ACTION)
+    download = _download_position()
     inputs = step_inputs(
         steps(WORKFLOW, WHEEL_JOB)[download], "the download must declare inputs"
     )

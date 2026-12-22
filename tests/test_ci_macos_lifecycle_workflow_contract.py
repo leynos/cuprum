@@ -13,6 +13,7 @@ from __future__ import annotations
 import typing as typ
 
 from tests.helpers.ci_runners import MACOS_LABEL
+from tests.helpers.ci_shared_actions import pins_action
 from tests.helpers.ci_workflows import (
     job,
     jobs,
@@ -25,9 +26,9 @@ from tests.helpers.workflow_shell import script_runs_command
 
 WORKFLOW = "macos-lifecycle.yml"
 LIFECYCLE_JOB = "lifecycle"
-CHECKOUT_PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-SETUP_PYTHON_PIN = "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97"
-SETUP_UV_PIN = "astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7"
+CHECKOUT_ACTION = "actions/checkout"
+SETUP_PYTHON_ACTION = "actions/setup-python"
+SETUP_UV_ACTION = "astral-sh/setup-uv"
 BACKEND_ENV = "CUPRUM_REQUIRE_RUST_EXTENSION"
 #: The support helpers and production modules the selected cases import. A
 #: change to any of them can change what the leg measures.
@@ -102,6 +103,20 @@ def _pull_request_paths() -> set[str]:
         "every pull-request path filter entry must be a string"
     )
     return {str(path) for path in paths}
+
+
+def _step_using(action: str) -> dict[str, object]:
+    """Return the single lifecycle step pinning ``action`` to a full SHA."""
+    matches = [
+        step
+        for step in steps(WORKFLOW, LIFECYCLE_JOB)
+        if pins_action(step.get("uses"), action)
+    ]
+    assert len(matches) == 1, (
+        f"{WORKFLOW}:{LIFECYCLE_JOB} must use {action} pinned to a full commit "
+        f"SHA exactly once, found {len(matches)}"
+    )
+    return matches[0]
 
 
 def _run_scripts() -> list[str]:
@@ -184,33 +199,41 @@ def test_the_job_is_one_hosted_macos_leg_with_a_ceiling() -> None:
     )
 
 
+def _environment() -> dict[str, object]:
+    """Return the workflow-level environment mapping."""
+    environment = workflow_document(WORKFLOW).get("env")
+    assert isinstance(environment, dict), f"{WORKFLOW} must declare its env"
+    return environment
+
+
 def test_the_steps_use_the_pinned_tools_and_the_locked_environment() -> None:
     """Neither an unpinned action nor an unlocked sync may enter the leg."""
-    declared_steps = steps(WORKFLOW, LIFECYCLE_JOB)
-    invoked = {
-        typ.cast("str", step["uses"]): step
-        for step in declared_steps
-        if isinstance(step.get("uses"), str)
-    }
-    assert CHECKOUT_PIN in invoked, "the leg must use the pinned checkout"
-    checkout_inputs = step_inputs(invoked[CHECKOUT_PIN], "the checkout step inputs")
+    checkout_inputs = step_inputs(
+        _step_using(CHECKOUT_ACTION), "the checkout step inputs"
+    )
     assert checkout_inputs.get("persist-credentials") is False, (
         "the checkout token must not stay where the suite can reach it"
     )
-    assert SETUP_PYTHON_PIN in invoked, "the leg must use the pinned setup-python"
     python_inputs = step_inputs(
-        invoked[SETUP_PYTHON_PIN], "the setup-python step inputs"
+        _step_using(SETUP_PYTHON_ACTION), "the setup-python step inputs"
     )
     assert python_inputs.get("python-version") == "${{ env.PYTHON_VERSION }}", (
         "the interpreter must come from the workflow env, not a literal"
     )
-    assert SETUP_UV_PIN in invoked, "the leg must use the pinned setup-uv"
+    uv_inputs = step_inputs(_step_using(SETUP_UV_ACTION), "the setup-uv step inputs")
+    assert uv_inputs.get("python-version") == "${{ env.PYTHON_VERSION }}", (
+        "uv must use the same workflow interpreter selector as setup-python"
+    )
 
-    environment = workflow_document(WORKFLOW).get("env")
-    assert isinstance(environment, dict), f"{WORKFLOW} must declare its env"
-    assert environment.get("PYTHON_VERSION") == "3.13", "the leg must pin Python 3.13"
-    assert environment.get("UV_PYTHON") == "3.13", (
-        "UV_PYTHON must bind uv to the same interpreter"
+    environment = _environment()
+    python_version = environment.get("PYTHON_VERSION")
+    assert isinstance(python_version, str), (
+        "the leg must declare PYTHON_VERSION as a string selector"
+    )
+    assert python_version, "the leg must declare a non-empty PYTHON_VERSION selector"
+    assert environment.get("UV_PYTHON") == python_version, (
+        "UV_PYTHON must bind uv to the same interpreter as PYTHON_VERSION, "
+        f"got {environment.get('UV_PYTHON')!r} and {python_version!r}"
     )
     assert BACKEND_ENV not in environment, (
         "the leg runs the Python backend deliberately; requiring the compiled "
