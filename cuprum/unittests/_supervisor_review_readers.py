@@ -101,9 +101,11 @@ class _SplitReader:
     def __init__(self) -> None:
         """Start before the exit record."""
         self._sent_exit = False
+        self.reads = 0
 
     async def next_message(self) -> dict[str, object]:
         """Return the exit record once, then a final record with a survivor."""
+        self.reads += 1
         if not self._sent_exit:
             self._sent_exit = True
             return _exit_record()

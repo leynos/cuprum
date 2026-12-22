@@ -23,8 +23,8 @@ in a fresh interpreter that has not run Cuprum's package initializer.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses as dc
+import errno
 import os
 import signal
 import typing as typ
@@ -41,17 +41,33 @@ if typ.TYPE_CHECKING:
 _COMMAND_REAP_TIMEOUT_S = 1.0
 
 
-def close_standard_streams(protected: int) -> None:
-    """Release the supervisor's inherited copies of the command's streams.
-
-    *protected* is the control channel, which must survive even on a host that
-    left one of its standard descriptors closed.
-    """
-    for descriptor in range(_LAST_STANDARD_FD + 1):
-        if descriptor == protected:
+def _close_descriptors(*descriptors: int) -> tuple[OSError, ...]:
+    """Attempt each close once and retain unexpected failures in order."""
+    failures: list[OSError] = []
+    for descriptor in descriptors:
+        if descriptor < 0:
             continue
-        with contextlib.suppress(OSError):
+        try:
             os.close(descriptor)
+        except OSError as error:
+            # Closed slots are normal on entry and during partial rollback.
+            # Retrying a failed close could release a reused descriptor.
+            if error.errno != errno.EBADF:
+                failures.append(error)
+    return tuple(failures)
+
+
+def close_standard_streams(protected: int) -> tuple[OSError, ...]:
+    """Release inherited stream copies, preserving the control channel.
+
+    Returns
+    -------
+    tuple[OSError, ...]
+        Unexpected close failures. Never log to inherited stderr here because
+        it belongs to the command and may itself have already closed.
+    """
+    streams = range(_LAST_STANDARD_FD + 1)
+    return _close_descriptors(*(fd for fd in streams if fd != protected))
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -119,13 +135,20 @@ def install_signal_handlers(flags: dict[str, bool]) -> _WakeUpPipe:
         signal.signal(signal.SIGCHLD, lambda _number, _frame: None)
         signal.set_wakeup_fd(pipe.write_fd)
     except BaseException:
-        _close_wake_up_pipe(pipe)
+        _close_descriptors(pipe.read_fd, pipe.write_fd)
         raise
     return pipe
 
 
-def restore_signal_handlers(pipe: _WakeUpPipe) -> None:
-    """Restore default dispositions and close both ends of the wake-up pipe."""
+def restore_signal_handlers(pipe: _WakeUpPipe) -> tuple[OSError, ...]:
+    """Restore dispositions and release the wake-up descriptors once.
+
+    Returns
+    -------
+    tuple[OSError, ...]
+        Unexpected close failures, without masking an active supervision
+        exception. The dedicated supervisor exits immediately after reporting.
+    """
     previous = signal.set_wakeup_fd(-1)
     for number in (
         signal.SIGTERM,
@@ -134,48 +157,44 @@ def restore_signal_handlers(pipe: _WakeUpPipe) -> None:
         signal.SIGCHLD,
     ):
         signal.signal(number, signal.SIG_DFL)
-    _close_wake_up_pipe(_WakeUpPipe(pipe.read_fd, pipe.write_fd))
-    # Disabling the wake-up fd hands back the descriptor it was writing to
-    # rather than closing it. It is this pipe's write end unless something else
-    # redirected it, so close it when it is a third descriptor this call has not
-    # already released.
-    if previous >= 0 and previous not in {pipe.read_fd, pipe.write_fd}:
-        with contextlib.suppress(OSError):
-            os.close(previous)
-
-
-def _close_wake_up_pipe(pipe: _WakeUpPipe) -> None:
-    """Close both ends, tolerating an endpoint that was already released."""
-    for fd in (pipe.read_fd, pipe.write_fd):
-        if fd < 0:
-            continue
-        with contextlib.suppress(OSError):
-            os.close(fd)
+    descriptors = (pipe.read_fd, pipe.write_fd)
+    if previous >= 0 and previous not in descriptors:
+        return _close_descriptors(*descriptors, previous)
+    return _close_descriptors(*descriptors)
 
 
 def reclaim_after_failure(
     command: subprocess.Popen[bytes] | None,
     ledger: _Ledger | None,
     request: _SpawnRequest,
-) -> None:
-    """Stop a command a failed supervision would otherwise leave running.
+) -> bool:
+    """Force cleanup after supervision failed, retaining the primary failure.
 
-    A supervision failure must not leave a command that was already created
-    running unsupervised. The ledger is the one supervision used, so a command
-    it already reaped is visible here and is neither signalled again nor
-    assumed alive.
+    Returns
+    -------
+    bool
+        Whether no command needs reaping or its wait has completed. Unexpected
+        errors propagate to the supervision boundary after fallback cleanup.
     """
     if command is None or ledger is None:
-        return
-    with contextlib.suppress(Exception):
+        # Without a ledger the supervisor cannot prove it still owns the PID.
+        return command is None
+    try:
         _cleanup(ledger, grace=request.grace, force=True)
-    if ledger.status is None:
-        # Cleanup could not reap the command; it is still this supervisor's
-        # child, so its pid cannot have been recycled.
-        with contextlib.suppress(OSError):
-            command.kill()
-        with contextlib.suppress(Exception):
-            command.wait(timeout=_COMMAND_REAP_TIMEOUT_S)
+    finally:
+        if ledger.status is None:
+            # The unreaped child still owns its PID. Even a failed kill must
+            # allow a bounded wait in case the command exited concurrently.
+            _kill_and_wait(command)
+    return True
+
+
+def _kill_and_wait(command: subprocess.Popen[bytes]) -> None:
+    """Reap the directly owned child even if it races the last signal."""
+    try:
+        command.kill()
+    finally:
+        command.wait(timeout=_COMMAND_REAP_TIMEOUT_S)
 
 
 __all__ = [

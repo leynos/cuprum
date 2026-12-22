@@ -23,7 +23,7 @@ from cuprum._subprocess_stream_direct import (
 )
 from cuprum._subprocess_stream_recovery import _cancel_and_collect_settled_payloads
 from cuprum._subprocess_stream_settlement import _reconcile_bounded
-from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._subprocess_timeout import _handle_stream_timeout, _timeout_timestamp
 from cuprum._subprocess_wait_types import (
     _CollectionContext,
     _CollectionExpiredError,
@@ -122,7 +122,7 @@ def _raise_stream_timeout(
         exc,
         payloads=(stdout_text, stderr_text),
         timeout=timeout,
-        exited_at=ctx.exited_at,
+        exited_at=_timeout_timestamp(ctx.exited_at),
     )
 
 

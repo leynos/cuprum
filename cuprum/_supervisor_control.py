@@ -11,7 +11,6 @@ Only the standard library is used.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses as dc
 import os
 import selectors
@@ -81,16 +80,21 @@ def _await_command(
         selector.register(awaiting.control, selectors.EVENT_READ)
         selector.register(awaiting.wake_fd, selectors.EVENT_READ)
         while ledger.status is None and not awaiting.flags["terminate"]:
-            if not _wait_once(selector, awaiting, ledger, received):
+            if not _wait_once(selector, awaiting, received):
                 # A wait failure must still clean up a command that exists.
                 awaiting.flags["terminate"] = True
                 break
+            # Signals can coalesce. Reap even on a quiet poll, retaining
+            # evidence of a failed wait if a later round recovers the status.
+            try:
+                _reap(ledger)
+            except OSError:
+                ledger.wait_failed = True
 
 
 def _wait_once(
     selector: selectors.BaseSelector,
     awaiting: _Awaiting,
-    ledger: _Ledger,
     received: _Received,
 ) -> bool:
     """Observe one selector round; report whether the wait is still healthy."""
@@ -100,8 +104,6 @@ def _wait_once(
         return False
     for key, _ in events:
         _handle_event(key.fileobj, awaiting, received)
-    with contextlib.suppress(OSError):
-        _reap(ledger)
     return True
 
 
@@ -114,8 +116,13 @@ def _handle_event(
     if fileobj is awaiting.control:
         _read_control(awaiting, received)
         return
-    with contextlib.suppress(OSError):
-        os.read(awaiting.wake_fd, 4096)
+    # A broken wake pipe can stay readable forever. Enter cleanup as on
+    # a failed selector wait instead of spinning until command exit.
+    try:
+        if not os.read(awaiting.wake_fd, 4096):
+            awaiting.flags["terminate"] = True
+    except OSError:
+        awaiting.flags["terminate"] = True
 
 
 def _is_forced_terminate(message: cabc.Mapping[str, object]) -> bool:

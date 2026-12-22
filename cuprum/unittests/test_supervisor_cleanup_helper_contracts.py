@@ -159,12 +159,13 @@ def test_reclaim_after_failure_runs_forced_cleanup_with_request_grace(
     ledger = _Ledger(command_pid=4_000_010)
     command = _Command()
 
-    _supervisor_signals.reclaim_after_failure(
+    reaped = _supervisor_signals.reclaim_after_failure(
         typ.cast("typ.Any", command),
         ledger,
         request,
     )
 
+    assert reaped, "the ledger must confirm successful command reaping"
     assert seen == [(0.7, True)], (
         f"reclaim must run forced cleanup with the request grace; got {seen!r}"
     )
@@ -211,3 +212,87 @@ def test_close_standard_streams_releases_unprotected_standard_descriptors() -> N
         "closing standard streams must release every unprotected descriptor; "
         f"stderr={result.stderr!r}"
     )
+
+
+def test_unexpected_descriptor_errors_survive_best_effort_release() -> None:
+    """Every close is tried once, with absent slots distinguished from errors."""
+    import errno
+    from unittest import mock
+
+    from cuprum import _supervisor_signals as signals
+
+    failure = OSError(errno.EIO, "close failed")
+    with mock.patch.object(signals, "os") as system:
+        system.close.side_effect = [OSError(errno.EBADF, "absent"), failure]
+        errors = signals.close_standard_streams(protected=1)
+    assert errors == (failure,), f"only the unexpected error should remain: {errors!r}"
+    assert system.close.call_args_list == [mock.call(0), mock.call(2)], (
+        "a failed close must not be retried or prevent the next release"
+    )
+
+    with (
+        mock.patch.object(signals, "os") as system,
+        mock.patch.object(signals, "signal") as dispositions,
+    ):
+        dispositions.set_wakeup_fd.return_value = 22
+        system.close.side_effect = [failure, None, None]
+        errors = signals.restore_signal_handlers(signals._WakeUpPipe(20, 21))
+    assert errors == (failure,), f"restoration must retain close errors: {errors!r}"
+    assert system.close.call_args_list == [
+        mock.call(20),
+        mock.call(21),
+        mock.call(22),
+    ], "the failed read-end close must not prevent release of both writers"
+
+
+def test_control_reap_failure_reaches_the_final_record() -> None:
+    """A later successful wait cannot erase an earlier failed wait4."""
+    from unittest import mock
+
+    from cuprum import _supervisor_control as control
+    from cuprum._supervisor_cleanup import _cleanup, _CleanupHooks, _final, _Ledger
+
+    ledger = _Ledger(command_pid=123)
+    awaiting = control._Awaiting(mock.Mock(), 9, {"terminate": False})
+
+    rounds = iter((False, True))
+
+    def recover_status(state: _Ledger) -> bool:
+        """Simulate a later successful reap after one kernel failure."""
+        if not next(rounds):
+            raise OSError
+        state.status = 0
+        return False
+
+    with (
+        mock.patch.object(control, "selectors") as selectors,
+        mock.patch.object(control, "_reap", side_effect=recover_status),
+    ):
+        selector = selectors.DefaultSelector.return_value.__enter__.return_value
+        selector.select.side_effect = [[], []]
+        control._await_command(awaiting, ledger, control._Received())
+
+    hooks = _CleanupHooks(wait4=mock.Mock(side_effect=ChildProcessError))
+    cleanup = _cleanup(ledger, grace=0.0, force=True, hooks=hooks)
+    final = _final(ledger, cleanup)
+    assert final.exit_code == 0, "the later command status must survive"
+    assert final.reap_failures == (-1,), (
+        f"the earlier unidentified wait failure must be reported: {final!r}"
+    )
+
+
+@pytest.mark.parametrize("channel", ["control", "wake"])
+def test_failed_control_reads_enter_cleanup(channel: str) -> None:
+    """An unreadable control or wake descriptor must end the wait."""
+    from unittest import mock
+
+    from cuprum import _supervisor_control as control
+
+    stream = mock.Mock()
+    stream.recv.side_effect = OSError("control lost")
+    awaiting = control._Awaiting(stream, 9, {"terminate": False})
+    ready = stream if channel == "control" else awaiting.wake_fd
+    with mock.patch.object(control, "os") as system:
+        system.read.side_effect = OSError("wake pipe lost")
+        control._handle_event(ready, awaiting, control._Received())
+    assert awaiting.flags["terminate"], f"failed {channel} read must start cleanup"

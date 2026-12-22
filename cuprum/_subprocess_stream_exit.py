@@ -37,7 +37,7 @@ import typing as typ
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_drain import _decode_consumer_drains
 from cuprum._subprocess_startup_abandon import _releasing_output_transports
-from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._subprocess_timeout import _handle_stream_timeout, _timeout_timestamp
 from cuprum._subprocess_wait import (
     _await_exit_or_writer_failure,
     _drain_context,
@@ -216,4 +216,5 @@ async def _reconcile_after_timeout(
         error,
         payloads=(stdout_drain.payload, stderr_drain.payload),
         timeout=execution.timeout,
+        exited_at=_timeout_timestamp(),
     )

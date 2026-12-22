@@ -15,7 +15,7 @@ import typing as typ
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_late_io import _late_io_after_drain, _reported_timeout
-from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._subprocess_timeout import _handle_stream_timeout, _timeout_timestamp
 from cuprum._timeout_reporting import _report_timeout_expiry
 
 if typ.TYPE_CHECKING:
@@ -76,7 +76,7 @@ async def _finalize_captures_and_raise_if_io_finished_late(
         TimeoutError(),
         payloads=(request.drains[0].payload, request.drains[1].payload),
         timeout=timeout,
-        exited_at=request.exited_at,
+        exited_at=_timeout_timestamp(request.exited_at),
     )
 
 

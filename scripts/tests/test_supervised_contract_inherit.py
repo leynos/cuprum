@@ -77,17 +77,16 @@ def test_the_bash_fixture_accepts_worker_readiness(tmp_path: Path) -> None:
 
 @_BASH_READY
 @pytest.mark.parametrize(
-    ("stub_body", "is_live"),
+    "stub_body",
     [
-        ('printf "%s" "$$" > "$FAKE_SETSID_PID"\nexec sleep 60\n', True),
-        ('printf "%s" "$$" > "$FAKE_SETSID_PID"\nexit 0\n', False),
+        'printf "%s" "$$" > "$FAKE_SETSID_PID"\nexec sleep 60\n',
+        'printf "%s" "$$" > "$FAKE_SETSID_PID"\nexit 0\n',
     ],
     ids=["stall", "exit"],
 )
 def test_the_bash_fixture_fails_without_worker_readiness(
     tmp_path: Path,
     stub_body: str,
-    is_live: bool,
 ) -> None:
     """A bash worker that never signals readiness fails the fixture."""
     marker = tmp_path / "unready.pid"
@@ -111,16 +110,13 @@ def test_the_bash_fixture_fails_without_worker_readiness(
         env,
     )
     try:
-        started = wait_for_pid_file(
+        wait_for_exit(process, timeout=10.0)
+        # Failure cleanup may already have reaped the worker that wrote this PID.
+        wait_for_pid_file(
             worker_pid,
             seconds=4.0,
             context="the fake setsid worker",
         )
-        if is_live:
-            assert is_running(started), (
-                "the live fake worker must be running before owned cleanup"
-            )
-        wait_for_exit(process, timeout=10.0)
         status, _stdout, stderr = collect_output(process)
         assert status != 0, "an unready worker must fail the fixture"
         assert "did not signal readiness" in stderr, (
@@ -189,16 +185,14 @@ def test_the_python_fixture_fails_without_worker_readiness(
         ),
     )
     try:
-        started = wait_for_pid_file(
+        wait_for_exit(process, timeout=10.0)
+        # Creation remains observable after the readiness failure has reaped
+        # the worker; liveness belongs to the successful readiness case.
+        wait_for_pid_file(
             marker,
             seconds=1.0,
             context="the Python worker",
         )
-        if mode == "stall":
-            assert is_running(started), (
-                "the stalled worker must be running before owned cleanup"
-            )
-        wait_for_exit(process, timeout=10.0)
         assert process.returncode != 0, "an unready worker must fail the fixture"
         assert marker.exists(), "the unready worker must have published its pid"
         status, _stdout, stderr = collect_output(process)

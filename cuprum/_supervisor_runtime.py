@@ -279,23 +279,7 @@ def _run_supervised(
     control: socket.socket,
     request: _SpawnRequest,
 ) -> cabc.Mapping[str, object] | None:
-    """Supervise one command, returning the final record to publish.
-
-    Signal handlers are installed and restored here, so the caller that
-    sequences the run never holds one across the supervision itself.
-
-    Returns
-    -------
-    collections.abc.Mapping[str, object] | None
-        The final record, or ``None`` when a spawn failure was already
-        reported and the process must exit non-zero.
-
-    Raises
-    ------
-    _SupervisionError
-        When supervision failed after the command existed, carrying the error
-        the host is told about.
-    """
+    """Run one command with scoped handlers, reporting spawn failure in place."""
     flags = {"terminate": False}
     wake_pipe = install_signal_handlers(flags)
     command: subprocess.Popen[bytes] | None = None
@@ -316,20 +300,35 @@ def _run_supervised(
         # Every failure escapes as the report the host is owed. The category is
         # deliberately broad: a permission error, a protocol error, and a
         # cancellation all have to leave a terminal record behind.
-        reclaim_after_failure(command, ledger, request)
-        raise _SupervisionError(error) from error
+        try:
+            reaped = reclaim_after_failure(command, ledger, request)
+        except Exception as reclaim_error:
+            reaped = _reaping_confirmed(command, ledger)
+            raise _SupervisionError(error, reaped=reaped) from reclaim_error
+        raise _SupervisionError(error, reaped=reaped) from error
     finally:
         restore_signal_handlers(wake_pipe)
     return final_message(final)
 
 
+def _reaping_confirmed(
+    command: subprocess.Popen[bytes] | None,
+    ledger: _Ledger | None,
+) -> bool:
+    """Check both wait4 and the fallback Popen wait after failed reclaim."""
+    if command is None or command.returncode is not None:
+        return True
+    return ledger is not None and ledger.status is not None
+
+
 class _SupervisionError(Exception):
     """A failure after the command existed, to be reported to the host."""
 
-    def __init__(self, error: BaseException) -> None:
+    def __init__(self, error: BaseException, *, reaped: bool) -> None:
         """Record the error the host is told about."""
         super().__init__("supervision failed")
         self.error = error
+        self.reaped = reaped
 
 
 def main(argv: cabc.Sequence[str] | None = None) -> int:
@@ -369,7 +368,10 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         try:
             final = _run_supervised(control, request)
         except _SupervisionError as failure:
-            _send(control, _failure("supervision", failure.error))
+            message = _failure("supervision", failure.error)
+            if not failure.reaped:
+                message["message"] = f"{failure.error} (command reaping unconfirmed)"
+            _send(control, message)
             return 70
         if final is None:
             # The spawn failure was already reported; the process must still

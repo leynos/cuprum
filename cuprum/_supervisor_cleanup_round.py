@@ -250,6 +250,9 @@ def _run_cleanup(
     graceful_until = started if force else started + grace
     forced_until = graceful_until + _FORCED_SETTLEMENT_S
     state = _CleanupState()
+    if ledger.wait_failed:
+        # Match the unidentified wait4 failure recorded by _reap_round.
+        state.reap_failures.append(-1)
     while True:
         has_children = _reap_round(ledger, state, hooks)
         if not has_children and not state.discovery_failed:

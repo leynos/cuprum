@@ -56,13 +56,15 @@ with open(pidfile + ".leader", "w") as handle:
     handle.write(str(os.getpid()))
 print("leader-ready", flush=True)
 if leader_mode == "unterminated":
-    os.read(ready_r, 1)
+    if os.read(ready_r, 1) != b"1":
+        os._exit(1)
     print("fragment-note", file=sys.stderr, flush=True)
     sys.stdout.write("partial")
     sys.stdout.flush()
     os._exit(0)
 if leader_mode in {"exit", "close-stdio", "late-worker-line"}:
-    os.read(ready_r, 1)
+    if os.read(ready_r, 1) != b"1":
+        os._exit(1)
     os._exit(0)
 # The read end stays open while the leader sleeps: the worker's one-byte
 # acknowledgement must not meet a closed pipe.

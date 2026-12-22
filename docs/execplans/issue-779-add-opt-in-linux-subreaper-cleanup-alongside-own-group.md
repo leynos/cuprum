@@ -1631,3 +1631,11 @@ timeout case retains capture coverage. The split test modules follow their
 original platform selection. Hosted wheel validation and fresh assessments will
 establish whether the revised implementation meets the whole plan and the
 original issue.
+
+Review of `243eb073c` found gaps in the macOS path filter and in tests for
+readiness, cancellation, and recovery after a lost final record. The current
+repair also separates settlement scheduling from record publication, retains
+failed waits for the cleanup report, and distinguishes unconfirmed reaping from
+the supervision error that triggered recovery. Stream timeout callers supply
+their exit timestamps explicitly. See the signal reporting addendum to
+ADR-0021. The revised head still needs validation and review before merge.

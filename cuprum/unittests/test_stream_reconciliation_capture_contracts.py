@@ -22,6 +22,8 @@ from cuprum._subprocess_wait_types import (
 )
 from cuprum.capture_policy import FullCapture
 from cuprum.unittests._stream_contract_support import (
+    _await_ready_or_done,
+    _await_released,
     _owned_tasks,
 )
 
@@ -69,9 +71,14 @@ def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
                 unproven=False,
             )
         )
-        await started.wait()
-        task.cancel()
         try:
+            await _await_ready_or_done(
+                started,
+                task,
+                timeout=_READER_READY_S,
+                label="the reader",
+            )
+            task.cancel()
             done, _ = await asyncio.wait(
                 {task},
                 timeout=_ABANDON_OBSERVATION_S,
@@ -85,7 +92,7 @@ def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
             return True, task
         finally:
             release.set()
-            await asyncio.gather(task, return_exceptions=True)
+            await _await_released(task, sentinel=None, label="drain")
 
     started_at = time.monotonic()
     finished, task = asyncio.run(run_case())

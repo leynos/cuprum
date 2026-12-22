@@ -14,6 +14,7 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
+from cuprum import _subprocess_timeout
 from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._line_stream.reader_wait import _await_consumers
 from cuprum._line_stream.telemetry import _LineStreamEventDetails
@@ -24,7 +25,6 @@ from cuprum._subprocess_stdin_reclaim import (
     _settle_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import _settle_owned_group_before_draining
-from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
     _deadline_for_collection,
@@ -228,11 +228,11 @@ async def _expire_line_stream(expiry: _LineStreamExpiry) -> typ.NoReturn:
         expiry.execution,
         preserve=True,
     )
-    _handle_stream_timeout(
+    _subprocess_timeout._handle_stream_timeout(
         expiry.exc,
         payloads=(stdout_drain.payload, stderr_drain.payload),
         timeout=expiry.execution.timeout,
-        exited_at=expiry.exited_at,
+        exited_at=_subprocess_timeout._timeout_timestamp(expiry.exited_at),
     )
 
 

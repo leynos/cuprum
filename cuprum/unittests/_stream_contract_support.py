@@ -286,6 +286,39 @@ async def _await_released(
         assert task.cancelled(), f"the {label} must be cancelled, not fail"
 
 
+async def _await_ready_or_done[T](
+    ready: asyncio.Event,
+    work: asyncio.Future[T],
+    *,
+    timeout: float,  # ruff: ignore[async-function-with-timeout] - bounds only this readiness observation.
+    label: str,
+) -> None:
+    """Observe readiness while surfacing work that ends before it.
+
+    The work task remains owned by the caller. Only this helper's event waiter
+    is cancelled and retrieved when readiness, work completion, or the timeout
+    ends the observation. Work completion wins if both finish in one loop turn,
+    because readiness is only useful while the observed work remains pending.
+    """
+    ready_waiter = asyncio.create_task(ready.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {ready_waiter, work},
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if work in done:
+            work.result()
+            pytest.fail(f"{label} finished before signalling readiness")
+        if ready_waiter in done:
+            return
+        pytest.fail(f"{label} did not signal readiness within {timeout:.3f}s")
+    finally:
+        if not ready_waiter.done():
+            ready_waiter.cancel()
+        await asyncio.gather(ready_waiter, return_exceptions=True)
+
+
 async def _assert_abandonment_released(
     process: asyncio.subprocess.Process,
     directory: Path,

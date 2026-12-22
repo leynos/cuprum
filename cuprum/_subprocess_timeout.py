@@ -17,6 +17,7 @@ from cuprum._subprocess_context import _sh_module
 
 if typ.TYPE_CHECKING:
     import asyncio
+    import collections.abc as cabc
 
     from cuprum._pipeline_types import _StageObservation
     from cuprum._subprocess_execution import _SubprocessExecution
@@ -327,12 +328,21 @@ def _translate_run_timeout(
     )
 
 
+def _timeout_timestamp(
+    observed: float | None = None,
+    *,
+    clock: cabc.Callable[[], float] = time.perf_counter,
+) -> float:
+    """Supply a clock reading only if the caller has no recorded exit."""
+    return clock() if observed is None else observed
+
+
 def _handle_stream_timeout(
     exc: TimeoutError,
     *,
     payloads: _StreamPayloadPair,
     timeout: float | None,
-    exited_at: float | None = None,
+    exited_at: float,
 ) -> typ.NoReturn:
     """Raise ``_SubprocessTimeoutError`` carrying pre-drained stream output.
 
@@ -341,8 +351,8 @@ def _handle_stream_timeout(
     before it fired. ``timeout`` is carried metadata, not a deadline this
     function awaits on; it records the timeout the caller configured so it can
     populate the raised error. ``exited_at`` preserves an exit reading the
-    caller already observed; a fresh clock reading is used only when the path
-    has no exit observation to carry. The function is synchronous, so
+    caller already observed or supplied through ``_timeout_timestamp``.
+    The function is synchronous, so
     ``ASYNC109`` does not apply to that parameter name.
 
     Raises
@@ -357,7 +367,7 @@ def _handle_stream_timeout(
             timeout=_require_timeout(timeout, exc),
             stdout=payloads[0],
             stderr=payloads[1],
-            exited_at=time.perf_counter() if exited_at is None else exited_at,
+            exited_at=exited_at,
         ),
     ) from exc
 
@@ -379,5 +389,6 @@ __all__ = [
     "_raise_timeout_expired",
     "_require_timeout",
     "_resolve_timeout_payload",
+    "_timeout_timestamp",
     "_translate_run_timeout",
 ]

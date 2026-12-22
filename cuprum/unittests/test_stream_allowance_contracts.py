@@ -20,6 +20,8 @@ from cuprum.unittests._stream_allowance_contract_support import (
     _RetainedSettle,
 )
 from cuprum.unittests._stream_contract_support import (
+    _await_ready_or_done,
+    _await_released,
     _owned_tasks,
 )
 from cuprum.unittests._supervisor_review_support import _posix_only
@@ -37,16 +39,11 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The exit route's shielded reconcile returns and releases its captures.
+    """Bound the shielded reconcile and retrieve its settlement after release.
 
-    The exit wait reconciles under a shield so a caller's cancellation cannot
-    abandon the readers. A callback that suppresses cancellation must not make
-    that shield unbounded: the reconciliation gets the allowance and is
-    abandoned, with the run's capture sinks closed, so the caller's error can
-    propagate.
-
-    The abandoned settlement task outlives the helper, so the case retrieves
-    its outcome rather than leaving the raised ``AssertionError`` to the loop.
+    The allowance closes capture sinks and lets caller cancellation propagate.
+    Releasing and retrieving the cancellation-resistant settlement prevents a
+    leftover capture or task.
     """
     retained = _RetainedSettle()
     retained.install(monkeypatch)
@@ -67,14 +64,19 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
             pid=4242,
         )
         allowance_before = _allowance()
-        try:
-            reconciliation = asyncio.ensure_future(
-                _reconcile_within_allowance(
-                    ctx,
-                    functools.partial(_parked_reconciliation, started, release),
-                )
+        reconciliation = asyncio.ensure_future(
+            _reconcile_within_allowance(
+                ctx,
+                functools.partial(_parked_reconciliation, started, release),
             )
-            await started.wait()
+        )
+        try:
+            await _await_ready_or_done(
+                started,
+                reconciliation,
+                timeout=5.0,
+                label="the supervised reconciliation",
+            )
             done, _ = await asyncio.wait(
                 {reconciliation},
                 timeout=allowance_before + 5.0,
@@ -82,22 +84,22 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
             assert reconciliation in done, (
                 "an abandoned reconciliation must return within the allowance"
             )
-            assert reconciliation.result() is None, (
-                "an abandoned reconciliation reports no drains"
-            )
+            assert reconciliation.result() is None, "abandonment reports no drains"
             assert sink.closed, "the abandoned reconciliation must close its sinks"
         finally:
             release.set()
-            # Bounded teardown: the reconciliation is still parked behind its
-            # own absorb loop, and the case must fail promptly when it does.
-            # The settlement's own outcome is retrieved here too, so its
-            # deliberate ``AssertionError`` surfaces as a case failure rather
-            # than as an unretrieved task exception after the loop closes.
-            failure = await retained.retrieve()
-            await asyncio.wait({reconciliation}, timeout=2.0)
+            try:
+                await _await_released(
+                    reconciliation,
+                    sentinel=None,
+                    label="reconciliation",
+                )
+            finally:
+                # Retrieve the abandoned settlement's failure after releasing
+                # its cancellation-resistant reconciliation.
+                failure = await retained.retrieve()
         assert isinstance(failure, AssertionError), (
-            "the released settlement must have reached its own assertion, which "
-            f"the case must retrieve; got {failure!r}"
+            f"the released settlement failure must be retrieved; got {failure!r}"
         )
 
     asyncio.run(run_case())
@@ -144,19 +146,32 @@ def test_an_unsupervised_run_keeps_its_unbounded_reconcile() -> None:
         reconciliation = asyncio.ensure_future(
             _reconcile_within_allowance(ctx, reconcile)
         )
-        await started.wait()
-        # Well past the supervised allowance, the unsupervised route is still
-        # waiting rather than reporting an abandonment.
-        await asyncio.sleep(_allowance() + 0.05)
-        assert not reconciliation.done(), (
-            "an unsupervised reconcile must not be abandoned at the allowance"
-        )
-        release.set()
-        done, _ = await asyncio.wait({reconciliation}, timeout=5.0)
-        assert reconciliation in done, "the released reconcile must settle"
-        drains = reconciliation.result()
-        assert drains is not None, "an unsupervised reconcile reports its drains"
-        return drains[0].payload
+        try:
+            await _await_ready_or_done(
+                started,
+                reconciliation,
+                timeout=5.0,
+                label="the unsupervised reconciliation",
+            )
+            # Well past the supervised allowance, the unsupervised route is
+            # still waiting rather than reporting an abandonment.
+            await asyncio.sleep(_allowance() + 0.05)
+            assert not reconciliation.done(), (
+                "an unsupervised reconcile must not be abandoned at the allowance"
+            )
+            release.set()
+            done, _ = await asyncio.wait({reconciliation}, timeout=5.0)
+            assert reconciliation in done, "the released reconcile must settle"
+            drains = reconciliation.result()
+            assert drains is not None, "an unsupervised reconcile reports its drains"
+            return drains[0].payload
+        finally:
+            release.set()
+            await _await_released(
+                reconciliation,
+                sentinel=None,
+                label="unsupervised reconciliation",
+            )
 
     assert asyncio.run(run_case()) == "kept", (
         "the unsupervised route must hand back the stream it drained"

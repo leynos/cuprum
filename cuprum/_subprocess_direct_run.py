@@ -56,6 +56,7 @@ from __future__ import annotations
 import asyncio
 import typing as typ
 
+from cuprum import _subprocess_timeout
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_rendezvous import _stdin_writer_failure
 from cuprum._subprocess_startup_abandon import (
@@ -69,7 +70,6 @@ from cuprum._subprocess_stdin_reclaim import (
     _settle_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import _settle_owned_group_before_draining
-from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _await_exit_or_writer_failure,
     _deadline_for_collection,
@@ -175,11 +175,11 @@ def _raise_direct_writer_timeout(
             configured_timeout=execution.timeout,
             mode="elapsed_deadline",
         )
-    _handle_stream_timeout(
+    _subprocess_timeout._handle_stream_timeout(
         exc,
         payloads=(None, None),
         timeout=execution.timeout,
-        exited_at=exited_at,
+        exited_at=_subprocess_timeout._timeout_timestamp(exited_at),
     )
 
 
