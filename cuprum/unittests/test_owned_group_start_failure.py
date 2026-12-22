@@ -59,7 +59,10 @@ descendant = subprocess.Popen(
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
 )
-pathlib.Path(sys.argv[1]).write_text(str(descendant.pid), encoding="ascii")
+marker = pathlib.Path(sys.argv[1])
+staged = marker.with_name(marker.name + ".part")
+staged.write_text(str(descendant.pid), encoding="ascii")
+staged.replace(marker)
 time.sleep(300)
 """
 
@@ -77,10 +80,8 @@ def _command(*argv: str) -> tuple[sh.SafeCmd, ProgramCatalogue]:
 def _wait_for_recorded_pid(path: pathlib.Path, timeout_s: float) -> None:
     """Block until *path* names a positive pid, so the descendant is running.
 
-    Existence alone is not enough: the child creates the file before writing
-    its content, so a reader that stops at ``exists()`` can see an empty file
-    and record no descendant. Only a parseable pid proves the descendant was
-    spawned and written down.
+    The child publishes the file atomically. Check its content as well, so
+    an empty or malformed marker cannot be mistaken for a descendant.
 
     A synchronous poll is deliberate: this runs inside an observe hook, which
     must not await. The child is a separate process, so its progress does not

@@ -29,6 +29,7 @@ from cuprum._capture_types import CaptureSinkRegistry
 if typ.TYPE_CHECKING:
     import asyncio
 
+    from cuprum._backend import StreamBackend
     from cuprum._idle_heartbeat import _IdleMonitor
     from cuprum._pipeline_types import _StageObservation
     from cuprum._stream_drain_finish import _CapturedDrain
@@ -147,6 +148,7 @@ class _PipelineSpawnResult:
         ...,
     ]
     stages: _StageWaitContext
+    stream_backend: StreamBackend | None = None
     owns_group: tuple[bool, ...] = ()
     idle: _IdleMonitor | None = None
     captures: CaptureSinkRegistry = dc.field(default_factory=CaptureSinkRegistry)

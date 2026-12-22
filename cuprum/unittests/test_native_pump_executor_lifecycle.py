@@ -304,7 +304,7 @@ def test_sync_pipeline_timeout_returns_before_late_native_worker_settles(
             "the pipeline must create its inter-stage pump tasks"
         )
         assert (
-            create_pipe_tasks.call_args.kwargs["native_pump_cleanup_grace"]
+            create_pipe_tasks.call_args.kwargs["dispatch"].cleanup_grace_s
             == _SYNC_PIPELINE_CLEANUP_GRACE_S
         ), "the pipeline must pass its configured native cleanup grace to each hop"
         _assert_held_native_descriptors_are_valid(lifecycle)

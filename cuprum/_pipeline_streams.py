@@ -314,7 +314,11 @@ async def _pump_stream_dispatch(
         )
         return
 
-    backend = get_stream_backend()
+    backend = (
+        get_stream_backend()
+        if dispatch.stream_backend is None
+        else dispatch.stream_backend
+    )
     hop_result = (
         await _try_rust_pump(reader, writer, dispatch=dispatch)
         if backend is StreamBackend.RUST
@@ -371,6 +375,7 @@ def _with_active_read_size(
     if dispatch.read_size is not None:
         return dispatch
     return _PumpStreamDispatchPlan(
+        stream_backend=dispatch.stream_backend,
         pipeline_backend=dispatch.pipeline_backend,
         dependencies=dispatch.dependencies,
         cleanup_grace_s=dispatch.cleanup_grace_s,

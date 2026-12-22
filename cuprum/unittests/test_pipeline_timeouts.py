@@ -46,6 +46,7 @@ from tests.helpers.timeouts import (
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
+    from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchPlan
     from cuprum._pipeline_types import _StageObservation
     from cuprum.events import ExecEvent
 
@@ -213,13 +214,13 @@ class _PumpRecorder:
         processes: list[asyncio.subprocess.Process],
         *,
         observations: tuple[_StageObservation, ...],
-        native_pump_cleanup_grace: float,
+        dispatch: _PumpStreamDispatchPlan,
     ) -> list[asyncio.Task[None]]:
         """Record the created pumps and stages for assertions and local cleanup."""
         tasks = self._real_create(
             processes,
             observations=observations,
-            native_pump_cleanup_grace=native_pump_cleanup_grace,
+            dispatch=dispatch,
         )
         self.created.extend(tasks)
         self.timed_out_processes.extend(processes)

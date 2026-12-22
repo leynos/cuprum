@@ -41,9 +41,9 @@ if typ.TYPE_CHECKING:
 _EARLY_CLOSE_DEADLINE_S = 10.0
 
 # The outer watchdog wraps a pipeline run that has no deadline of its own, so a
-# stalled release fails the test instead of hanging the suite. Its expiry
+# stalled pipeline fails the test instead of hanging the suite. Its expiry
 # cancels the run and waits for its shielded cleanup to finish.
-_EARLY_CLOSE_WATCHDOG_S = 10.0
+_PIPELINE_WATCHDOG_S = 10.0
 
 # The downstream stage each named mode runs, so one step serves both pipelines.
 _DOWNSTREAM_MODES = {
@@ -226,7 +226,7 @@ def when_run_sync_with_deadline(
 
 async def _run_pipeline_under_watchdog(pipeline: Pipeline) -> PipelineResult:
     """Run ``pipeline`` without its own deadline under a cancellation watchdog."""
-    async with asyncio.timeout(_EARLY_CLOSE_WATCHDOG_S):
+    async with asyncio.timeout(_PIPELINE_WATCHDOG_S):
         return await pipeline.run()
 
 
@@ -258,19 +258,19 @@ def when_run_under_watchdog(
     return _PipelineRun(
         result,
         time.monotonic() - started,
-        _EARLY_CLOSE_WATCHDOG_S,
+        _PIPELINE_WATCHDOG_S,
         tuple(events),
     )
 
 
 @when(
-    "I attempt to run the pipeline synchronously",
+    "I attempt to run the pipeline under a watchdog without a timeout",
     target_fixture="pipeline_error",
 )
-def when_attempt_run_sync(
+def when_attempt_run_under_watchdog(
     pipeline_under_test: tuple[sh.Pipeline, frozenset[Program]],
 ) -> ImportError:
-    """Execute ``run_sync()`` and capture the forced-rust import failure.
+    """Capture the forced Rust import failure under an external watchdog.
 
     Parameters
     ----------
@@ -287,5 +287,5 @@ def when_attempt_run_sync(
         scoped(ScopeConfig(allowlist=allowlist)),
         pytest.raises(ImportError, match="CUPRUM_STREAM_BACKEND") as exc_info,
     ):
-        pipeline.run_sync()
+        asyncio.run(_run_pipeline_under_watchdog(pipeline))
     return exc_info.value

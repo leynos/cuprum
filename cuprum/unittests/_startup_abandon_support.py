@@ -111,7 +111,11 @@ descendant = subprocess.Popen(
     stderr=sys.stderr,
     start_new_session=True,
 )
-pathlib.Path(sys.argv[1]).write_text(str(descendant.pid), encoding="ascii")
+# The start hook can terminate this process as soon as the path exists.
+marker = pathlib.Path(sys.argv[1])
+staged = marker.with_name(marker.name + ".part")
+staged.write_text(str(descendant.pid), encoding="ascii")
+staged.replace(marker)
 time.sleep(float(lifetime))
 """
 

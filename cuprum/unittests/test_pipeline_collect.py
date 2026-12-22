@@ -110,6 +110,7 @@ def test_timeout_without_configured_timeout_raises_invariant_error(
             stderr_tasks=[],
             stdout_task=None,
             relay_diagnostics_by_stage=(),
+            stream_backend=None,
             owns_group=(),
             stages=types.SimpleNamespace(observations=()),
         ),
