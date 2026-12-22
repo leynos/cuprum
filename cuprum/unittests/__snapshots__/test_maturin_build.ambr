@@ -42,6 +42,7 @@
       'cuprum/_constants.py',
       'cuprum/_context_policy.py',
       'cuprum/_delivery_admission.py',
+      'cuprum/_delivery_bootstrap.py',
       'cuprum/_delivery_counters.py',
       'cuprum/_delivery_drain.py',
       'cuprum/_delivery_factory.py',

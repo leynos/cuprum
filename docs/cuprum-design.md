@@ -1842,10 +1842,16 @@ lets a worker that exits before calling its target return credit when its
 launcher completed normally. An ambiguous interruption with no subsequent
 target entry can permanently consume one slot. CPython registers starting
 threads before native launch, so ordinary synchronous refusals can be
-distinguished from pending starts. Subsequent admissions reclaim successful
-starts only after observing thread exit, even if a run has already abandoned
-its writer. A blocked worker can consume a permit indefinitely. The pool holds
-no lock across startup, joins, sink calls or observer hooks.
+distinguished from pending starts. On CPython, `_delivery_bootstrap` also
+checks an interrupted `Thread.start` traceback for the same thread before the
+unique native launcher lookup. Only then can it remove that thread's pending
+entry under the interpreter's registry lock. This mirrors CPython's normal
+failure cleanup. Unrecognized layouts and interruptions at or after the launch
+site retain the reservation if startup is uncertain. Subsequent admissions
+reclaim successful starts only after observing thread exit, even if a run has
+already abandoned its writer. A blocked worker can consume a permit
+indefinitely. The pool holds no lock across startup, joins, sink calls or
+observer hooks.
 
 For a source limit of N bytes, the shared queue accepts at most N data entries.
 Count bytes directly and text at four bytes per code point. Together payloads

@@ -428,3 +428,11 @@ original separate semaphore and counter with one launch set under the pool
 lock. Membership reserves capacity before construction, and one exception guard
 covers reservation through launch. Test interruption on the first caller line
 after either factory or launcher return.
+
+The `64370a626` assessments cleared the interrupted construction path. They
+identified a stale admission mapping and CPython's pending-registration window.
+The updated table distinguishes confirmed refusal from possibly live work. An
+isolated trace probe on CPython 3.12.13, 3.13.13, 3.14.7 and 3.15.0b2 observed
+the registered thread before native launch and verified removal of that
+attempt's pending entry. The one-slot regression checks replacement in a child
+interpreter. No private interpreter state is touched on normal starts.

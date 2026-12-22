@@ -11,6 +11,7 @@ import dataclasses as dc
 import threading
 import typing as typ
 
+from cuprum._delivery_bootstrap import _undo_pending_start
 from cuprum._delivery_counters import _DELIVERY_COUNTER_MAX
 from cuprum._echo_truncation import _ASCII_TRUNCATION_MARKER_TEMPLATE
 
@@ -58,14 +59,16 @@ class _Launch:
 
         return run
 
-    def refused(self) -> bool:
-        """Check construction failure or refusal before native launch."""
+    def rollback_if_unstarted(self, error: BaseException) -> bool:
+        """Roll back registration only after a confirmed failure before launch."""
         thread = self.thread
         if thread is None:
             return True
         # CPython registers starting threads before native launch and removes
         # failed starts. Check membership first so a racing exit retains its ident.
-        return thread not in threading.enumerate() and thread.ident is None
+        if thread not in threading.enumerate():
+            return thread.ident is None
+        return _undo_pending_start(thread, error)
 
     def exited(self) -> bool:
         """Require bootstrap confirmation before interpreting a liveness sample."""
@@ -105,8 +108,8 @@ class _WorkerPool:
             self._start_thread(thread)
             # A normal start confirms bootstrap even if a trace hook prevents run.
             state.bootstrapped.set()
-        except BaseException:
-            if state.refused():
+        except BaseException as error:
+            if state.rollback_if_unstarted(error):
                 with self._lock:
                     self._launches.discard(state)
             raise

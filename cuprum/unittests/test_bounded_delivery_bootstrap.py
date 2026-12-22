@@ -136,9 +136,7 @@ def test_normal_start_reclaims_exit_before_target_entry() -> None:
     assert intercepted.is_set(), "the trace must intercept Thread.run"
     assert not invoked.is_set(), "trace must precede entry"
     assert pool.sample() == (0, 0, 0), "the joined thread must not count as live"
-    replacement = pool.start(invoked.set)
-    replacement.join(2)
-    assert invoked.is_set(), "a replacement must acquire the returned permit"
+    _verify_replacement(pool, invoked)
 
 
 @contextlib.contextmanager
@@ -204,3 +202,55 @@ def test_interrupt_after_factory_or_launcher_return(*, before_launch: bool) -> N
     replacement = pool.start(lambda: None)
     replacement.join(2)
     assert not replacement.is_alive(), "exit must restore the interrupted permit"
+
+
+def _verify_replacement(pool: _WorkerPool, invoked: threading.Event) -> None:
+    """Require a second target to run using the original pool's sole slot."""
+    replacement = pool.start(invoked.set)
+    replacement.join(2)
+    assert invoked.is_set(), "a replacement must acquire the returned permit"
+
+
+def _interrupt_registration() -> None:
+    """Exercise a real incomplete Thread.start inside a disposable interpreter."""
+    pool = _WorkerPool(1)
+    invoked = threading.Event()
+    interrupted: list[threading.Thread] = []
+    # A line event on the with-statement exit can interrupt the interpreter's
+    # lock release itself. Exercise the gap after registration has completed.
+    registry_lock = vars(threading)["_active_limbo_lock"]
+
+    def trace(frame: types.FrameType, event: str, _arg: object) -> object:
+        """Interrupt after registration while the thread still lacks an identity."""
+        if frame.f_code is threading.Thread.start.__code__ and event == "line":
+            thread = frame.f_locals["self"]
+            if not registry_lock._is_owned() and thread in threading.enumerate():
+                interrupted.append(thread)
+                raise KeyboardInterrupt
+        return trace
+
+    try:
+        sys.settrace(trace)
+        with pytest.raises(KeyboardInterrupt):
+            pool.start(invoked.set)
+    finally:
+        sys.settrace(None)
+    assert len(interrupted) == 1, "the interruption must follow registration"
+    assert not invoked.is_set(), "the interrupted target must never run"
+    assert interrupted[0] not in threading.enumerate(), "registration must retire"
+    assert pool.sample() == (0, 0, 0), "confirmed refusal must restore the slot"
+    _verify_replacement(pool, invoked)
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython registration")
+def test_interrupted_registration_restores_capacity() -> None:
+    """Contain even a faulty implementation's stale thread registry entry."""
+    import subprocess  # ruff: ignore[suspicious-subprocess-import] - isolate interpreter thread registration.
+
+    probe = (
+        "from cuprum.unittests.test_bounded_delivery_bootstrap "
+        "import _interrupt_registration; _interrupt_registration()"
+    )
+    subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed local regression probe.
+        [sys.executable, "-c", probe], check=True, timeout=15
+    )

@@ -26,23 +26,30 @@ wall-clock scheduling. The projections share the invariant that each live
 worker has its own permit. They do not prove a refinement of the complete
 Python program.
 
-| Model action               | Production boundary                                                           |
-| -------------------------- | ----------------------------------------------------------------------------- |
-| Reserve and Start          | `_WorkerPool.start` calls `_reclaim_and_reserve`, which calls `_claim_permit` |
-| FailedStart                | Startup exception returning the reserved permit                               |
-| OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization                         |
-| AuthorizeSpawn             | Timely session claim and the final pre-spawn budget check                     |
-| RetireLateOpening          | Worker retires an unclaimed result without spawning                           |
-| BindWrite and BindFlush    | Method lookup on the delivery worker                                          |
-| OpenFailure                | Opening error propagated before child creation                                |
-| Enqueue                    | `_DeliveryWorker.admit_and_enqueue` atomic queue admission                    |
-| EnterWrite                 | `_next_item` and `_deliver` operation admission                               |
-| WriteReturn and EnterFlush | Writer return and abandonment check                                           |
-| Terminal and Tick          | First settlement expiry and advancing monotonic time                          |
-| Abandon                    | Drain expiry discards pending presentation                                    |
-| EnterClose and CloseReturn | Worker-owned take-once terminal callback                                      |
-| ActualExit and Reap        | Thread termination and next admission observing it                            |
-| Recycle                    | A new generation after confirmed worker exit                                  |
+| Model action               | Production boundary                                                        |
+| -------------------------- | -------------------------------------------------------------------------- |
+| Reserve and Start          | `_WorkerPool.start` calls `_reserve` before construction and thread launch |
+| FailedStart                | `_Launch.rollback_if_unstarted` confirms refusal before record removal     |
+| OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization                      |
+| AuthorizeSpawn             | Timely session claim and the final pre-spawn budget check                  |
+| RetireLateOpening          | Worker retires an unclaimed result without spawning                        |
+| BindWrite and BindFlush    | Method lookup on the delivery worker                                       |
+| OpenFailure                | Opening error propagated before child creation                             |
+| Enqueue                    | `_DeliveryWorker.admit_and_enqueue` atomic queue admission                 |
+| EnterWrite                 | `_DeliveryWriter._next_item` and `_admit_operation` before sink entry      |
+| WriteReturn and EnterFlush | Writer return and abandonment check                                        |
+| Terminal and Tick          | First settlement expiry and advancing monotonic time                       |
+| Abandon                    | Drain expiry discards pending presentation                                 |
+| EnterClose and CloseReturn | Worker-owned take-once terminal callback                                   |
+| ActualExit and Reap        | `_Launch.exited` and `_retire_workers` during the next reservation         |
+| Recycle                    | A new generation after confirmed worker exit                               |
+
+Membership in the pool's locked launch set is the admission charge. FailedStart
+models confirmed refusal only. An ambiguous launch stays charged like a live
+owner until bootstrap and exit are known. The model abstracts interpreter
+registration. The one-slot tests in `test_bounded_delivery_bootstrap.py`
+interrupt construction, CPython registration and launcher return, then check
+refusal or replacement.
 
 The seven public opening-expiry cases in `test_delivery_startup.py` trap actual
 spawn attempts through late session close. A separate echo-only test checks the
