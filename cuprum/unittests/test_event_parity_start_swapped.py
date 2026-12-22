@@ -100,9 +100,10 @@ def test_a_lines_run_reports_its_spawn_reading_and_t4_rejects_a_wrong_one(
 
     The baseline run must be clean, so the only difference in the second case
     is the tampered start. Replacing the result's start with the placeholder
-    ``0.0`` then trips T4 alone and names ``started_at``, which is what proves
-    the time rule compares a ``lines()`` result's start rather than exempting
-    it.
+    ``0.0`` then trips T4, which names ``started_at``, though the tampered
+    start also leaves an emission reading unaccounted for and so trips T6 too.
+    The T4 finding is what proves the time rule compares a ``lines()`` result's
+    start rather than exempting it.
     """
     baseline = _run(tmp_path, _LINES)
     report = checks.check(baseline)
