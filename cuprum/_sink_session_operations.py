@@ -78,12 +78,8 @@ class _ScheduledClose:
         grace: float | None,
     ) -> None:
         """Use the original worker and the remainder of its drain allowance."""
-        settlement = worker.settlement
-        if settlement is None:
-            msg = "bounded session has no settlement owner"
-            raise RuntimeError(msg)
         self._grace = _DELIVERY_DRAIN_GRACE_S if grace is None else grace
-        self._settlement = settlement
+        self._settlement = worker.require_settlement()
         self._worker = worker
         self._finalize = functools.partial(_close_owned_session, session, outcome)
 

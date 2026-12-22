@@ -77,29 +77,29 @@ def test_worker_bounds_queued_source_bytes_and_keeps_one_shared_fifo() -> None:
     worker = _delivery_worker(sink)
     try:
         assert (
-            worker.enqueue(
+            worker.admit_and_enqueue(
                 EchoStream.STDOUT,
                 _payload("first", 2),
                 flush=True,
-            )
+            ).lost_bytes
             == 0
         )
         assert sink.started.wait(timeout=1)
         assert (
-            worker.enqueue(
+            worker.admit_and_enqueue(
                 EchoStream.STDERR,
                 _payload("éé", 2),
                 flush=True,
-            )
+            ).lost_bytes
             == 0
         )
         assert worker.queued_bytes == 2
         assert (
-            worker.enqueue(
+            worker.admit_and_enqueue(
                 EchoStream.STDOUT,
                 _payload("drop", 3),
                 flush=True,
-            )
+            ).lost_bytes
             == 3
         )
         assert worker.queued_bytes == 2
@@ -131,15 +131,20 @@ def test_generated_enqueue_sequences_preserve_the_queue_byte_bound(
     accepted: list[str] = []
     accepted_bytes = 0
     try:
-        assert worker.enqueue(EchoStream.STDOUT, _payload("active", 1), flush=True) == 0
+        assert (
+            worker.admit_and_enqueue(
+                EchoStream.STDOUT, _payload("active", 1), flush=True
+            ).lost_bytes
+            == 0
+        )
         assert sink.started.wait(timeout=1)
         for index, (stream, source_bytes) in enumerate(chunks):
             value = chr(ord("a") + index % 26) * source_bytes
-            dropped_bytes = worker.enqueue(
+            dropped_bytes = worker.admit_and_enqueue(
                 stream,
                 _payload(value, source_bytes),
                 flush=True,
-            )
+            ).lost_bytes
             if dropped_bytes == 0:
                 accepted.append(value)
                 accepted_bytes += source_bytes
@@ -164,22 +169,22 @@ def test_worker_disables_after_write_or_flush_failure(failure_site: str) -> None
     stdout_diagnostics = _RelayDiagnostics()
     stderr_diagnostics = _RelayDiagnostics()
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _payload("one", 1),
             flush=True,
             diagnostics=stdout_diagnostics,
-        )
+        ).lost_bytes
         == 0
     )
     assert sink.ready.wait(timeout=1)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDERR,
             _payload("two", 2),
             flush=True,
             diagnostics=stderr_diagnostics,
-        )
+        ).lost_bytes
         == 0
     )
     sink.release.set()
@@ -214,20 +219,20 @@ def test_worker_contains_base_exception_and_accounts_queued_output() -> None:
 
     worker = _delivery_worker(_AbortingSink())
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _payload("active", 2),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
     assert ready.wait(timeout=1)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDERR,
             _payload("queued", 3),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
     release.set()
@@ -264,20 +269,20 @@ def test_close_abandons_a_blocked_daemon_after_the_drain_grace() -> None:
     sink = BlockedSink()
     worker = _delivery_worker(sink)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _payload("active", 2),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
     assert sink.started.wait(timeout=1)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDERR,
             _payload("queued", 3),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
 

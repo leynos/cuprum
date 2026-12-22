@@ -26,8 +26,8 @@ import logging
 import typing as typ
 
 from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
-from cuprum._delivery_lifecycle import _record_delivery_event, _refusal_category
-from cuprum._delivery_payload import _TextFallback
+from cuprum._delivery_lifecycle import _record_delivery_event
+from cuprum._delivery_payload import _ACCEPTED, _DeliveryOffer, _TextFallback
 from cuprum._echo_truncation import _split_echo_segments
 from cuprum.echo_events import (
     BrokenPipePolicy,
@@ -51,7 +51,7 @@ def _write_chunk(
     *,
     final: bool = False,
     source_bytes: int | None = None,
-) -> int:
+) -> _DeliveryOffer:
     """Write a bytes chunk synchronously or enqueue it for bounded delivery.
 
     A text-only sink is given a decoded *view*. In a byte-exact run an
@@ -62,19 +62,18 @@ def _write_chunk(
     existed. See :data:`cuprum._constants.OBSERVER_ERROR_POLICY`.
 
     A configured delivery worker receives the prepared payload without a
-    blocking loop-side destination call. The return value is the number of
-    original source bytes rejected by queue saturation.
+    blocking loop-side destination call. The result identifies any refusal.
 
     Returns
     -------
-    int
-        Original source bytes rejected by queue saturation.
+    _DeliveryOffer
+        Loss count and category for this operation.
     """
     config = state.config
     delivery = config.delivery
     accounted_bytes = len(chunk) if source_bytes is None else source_bytes
     if delivery is not None and state.echo_decoder is None:
-        return delivery.enqueue(
+        return delivery.admit_and_enqueue(
             config.stream,
             _DeliveryPayload(chunk, accounted_bytes, state.text_fallback, final),
             flush=True,
@@ -84,7 +83,7 @@ def _write_chunk(
     if buffer is not None:
         buffer.write(chunk)
         buffer.flush()
-        return 0
+        return _ACCEPTED
     text = (
         chunk.decode(config.encoding, errors=config.view_errors)
         if state.echo_decoder is None
@@ -95,7 +94,7 @@ def _write_chunk(
     if text:
         config.sink.write(text)
     config.sink.flush()
-    return 0
+    return _ACCEPTED
 
 
 def _discard_oversized_sequence(state: _DrainState) -> int:
@@ -117,12 +116,12 @@ def _enqueue_delivery(
     state: _DrainState,
     value: str | bytes,
     source_bytes: int,
-) -> int:
+) -> _DeliveryOffer:
     """Queue a prepared echo payload while preserving source-byte accounting."""
     overflow = _discard_oversized_sequence(state)
     if overflow:
-        return max(overflow, source_bytes)
-    return delivery.enqueue(
+        return _DeliveryOffer(max(overflow, source_bytes), EchoErrorCategory.DROPPED)
+    return delivery.admit_and_enqueue(
         state.config.stream,
         _DeliveryPayload(value=value, source_bytes=source_bytes),
         flush=True,
@@ -261,17 +260,17 @@ def _echo_write(
     if state.echo_guard.disabled:
         return False
     try:
-        dropped_bytes = _write_chunk(
+        offer = _write_chunk(
             state,
             chunk,
             final=final,
             source_bytes=source_bytes,
         )
-        if dropped_bytes:
+        if offer.category is not None and offer.lost_bytes:
             _record_delivery_event(
                 state.config.stream,
-                _refusal_category(state.config.delivery),
-                dropped_bytes=dropped_bytes,
+                offer.category,
+                dropped_bytes=offer.lost_bytes,
                 diagnostics=state.relay_diagnostics,
             )
             return False

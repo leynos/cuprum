@@ -39,7 +39,9 @@ def test_repeated_cancellation_keeps_one_drain_owner(
         assert not await _close_delivery_worker(worker), "loss must be reported once"
 
     try:
-        worker.enqueue(EchoStream.STDOUT, _DeliveryPayload("a", 1), flush=True)
+        worker.admit_and_enqueue(
+            EchoStream.STDOUT, _DeliveryPayload("a", 1), flush=True
+        )
         assert sink.started.wait(2), "write must block before drain"
         monkeypatch.setattr(threading.Thread, "start", reject_start)
         with observe_echo(events.append):

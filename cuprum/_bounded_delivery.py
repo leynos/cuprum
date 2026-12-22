@@ -22,10 +22,12 @@ from cuprum._delivery_admission import (
 )
 from cuprum._delivery_options import BoundedDelivery
 from cuprum._delivery_payload import (
+    _ACCEPTED,
     _bind_write,
     _DeliveryCloseResult,
     _DeliveryFailure,
     _DeliveryItem,
+    _DeliveryOffer,
     _DeliveryPayload,
     _DeliveryQueue,
     _DeliveryReport,
@@ -33,6 +35,7 @@ from cuprum._delivery_payload import (
     _UndeliveredBytes,
 )
 from cuprum._delivery_settlement import _DeliverySettlement
+from cuprum.echo_events import EchoErrorCategory
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -81,7 +84,7 @@ class _DeliveryWorker:
     _operation_lock: threading.Lock
     _active_item: _DeliveryItem | None
     _budget: _DeliverySettlement
-    settlement: _DeliverySettlement | None
+    _settlement: _DeliverySettlement | None
     _startup: cabc.Callable[[], bool] | None
 
     def __init__(
@@ -101,7 +104,7 @@ class _DeliveryWorker:
         self._operation_lock = threading.Lock()
         self._active_item = None
         self._budget = resources.settlement()
-        self.settlement = None
+        self._settlement = None
         self._startup = startup
         self._pool = resources.pool
         self._thread = None
@@ -118,7 +121,7 @@ class _DeliveryWorker:
 
     def own_session(self) -> None:
         """Reserve this worker for finalization after drain."""
-        self.settlement = self._budget
+        self._settlement = self._budget
 
     def begin_drain(self, grace: float) -> tuple[futures.Future[None] | None, float]:
         """Stop admission and hand the asynchronous waiter its remaining time."""
@@ -157,29 +160,38 @@ class _DeliveryWorker:
         with self._condition:
             return tuple(self._report.losses)
 
-    def enqueue(
+    def admit_and_enqueue(
         self,
         stream: EchoStream,
         payload: _DeliveryPayload,
         *,
         flush: bool,
         diagnostics: _RelayDiagnostics | None = None,
-    ) -> int:
-        """Queue one write without blocking and return bytes rejected by load."""
+    ) -> _DeliveryOffer:
+        """Start lazily and report the exact outcome of this offer."""
         if not payload.claim_work():
-            return 0
+            return _ACCEPTED
         try:
             self.start()
         except _DeliveryCapacityError:
-            return payload.loss_bytes
+            return _DeliveryOffer(
+                payload.loss_bytes, EchoErrorCategory.CAPACITY_EXHAUSTED
+            )
         with self._condition:
             refused = self._queue.enqueue(
                 _DeliveryItem(stream, payload, flush, diagnostics)
             )
             if refused is not None:
-                return refused
+                return _DeliveryOffer(refused, EchoErrorCategory.DROPPED)
             self._condition.notify()
-            return 0
+            return _ACCEPTED
+
+    def require_settlement(self) -> _DeliverySettlement:
+        """Require a session owner before scheduling its finalizer."""
+        if self._settlement is None:
+            msg = "bounded session has no settlement owner"
+            raise RuntimeError(msg)
+        return self._settlement
 
     def require_thread(self) -> threading.Thread:
         """Expose the owned thread for termination checks in controlled trials."""
@@ -217,10 +229,10 @@ class _DeliveryWorker:
         remaining = self._budget.start_or_consume(grace)
         if not remaining:
             return
-        if self.settlement is None:
+        if self._settlement is None:
             self.require_thread().join(remaining)
         else:
-            self.settlement.drained.wait(remaining)
+            self._settlement.drained.wait(remaining)
 
     def take_close_result(self) -> _DeliveryCloseResult | None:
         """Return close diagnostics once, after close has completed."""
@@ -235,7 +247,7 @@ class _DeliveryWorker:
                 self._drain()
         finally:
             self._startup = None
-            self._budget.finish_drain(owns_session=self.settlement is not None)
+            self._budget.finish_drain(owns_session=self._settlement is not None)
             self._report.warn_on_exit(abandoned=self._queue.usage.abandoned)
 
     def _drain(self) -> None:

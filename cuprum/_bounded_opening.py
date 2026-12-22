@@ -44,8 +44,15 @@ class _BoundedOpening:
         self.worker: _DeliveryWorker | None = None
         self._sink = sink
         self._start = sinks._pin_session_start(sink, start, stderr)
-        self.destinations: dict[EchoStream, _DeliveryDestination] = {}
-        self.startup = _DeliveryStartup(self._open, _retire_late_session)
+        self._destinations: dict[EchoStream, _DeliveryDestination] = {}
+        self._startup = _DeliveryStartup(self._open, _retire_late_session)
+
+    def bind_destinations(
+        self, routes: cabc.Mapping[EchoStream, _DeliveryDestination]
+    ) -> cabc.Callable[[], bool]:
+        """Snapshot the original routes and supply the worker entry point."""
+        self._destinations = dict(routes)
+        return self._startup.run
 
     def _open(
         self,
@@ -53,7 +60,7 @@ class _BoundedOpening:
         """Resolve every adapter property before transferring session ownership."""
         session = self._sink.open_session(self._start)
         try:
-            destinations = self.destinations
+            destinations = self._destinations
             if session is not None and getattr(session, "redirects_echo", True):
                 destination = session.log
                 destinations = {
@@ -72,14 +79,14 @@ class _BoundedOpening:
 
     def abandon(self) -> None:
         """Detach a preparation failure without starting unused presentation."""
-        self.startup.abandon()
+        self._startup.abandon()
         if self.worker is not None:
             self.worker.close(0.0)
 
     async def start_and_wait(self, remaining: float | None) -> _OpenedSession:
         """Start the session owner and await its result within the execution budget."""
         self._start_or_report_refusal()
-        return await self.startup.wait(remaining)
+        return await self._startup.claim_result(remaining)
 
     def _start_or_report_refusal(self) -> None:
         """Admit a worker or publish capacity exhaustion before propagating it."""
@@ -113,7 +120,7 @@ async def _prepare_presentation(
     clock: cabc.Callable[[], float],
 ) -> None:
     """Spend the execution clock on initialization before any child exists."""
-    worker = bracket._worker
+    worker = bracket.worker
     if worker is None:
         return
     remaining = _require_spawn_budget(configured_timeout, started_at, clock)

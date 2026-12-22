@@ -84,7 +84,7 @@ class _DeliveryStartup[T]:
             self._session = None
         self._finalize(session)
 
-    async def wait(self, remaining: float | None) -> T:
+    async def claim_result(self, remaining: float | None) -> T:
         """Claim initialization only while the caller still owns its wait."""
         try:
             await self._wait_result(remaining)

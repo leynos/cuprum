@@ -12,6 +12,7 @@ if typ.TYPE_CHECKING:
     import pytest
 
     from cuprum._bounded_delivery import _DeliveryPayload
+    from cuprum._delivery_payload import _DeliveryOffer
     from cuprum._stream_drain_state import _RelayDiagnostics
     from cuprum.echo_events import EchoStream
     from cuprum.sh import (
@@ -58,7 +59,7 @@ async def _run_target(
 def _record_accepted_idle_bytes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Observe accepted idle payload sizes without changing worker results."""
     accepted_bytes: list[int] = []
-    original_enqueue = _DeliveryWorker.enqueue
+    original_enqueue = _DeliveryWorker.admit_and_enqueue
 
     def record_enqueue(
         worker: _DeliveryWorker,
@@ -67,7 +68,7 @@ def _record_accepted_idle_bytes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         *,
         flush: bool,
         diagnostics: _RelayDiagnostics | None = None,
-    ) -> int:
+    ) -> _DeliveryOffer:
         """Record source bytes for idle payloads accepted into the queue."""
         rejected_bytes = original_enqueue(
             worker,
@@ -76,9 +77,9 @@ def _record_accepted_idle_bytes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             flush=flush,
             diagnostics=diagnostics,
         )
-        if diagnostics is not None and rejected_bytes == 0:
+        if diagnostics is not None and rejected_bytes.category is None:
             accepted_bytes.append(payload.source_bytes)
         return rejected_bytes
 
-    monkeypatch.setattr(_DeliveryWorker, "enqueue", record_enqueue)
+    monkeypatch.setattr(_DeliveryWorker, "admit_and_enqueue", record_enqueue)
     return accepted_bytes

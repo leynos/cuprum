@@ -141,12 +141,12 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         self._diagnostics = {stream: _RelayDiagnostics() for stream in EchoStream}
         seed = self._new_item(EchoStream.STDOUT, seed_bytes)
         assert (
-            self._worker.enqueue(
+            self._worker.admit_and_enqueue(
                 seed[0],
                 self._payload(seed),
                 flush=True,
                 diagnostics=self._diagnostics[seed[0]],
-            )
+            ).lost_bytes
             == 0
         ), "the first payload must enter an empty queue"
         self._active = seed
@@ -236,12 +236,12 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         """Generate accepted, rejected, or post-failure output transitions."""
         worker = self._current_worker()
         item = self._new_item(stream, source_bytes)
-        dropped_bytes = worker.enqueue(
+        dropped_bytes = worker.admit_and_enqueue(
             stream,
             self._payload(item),
             flush=True,
             diagnostics=self._diagnostics[stream],
-        )
+        ).lost_bytes
         if self._failed:
             assert dropped_bytes == 0, (
                 "a disabled worker accounts later writes as undelivered"

@@ -23,6 +23,7 @@ from tests.helpers.catalogue import python_catalogue
 
 if typ.TYPE_CHECKING:
     from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+    from cuprum._delivery_payload import _DeliveryOffer
     from cuprum._stream_drain_state import _RelayDiagnostics
     from cuprum.program import Program
 
@@ -77,7 +78,7 @@ def test_pipeline_sink_writes_follow_actual_enqueue_order(
     program, pipeline, _producer = _pipeline()
     sink = io.StringIO()
     queued_values: list[str] = []
-    original_enqueue = bounded_delivery._DeliveryWorker.enqueue
+    original_enqueue = bounded_delivery._DeliveryWorker.admit_and_enqueue
 
     def record_enqueue(
         worker: _DeliveryWorker,
@@ -86,7 +87,7 @@ def test_pipeline_sink_writes_follow_actual_enqueue_order(
         *,
         flush: bool,
         diagnostics: _RelayDiagnostics | None = None,
-    ) -> int:
+    ) -> _DeliveryOffer:
         """Record accepted values in the exact order they enter the FIFO."""
         dropped = original_enqueue(
             worker,
@@ -95,7 +96,7 @@ def test_pipeline_sink_writes_follow_actual_enqueue_order(
             flush=flush,
             diagnostics=diagnostics,
         )
-        if dropped != 0:
+        if dropped.category is not None:
             return dropped
         if not isinstance(payload.value, str):
             return dropped
@@ -104,7 +105,9 @@ def test_pipeline_sink_writes_follow_actual_enqueue_order(
         queued_values.append(payload.value)
         return dropped
 
-    monkeypatch.setattr(bounded_delivery._DeliveryWorker, "enqueue", record_enqueue)
+    monkeypatch.setattr(
+        bounded_delivery._DeliveryWorker, "admit_and_enqueue", record_enqueue
+    )
 
     with scoped(ScopeConfig(allowlist=frozenset([program]))):
         result = _run_pipeline(

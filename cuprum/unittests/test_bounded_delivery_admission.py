@@ -37,7 +37,9 @@ def test_abandonment_retains_capacity_until_actual_exit() -> None:
     worker = _DeliveryWorker(routes, 1, resources=_DeliveryResources(pool))
     worker.start()
     try:
-        worker.enqueue(EchoStream.STDOUT, _DeliveryPayload("a", 1), flush=True)
+        worker.admit_and_enqueue(
+            EchoStream.STDOUT, _DeliveryPayload("a", 1), flush=True
+        )
         assert sink.started.wait(2), "the worker must enter write before abandonment"
         worker.close(0)
         for _ in range(10):
@@ -82,14 +84,17 @@ def test_refusal_preserves_room_and_generated_work_is_finite() -> None:
     worker = _DeliveryWorker({stream: sink}, 2)
     worker.start()
     try:
-        worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+        worker.admit_and_enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "the worker must enter write before the burst"
         assert (
-            worker.enqueue(stream, _DeliveryPayload("x" * 4096, 1), flush=True) == 1
+            worker.admit_and_enqueue(
+                stream, _DeliveryPayload("x" * 4096, 1), flush=True
+            ).lost_bytes
+            == 1
         ), "the oversized view must be refused"
         assert worker.queued_bytes == 0, "refusal must preserve source credit"
         for _ in range(50):
-            worker.enqueue(stream, _DeliveryPayload("b", 0), flush=True)
+            worker.admit_and_enqueue(stream, _DeliveryPayload("b", 0), flush=True)
         assert worker.queued_bytes == 0, "generated tails consume no source credit"
     finally:
         sink.release.set()
@@ -148,9 +153,12 @@ def test_isolated_pool_reports_abandonment_and_refuses_seventeenth_owner() -> No
     sink = BlockedSink(wait_timeout_s=30)
     stream = EchoStream.STDOUT
     with _occupied_pool(pool, sink) as first:
-        first.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+        first.admit_and_enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "the first slot must survive public abandonment"
-        first.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        first.admit_and_enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        full = first.admit_and_enqueue(stream, _DeliveryPayload("c", 1), flush=True)
+        assert full.category is EchoErrorCategory.DROPPED, "report FIFO refusal"
+        assert full.lost_bytes == 1, "account for refused source bytes"
         collector = RecordingCollector()
         hook = EchoMetricsHook(collector, delivery_sampler=pool.sample)
         hook.sample_delivery()
@@ -167,8 +175,13 @@ def test_isolated_pool_reports_abandonment_and_refuses_seventeenth_owner() -> No
         with pytest.raises(RuntimeError, match="capacity"):
             _DeliveryWorker({stream: sink}, 1, resources=resources).start()
         lazy = _DeliveryWorker({stream: sink}, 1, resources=resources)
-        refused = lazy.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
-        assert refused == 1, "lazy refusal must account for the original byte"
+        refused = lazy.admit_and_enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        assert refused.category is EchoErrorCategory.CAPACITY_EXHAUSTED, (
+            "report pool refusal"
+        )
+        assert refused.lost_bytes == 1, (
+            "lazy refusal must account for the original byte"
+        )
         assert lazy.queued_bytes == 0, "a refused worker cannot retain data"
     hook.sample_delivery()
     assert all(value == 0 for _, value, _ in collector.gauges[-3:]), (
@@ -223,7 +236,7 @@ def test_abandonment_during_method_lookup_prevents_call(operation: str) -> None:
     with mock.patch.object(type(sink), operation, descriptor):
         worker = _DeliveryWorker({stream: sink}, 1)
         try:
-            worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+            worker.admit_and_enqueue(stream, _DeliveryPayload("a", 1), flush=True)
             assert entered.wait(2), "the method descriptor must be active"
         finally:
             worker.close(0)
@@ -247,9 +260,9 @@ def test_status_reads_leave_admission_and_delivery_unchanged() -> None:
         assert pool.sample() == (0, 0, 0), "no admission"
     worker.start()
     try:
-        worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+        worker.admit_and_enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "hold the active item outside the queue"
-        worker.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        worker.admit_and_enqueue(stream, _DeliveryPayload("b", 1), flush=True)
         owner = worker.require_thread()
         for _ in range(2):
             assert worker.queued_bytes == 1, "inspection must not dequeue the item"

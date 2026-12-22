@@ -29,7 +29,18 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._stream_drain_state import _RelayDiagnostics
-    from cuprum.echo_events import EchoStream
+    from cuprum.echo_events import EchoErrorCategory, EchoStream
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _DeliveryOffer:
+    """Preserve the refusal reason at the point of admission."""
+
+    lost_bytes: int
+    category: EchoErrorCategory | None
+
+
+_ACCEPTED = _DeliveryOffer(0, None)
 
 
 @dc.dataclass(slots=True)

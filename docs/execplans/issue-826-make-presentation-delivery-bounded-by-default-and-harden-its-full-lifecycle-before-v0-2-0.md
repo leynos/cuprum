@@ -107,6 +107,13 @@ and operating-system reaping remain outside hard timing guarantees.
   dedicated scratch directory. Review identified a missing backend error
   contract. Recheck the corrected benchmark before publication.
 
+- [x] `71df5bb29` preserved subclass routing and deferred descriptor access.
+  `864d02b4f` integrated the native pump test changes from main. All local
+  gates and the Lading source check passed on the combined tree.
+- [x] Typed admission outcomes and opening coordination passed the lifecycle
+  traces, 191 focused tests and repository gates. Local review requested that
+  module responsibilities stay in the repository layout.
+
 ## Surprises and discoveries
 
 The shared GitHub Actions lease can retain deferred annotations across
@@ -117,8 +124,8 @@ without adding a second admission policy.
 
 The #821 clock now starts ahead of bounded opening and continues through spawn.
 Lading at `03efff6` already selects explicit inline delivery in
-[its facade capture path][lading]. This source inspection leaves prerelease
-execution outstanding.
+[its facade capture path][lading]. The release owner still needs to test the
+installed prerelease.
 
 - 2026-12-21. Adapter audit found bounded partial-line prefixes and at most
   threefold workflow escaping expansion. Added production-adapter measurements

@@ -309,7 +309,7 @@ def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:
             destinations={EchoStream.STDOUT: sink, EchoStream.STDERR: sink},
             max_queued_bytes=64,
         )
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _DeliveryPayload(value="blocked", source_bytes=7),
             flush=True,

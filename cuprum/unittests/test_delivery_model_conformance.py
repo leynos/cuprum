@@ -87,9 +87,11 @@ def _owner(sink: _TraceSink, pool: _WorkerPool) -> tuple[_SinkBracket, _Delivery
     opening = bracket.opening
     assert opening is not None, "opening must be deferred until admission"
     routes = {EchoStream.STDOUT: sink, EchoStream.STDERR: sink}
-    opening.destinations = dict(routes)
     worker = _DeliveryWorker(
-        routes, 2, resources=_DeliveryResources(pool), startup=opening.startup.run
+        routes,
+        2,
+        resources=_DeliveryResources(pool),
+        startup=opening.bind_destinations(routes),
     )
     bracket.attach_worker(worker)
     return bracket, worker
@@ -114,11 +116,15 @@ async def _drive(
         await _close_delivery_worker(worker, drain_grace_s=0)
         return
     item = _DeliveryPayload("a", 1)
-    worker.enqueue(EchoStream.STDOUT, item, flush=True)
+    worker.admit_and_enqueue(EchoStream.STDOUT, item, flush=True)
     assert sink.entered.wait(2), "one active operation must be held"
     for stream in (EchoStream.STDERR, EchoStream.STDOUT):
-        assert worker.enqueue(stream, item, flush=True) == 0, "queue must admit both"
-    assert worker.enqueue(EchoStream.STDERR, item, flush=True) == 1, "reject overflow"
+        assert worker.admit_and_enqueue(stream, item, flush=True).lost_bytes == 0, (
+            "queue must admit both"
+        )
+    assert (
+        worker.admit_and_enqueue(EchoStream.STDERR, item, flush=True).lost_bytes == 1
+    ), "reject overflow"
     assert worker.queued_bytes == 2, "refusal must preserve both retained charges"
     loss = await _close_delivery_worker(worker, drain_grace_s=0)
     assert {event.stream for event in loss} == {EchoStream.STDOUT, EchoStream.STDERR}, (

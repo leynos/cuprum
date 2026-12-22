@@ -119,9 +119,9 @@ def test_direct_session_close_drains_within_remaining_allowance() -> None:
         await bracket.aclose(outcome=outcome)
 
     try:
-        worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+        worker.admit_and_enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert session.log.started.wait(2), "the first write must be in flight"
-        worker.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        worker.admit_and_enqueue(stream, _DeliveryPayload("b", 1), flush=True)
         assert worker.queued_bytes == 1, "the second write must be pending"
         asyncio.run(close())
         assert session.output_at_close == ["ab"], "both writes must precede close"

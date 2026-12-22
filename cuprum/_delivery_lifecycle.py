@@ -75,26 +75,19 @@ def _queue_idle_diagnostic(
     line: str,
 ) -> None:
     """Queue one generated idle line through the run's stderr FIFO."""
-    dropped_bytes = worker.enqueue(
+    offer = worker.admit_and_enqueue(
         EchoStream.STDERR,
         _DeliveryPayload(value=line, source_bytes=len(line.encode("ascii"))),
         flush=True,
         diagnostics=diagnostics,
     )
-    if dropped_bytes:
+    if offer.category is not None and offer.lost_bytes:
         _record_delivery_event(
             EchoStream.STDERR,
-            _refusal_category(worker),
-            dropped_bytes=dropped_bytes,
+            offer.category,
+            dropped_bytes=offer.lost_bytes,
             diagnostics=diagnostics,
         )
-
-
-def _refusal_category(worker: _DeliveryWorker | None) -> EchoErrorCategory:
-    """Identify a lazy worker admission refusal separately from a full queue."""
-    if worker is not None and not worker.has_worker:
-        return EchoErrorCategory.CAPACITY_EXHAUSTED
-    return EchoErrorCategory.DROPPED
 
 
 def _record_delivery_event(

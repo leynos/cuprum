@@ -10899,11 +10899,22 @@ dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
 accepted rationale and compatibility constraints.
 
-For the ownership of opening, queuing and settlement, see the
-[bounded delivery modules](repository-layout.md#bounded-delivery-modules). The
-[bounded delivery design](cuprum-design.md#74-tee-and-output-observation) and
-[ADR-040](adrs/adr-0040-default-bounded-presentation-delivery.md) document
-resource limits, ordering and caller ownership.
+### Presentation ownership
+
+[delivery-map]: repository-layout.md#bounded-delivery-modules
+[tee-design]: cuprum-design.md#74-tee-and-output-observation
+
+Check the [bounded delivery modules][delivery-map], [design][tee-design] and
+[ADR-0040](adrs/adr-0040-default-bounded-presentation-delivery.md) before
+changing the 256 KiB queue or 50 ms settlement default. Use
+`RunOutputOptions(delivery=None)` or `ConcurrentConfig(delivery=None)` to
+exercise the [inline compatibility route](v0-2-0-migration-guide.md).
+
+When testing cancellation, hold the sink across public completion. Check that
+the original worker retires an unclaimed opening, that drain and close consume
+one absolute allowance, and that the pool reclaims a started worker's permit
+only after observing thread exit. Failed starts must return their reservation
+immediately. Exercise exhaustion with all 16 permits held.
 
 ### Delivery verification tools
 

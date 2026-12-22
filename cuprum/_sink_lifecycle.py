@@ -160,6 +160,11 @@ class _SinkBracket:
         with self._state_lock:
             self.session = session
 
+    @property
+    def worker(self) -> _DeliveryWorker | None:
+        """The run's delivery owner, if configured."""
+        return self._worker
+
     def attach_worker(self, worker: _DeliveryWorker) -> None:
         """Keep this session's terminal operations on its charged worker."""
         self._worker = worker

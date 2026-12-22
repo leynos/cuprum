@@ -137,14 +137,14 @@ def _queue_trial(case: _QueueCase) -> dict[str, object]:
     sink = _MeasuredSink(case.phase, grace_s=case.grace_s)
     worker = _worker(sink, case.capacity)
     try:
-        if worker.enqueue(EchoStream.STDOUT, payload, flush=True):
+        if worker.admit_and_enqueue(EchoStream.STDOUT, payload, flush=True).lost_bytes:
             message = "worker refused an admissible initial chunk"
             raise RuntimeError(message)
         if not sink.entered.wait(2.0):
             message = "delivery benchmark did not enter the blocking operation"
             raise TimeoutError(message)
         rejected = sum(
-            worker.enqueue(EchoStream.STDOUT, payload, flush=True)
+            worker.admit_and_enqueue(EchoStream.STDOUT, payload, flush=True).lost_bytes
             for _ in range(case.chunks)
         )
         queued = worker.queued_bytes
@@ -181,7 +181,9 @@ def _worker_memory(count: int) -> dict[str, object]:
             worker = _worker(sink, 65536, pool)
             cleanup.callback(_stop_worker, worker, sink)
             workers.append(worker)
-            worker.enqueue(EchoStream.STDOUT, _DeliveryPayload("x", 1), flush=True)
+            worker.admit_and_enqueue(
+                EchoStream.STDOUT, _DeliveryPayload("x", 1), flush=True
+            )
             if not sink.entered.wait(2.0):
                 message = "delivery benchmark memory worker did not enter write"
                 raise TimeoutError(message)

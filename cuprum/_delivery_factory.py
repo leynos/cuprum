@@ -62,18 +62,15 @@ def _attach_delivery_worker(
     _DeliveryWorker
         The run-owned worker configured for the resolved stream destinations.
     """
-    if bracket.opening is not None:
-        bracket.opening.destinations = {
-            EchoStream.STDOUT: stdout_destination,
-            EchoStream.STDERR: stderr_destination,
-        }
+    routes = {
+        EchoStream.STDOUT: stdout_destination,
+        EchoStream.STDERR: stderr_destination,
+    }
+    opening = bracket.opening
     worker = _bounded_delivery._DeliveryWorker(
-        destinations={
-            EchoStream.STDOUT: stdout_destination,
-            EchoStream.STDERR: stderr_destination,
-        },
+        destinations=routes,
         max_queued_bytes=delivery.max_queued_bytes,
-        startup=None if bracket.opening is None else bracket.opening.startup.run,
+        startup=None if opening is None else opening.bind_destinations(routes),
     )
     worker.bind_operation_lock(bracket.writer_lock)
     bracket.attach_worker(worker)

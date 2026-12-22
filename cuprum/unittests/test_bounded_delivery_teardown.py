@@ -43,11 +43,11 @@ def test_delivery_worker_close_bypasses_a_saturated_default_executor() -> None:
         max_queued_bytes=32,
     )
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _DeliveryPayload(value="blocked", source_bytes=7),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
     assert sink.started.wait(timeout=1)

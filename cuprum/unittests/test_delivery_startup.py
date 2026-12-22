@@ -40,7 +40,7 @@ def test_late_open_is_finalized_on_original_worker() -> None:
     try:
         assert entered.wait(2), "the worker must enter opening"
         with pytest.raises(TimeoutError):
-            asyncio.run(startup.wait(0.0))
+            asyncio.run(startup.claim_result(0.0))
         assert operations == [("open", worker.require_thread().ident)], (
             "close waits for opening"
         )
@@ -68,7 +68,7 @@ def test_open_failure_propagates_before_delivery() -> None:
     worker.start()
     try:
         with pytest.raises(ValueError, match="opening"):
-            asyncio.run(startup.wait(2))
+            asyncio.run(startup.claim_result(2))
     finally:
         worker.require_thread().join(2)
     assert not worker.require_thread().is_alive(), (
@@ -95,7 +95,7 @@ def test_cancelled_open_retires_on_worker() -> None:
 
     async def cancel_open() -> None:
         """Cancel an active initialization without cancelling its worker."""
-        task = asyncio.create_task(startup.wait(None))
+        task = asyncio.create_task(startup.claim_result(None))
         await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -123,7 +123,9 @@ def test_claimed_open_can_deliver_and_does_not_retire_early() -> None:
     worker = _DeliveryWorker({}, 16, startup=startup.run)
     worker.start()
     try:
-        assert asyncio.run(startup.wait(2)) == "owned", "claim must return this opening"
+        assert asyncio.run(startup.claim_result(2)) == "owned", (
+            "claim must return this opening"
+        )
         startup.abandon()
     finally:
         worker.close(0.5)

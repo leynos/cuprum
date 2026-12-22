@@ -89,7 +89,7 @@ def _exercise_opening(opening: _BoundedOpening) -> threading.Thread:
     """Open and close through the admitted owner and report its identity."""
     bracket = _SinkBracket(None, bounded_delivery=True, delivery_grace_s=2.0)
     bracket.opening = opening
-    worker = _DeliveryWorker({}, 1, startup=opening.startup.run)
+    worker = _DeliveryWorker({}, 1, startup=opening.bind_destinations({}))
     bracket.attach_worker(worker)
     try:
         asyncio.run(

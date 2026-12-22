@@ -606,9 +606,10 @@ _check_rust_available = "Re-exported as the public is_rust_available backend pro
 type = "method"
 full_name = [
     "cuprum._bounded_opening._BoundedOpening.start_and_wait",
+    "cuprum._bounded_opening._BoundedOpening.bind_destinations",
     "cuprum._bounded_opening._BoundedOpening.abandon",
 ]
-reason = "_prepare_presentation calls start_and_wait and abandon through the bracket’s optional opening. _SinkBracket.close also abandons an unclaimed opening on setup failure."
+reason = "_attach_delivery_worker calls bind_destinations through the optional opening. _prepare_presentation calls start_and_wait and abandon through the bracket’s optional opening. _SinkBracket.close also abandons an unclaimed opening on setup failure."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
@@ -616,16 +617,16 @@ full_name = [
     "cuprum._delivery_startup._DeliveryStartup.run",
     "cuprum._delivery_startup._DeliveryStartup._retire",
 ]
-reason = "_new_delivery_worker passes bracket.opening.startup.run to the worker as its optional startup callback. The admitted thread invokes run before draining and run calls _retire on late success."
+reason = "_BoundedOpening.bind_destinations supplies _DeliveryStartup.run to the worker as its optional startup callback. The admitted thread invokes run before draining and run calls _retire on late success."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
     "cuprum._delivery_startup._DeliveryStartup.abandon",
-    "cuprum._delivery_startup._DeliveryStartup.wait",
+    "cuprum._delivery_startup._DeliveryStartup.claim_result",
     "cuprum._delivery_startup._DeliveryStartup._wait_result",
 ]
-reason = "_BoundedOpening delegates abandon and wait to its generic startup field. The latter calls _wait_result to await worker publication. Skylos does not trace through the configured opening methods."
+reason = "_BoundedOpening delegates abandon and claim_result to its generic startup field. The latter calls _wait_result to await worker publication. Skylos does not trace through the configured opening methods."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "parameter"
@@ -642,7 +643,7 @@ full_name = [
     "cuprum._delivery_settlement._DeliverySettlement.request",
     "cuprum._delivery_settlement._DeliverySettlement.run",
 ]
-reason = "_SinkBracket._request_close calls request through the worker’s optional settlement attribute. _DeliveryWorker._run calls run through that same attribute after draining. Skylos cannot resolve these optional receivers."
+reason = "_ScheduledClose.schedule calls request through the settlement returned by require_settlement. _DeliverySettlement.finish_drain calls run on the original worker when it owns a session."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
@@ -886,6 +887,7 @@ exclude = ["unittests/**"]
 [[tool.duplication_gate.allow]]
 members = [
     "cuprum/_bounded_delivery.py",
+    "cuprum/_delivery_payload.py",
     "cuprum/_bounded_opening.py",
     "cuprum/_sink_lifecycle.py",
     "cuprum/_delivery_factory.py",

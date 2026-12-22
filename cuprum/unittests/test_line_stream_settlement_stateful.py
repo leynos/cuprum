@@ -258,7 +258,9 @@ class _SettlementMachine(RuleBasedStateMachine):
                 opening = case.bracket.opening
                 case.worker = _RecordingWorker(
                     case.order,
-                    (lambda: True) if opening is None else opening.startup.run,
+                    (lambda: True)
+                    if opening is None
+                    else opening.bind_destinations({}),
                 )
                 case.bracket.attach_worker(case.worker)
                 asyncio.run(_prepare_presentation(case.bracket, None, 0.0, lambda: 0.0))
