@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import typing as typ
@@ -140,44 +141,62 @@ def test_normal_start_reclaims_exit_before_target_entry() -> None:
     assert invoked.is_set(), "a replacement must acquire the returned permit"
 
 
-def test_interrupt_after_launcher_returns_preserves_reclamation() -> None:
-    """Interrupt the launcher caller on its first line after successful return."""
+@contextlib.contextmanager
+def _interrupt_on_return(boundary: types.CodeType) -> cabc.Iterator[None]:
+    """Interrupt the caller after the selected operation has returned."""
+    caller: types.FrameType | None = None
+
+    def trace(frame: types.FrameType, event: str, _arg: object) -> object:
+        """Interrupt outside the launcher, before post-start bookkeeping."""
+        nonlocal caller
+        if event == "return" and frame.f_code is boundary:
+            caller = frame.f_back
+        elif event == "line" and frame is caller:
+            raise KeyboardInterrupt
+        return trace
+
+    previous = sys.gettrace()
+    try:
+        sys.settrace(trace)
+        yield
+    finally:
+        sys.settrace(previous)
+
+
+@pytest.mark.parametrize("before_launch", [True, False])
+def test_interrupt_after_factory_or_launcher_return(*, before_launch: bool) -> None:
+    """Interrupt the first caller line after construction or successful launch."""
     release = threading.Event()
     entered = threading.Event()
     launched: list[threading.Thread] = []
-    caller: types.FrameType | None = None
 
     def hold() -> None:
         """Keep the original worker alive through the competing admission."""
         entered.set()
         release.wait(5)
 
+    def create(target: cabc.Callable[[], None]) -> threading.Thread:
+        """Return a constructed thread before registration of its handle."""
+        return threading.Thread(target=target, daemon=True)
+
     def launch(thread: threading.Thread) -> None:
         """Capture the thread and return normally."""
         launched.append(thread)
         thread.start()
 
-    def trace(frame: types.FrameType, event: str, _arg: object) -> object:
-        """Interrupt outside the launcher, before post-start bookkeeping."""
-        nonlocal caller
-        if event == "return" and frame.f_code is launch.__code__:
-            caller = frame.f_back
-        elif event == "line" and frame is caller:
-            raise KeyboardInterrupt
-        return trace
+    boundary = create if before_launch else launch
 
-    pool = _WorkerPool(1, start_thread=launch)
-    previous = sys.gettrace()
+    pool = _WorkerPool(1, thread_factory=create, start_thread=launch)
     try:
-        try:
-            sys.settrace(trace)
-            with pytest.raises(KeyboardInterrupt):
-                pool.start(hold)
-        finally:
-            sys.settrace(previous)
-        assert entered.wait(2), "the interrupted launch must have a live target"
-        with pytest.raises(RuntimeError, match="capacity"):
-            pool.start(lambda: None)
+        with _interrupt_on_return(boundary.__code__), pytest.raises(KeyboardInterrupt):
+            pool.start(hold)
+        if before_launch:
+            assert not launched, "the interruption must precede launch"
+            assert pool.sample() == (0, 0, 0), "construction must roll back"
+        else:
+            assert entered.wait(2), "the interrupted launch must have a live target"
+            with pytest.raises(RuntimeError, match="capacity"):
+                pool.start(lambda: None)
     finally:
         release.set()
         for thread in launched:

@@ -84,10 +84,13 @@ contract. Lading's capped-prefix facade already selects that route.
 ## Reuse and dependency decision
 
 Reuse the existing queue, relay, sink bracket and daemon worker, extending
-their ownership. Use `threading.BoundedSemaphore` for shared thread admission
-and existing locks and futures for hand-off. These primitives support atomic
-refusal and cross-thread charge ownership without a new framework. Keep reducer
-logic pure and synchronization in the worker and pool adapters.
+their ownership. Use a set of launch records guarded by `threading.Lock` for
+shared thread admission and futures for hand-off. A separate
+`threading.BoundedSemaphore` duplicated the charge and left an interruption
+window between reservation and registration. Set membership now performs both
+in one operation. These primitives support atomic refusal and cross-thread
+charge ownership without a new framework. Keep reducer logic pure and
+synchronization in the worker and pool adapters.
 
 Rejected a byte-budget crate because the existing Python queue owns payload
 retention and no native retained-byte kernel changes. Rejected a managed

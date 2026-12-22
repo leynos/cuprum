@@ -1834,7 +1834,7 @@ awaiting drain so cancellation cannot strand an unclaimed terminal operation.
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each
 reservation precedes thread construction. A confirmed refusal returns the
-permit. The pool registers its thread before invoking the launcher, so an
+permit. The pool registers a launch record before thread construction, so an
 interrupt after launch cannot strand an anonymous permit. An interrupted launch
 retains its reservation through bootstrap. A false liveness sample counts as
 exit after a normal return from start or entry into that attempt's target. This
@@ -1861,12 +1861,13 @@ and byte counters saturate at the unsigned 64-bit maximum.
 
 The decision follows Cuprum #757, Wireframe #987 and #988 and Netsuke #1205 and
 issue #1207. Their Rust collectors illustrate failure-atomic byte admission.
-Here a Python deque, a condition and a thread-safe bounded semaphore cover the
-separate queue and thread lifetimes. An injected pool admits deterministic
-exhaustion tests. An asyncio semaphore cannot follow cross-thread ownership.
-Bridging bytebudget, qubit-budget or budget-context would require a native
-adapter and a second implementation for Python-only installations, without
-replacing the synchronized queue transition or observing Python thread exit.
+Here a Python deque, a condition and a lock-protected set of launch records
+cover the separate queue and thread lifetimes. An injected pool admits
+deterministic exhaustion tests. An asyncio semaphore cannot follow cross-thread
+ownership. Bridging bytebudget, qubit-budget or budget-context would require a
+native adapter and a second implementation for Python-only installations,
+without replacing the synchronized queue transition or observing Python thread
+exit.
 
 For a run with a session, `_DeliverySettlement` connects the drain and the
 bracket. The worker signals drain completion, then waits for the terminal

@@ -40,11 +40,12 @@ def _delivery_thread(target: cabc.Callable[[], None]) -> threading.Thread:
     return threading.Thread(target=target, name="cuprum-output-delivery", daemon=True)
 
 
-@dc.dataclass(slots=True)
+@dc.dataclass(slots=True, eq=False)
 class _Launch:
     """Bind one entry signal to one launch attempt, including retries."""
 
     usage: _WorkerUsage
+    thread: threading.Thread | None = None
     bootstrapped: threading.Event = dc.field(default_factory=threading.Event)
 
     def wrap(self, target: cabc.Callable[[], None]) -> cabc.Callable[[], None]:
@@ -57,14 +58,20 @@ class _Launch:
 
         return run
 
+    def refused(self) -> bool:
+        """Check construction failure or refusal before native launch."""
+        thread = self.thread
+        if thread is None:
+            return True
+        # CPython registers starting threads before native launch and removes
+        # failed starts. Check membership first so a racing exit retains its ident.
+        return thread not in threading.enumerate() and thread.ident is None
 
-def _launch_refused(thread: threading.Thread, error: BaseException) -> bool:
-    """Distinguish synchronous start refusal from ambiguous interruption."""
-    # CPython registers starting threads before native launch and removes
-    # failed starts. Check membership first so a racing exit retains its ident.
-    if not isinstance(error, Exception) or isinstance(error, InterruptedError):
-        return False
-    return thread not in threading.enumerate() and thread.ident is None
+    def exited(self) -> bool:
+        """Require bootstrap confirmation before interpreting a liveness sample."""
+        if not self.bootstrapped.is_set():
+            return False
+        return self.thread is not None and not self.thread.is_alive()
 
 
 class _WorkerPool:
@@ -82,81 +89,48 @@ class _WorkerPool:
         """Create a shared pool with no outstanding reservations."""
         self._thread_factory = thread_factory
         self._start_thread = start_thread
-        self._permits = threading.BoundedSemaphore(capacity)
+        self._capacity = capacity
         self._lock = threading.Lock()
-        self._starting = 0
-        self._launches: dict[threading.Thread, _Launch] = {}
+        self._launches: set[_Launch] = set()
 
     def start(
         self, target: cabc.Callable[[], None], *, usage: _WorkerUsage | None = None
     ) -> threading.Thread:
         """Charge a daemon before construction, including during startup."""
-        if not self._reclaim_and_reserve():
-            msg = "bounded presentation worker capacity exhausted"
-            raise _DeliveryCapacityError(msg)
+        state = _Launch(usage if usage is not None else _WorkerUsage())
         try:
-            state = _Launch(usage if usage is not None else _WorkerUsage())
+            self._reserve(state)
             thread = self._thread_factory(state.wrap(target))
-        except BaseException:
-            self._rollback()
-            raise
-        self._launch_reserved(thread, state)
-        return thread
-
-    def _launch_reserved(self, thread: threading.Thread, state: _Launch) -> None:
-        """Register ownership before the launcher can create a native thread."""
-        with self._lock:
-            self._launches[thread] = state
-            self._starting -= 1
-        try:
+            state.thread = thread
             self._start_thread(thread)
-        except BaseException as error:
-            if _launch_refused(thread, error):
-                self._rollback(thread)
+            # A normal start confirms bootstrap even if a trace hook prevents run.
+            state.bootstrapped.set()
+        except BaseException:
+            if state.refused():
+                with self._lock:
+                    self._launches.discard(state)
             raise
-        # A normal start confirms bootstrap even if a trace hook prevents run.
-        state.bootstrapped.set()
-
-    def _rollback(self, thread: threading.Thread | None = None) -> None:
-        """Release one construction or registered launch after confirmed refusal."""
-        with self._lock:
-            if thread is None:
-                self._starting -= 1
-            elif self._launches.pop(thread, None) is None:
-                return
-            self._permits.release()
-
-    def _exited(self, thread: threading.Thread) -> bool:
-        """Require bootstrap confirmation before interpreting a liveness sample."""
-        return self._launches[thread].bootstrapped.is_set() and not thread.is_alive()
+        return thread
 
     def sample(self) -> tuple[int, int, int]:
         """Sample live reservations, abandoned owners and queued source bytes."""
         with self._lock:
-            live = {thread for thread in self._launches if not self._exited(thread)}
-            samples = [self._launches[thread].usage for thread in live]
+            samples = [state.usage for state in self._launches if not state.exited()]
             return (
-                self._starting + len(live),
+                len(samples),
                 sum(usage.abandoned for usage in samples),
                 sum(usage.queued_bytes for usage in samples),
             )
 
-    def _reclaim_and_reserve(self) -> bool:
-        """Reclaim exited threads and transfer a permit to the next worker."""
+    def _reserve(self, state: _Launch) -> None:
+        """Make set membership the only charge, including during construction."""
         with self._lock:
-            exited = {thread for thread in self._launches if self._exited(thread)}
-            if exited:
-                _, released = _retire_workers(set(self._launches), exited)
-                self._permits.release(released)
-                for thread in exited:
-                    self._launches.pop(thread, None)
-            reserved = self._claim_permit()
-            self._starting += int(reserved)
-            return reserved
-
-    def _claim_permit(self) -> bool:
-        """Transfer a permit to the thread lifetime, beyond this critical section."""
-        return self._permits.acquire(blocking=False)
+            exited = {launch for launch in self._launches if launch.exited()}
+            self._launches, _ = _retire_workers(self._launches, exited)
+            if len(self._launches) >= self._capacity:
+                msg = "bounded presentation worker capacity exhausted"
+                raise _DeliveryCapacityError(msg)
+            self._launches.add(state)
 
 
 def _retire_workers[T](charged: set[T], exited: set[T]) -> tuple[set[T], int]:

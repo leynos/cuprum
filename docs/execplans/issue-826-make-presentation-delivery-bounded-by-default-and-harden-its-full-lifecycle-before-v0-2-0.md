@@ -411,9 +411,20 @@ Initial draft replaces the earlier documentation-only scope on 2026-12-16.
 On 2026-12-22, formal review of PR #881 prompted corrections to interrupted
 launch accounting, unavailable binary views and echo-only handle deadlines. The
 worker now delegates FIFO delivery to a writer, and tests inject a recording
-queue. Revalidate the revised candidate before requesting review.
+queue. The revised candidate passed the checks recorded below.
 
 At `9892e5c97` all gates passed and the installed beta retained both Lading
 prefixes at saturation. Review exposed a bootstrap interval where the thread
 identifier or liveness sample can still be absent. Require target entry before
 reclamation and exercise both windows under a controlled launch.
+
+On 2026-12-22, `020438f22` passed the sequential local gates, both models and
+negative controls, 13 formal and behavioural checks, 148 focused tests, five
+bootstrap tests, local review and required hosted checks. The installed 0.2.0b3
+Python wheel preserved both 8,193-character Lading prefixes at full saturation
+and returned from a blocked write in 62 ms with complete capture. Review then
+identified an interruption between construction and registration. Replace the
+original separate semaphore and counter with one launch set under the pool
+lock. Membership reserves capacity before construction, and one exception guard
+covers reservation through launch. Test interruption on the first caller line
+after either factory or launcher return.
