@@ -20,6 +20,9 @@ import pytest
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+# Leave room for interpreter startup inside the independent seven-second watchdog.
+_COMMAND_TIMEOUT_S = 2.0
+
 
 def run_isolated_sync_probe(
     script: str,

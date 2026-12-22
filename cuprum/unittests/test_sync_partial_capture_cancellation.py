@@ -13,6 +13,7 @@ import sys
 
 from cuprum import Program, ProgramCatalogue, RunOutputOptions, TimeoutExpired, sh
 from cuprum.unittests._sync_callback_probe_support import (
+    _COMMAND_TIMEOUT_S,
     _RETAINED_STDOUT_COMMAND,
     retained_stdout_writer,
 )
@@ -26,7 +27,7 @@ with retained_stdout_writer() as writer:
     )
     try:
         command.run_sync(
-            timeout=2.0,
+            timeout=_COMMAND_TIMEOUT_S,
             output=RunOutputOptions(capture=True, on_line=lines.append),
         )
     except TimeoutExpired as error:

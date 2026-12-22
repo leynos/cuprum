@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 from cuprum import Program, ProgramCatalogue, RunOutputOptions, TimeoutExpired, sh
+from cuprum.unittests._sync_callback_probe_support import _COMMAND_TIMEOUT_S
 
 mode = sys.argv[1]
 root = Path(sys.argv[2])
@@ -59,7 +60,7 @@ if mode == "retained-stdout":
         )
         try:
             command.run_sync(
-                timeout=2.0,
+                timeout=_COMMAND_TIMEOUT_S,
                 output=RunOutputOptions(capture=True, on_line=lines.append),
             )
         except TimeoutExpired as error:
@@ -104,7 +105,7 @@ elif mode == "pipeline":
     try:
         try:
             (first | second).run_sync(
-                timeout=2.0,
+                timeout=_COMMAND_TIMEOUT_S,
                 output=RunOutputOptions(capture=True, on_line=suppress_cancellation),
             )
         except TimeoutExpired:
@@ -147,7 +148,7 @@ elif mode == "late-failure":
     try:
         try:
             command.run_sync(
-                timeout=2.0,
+                timeout=_COMMAND_TIMEOUT_S,
                 output=RunOutputOptions(capture=True, on_line=fail_after_cancel),
             )
         except TimeoutExpired:
