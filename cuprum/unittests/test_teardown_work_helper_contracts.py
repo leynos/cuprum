@@ -175,12 +175,19 @@ def test_hold_stdin_writer_raises_a_consumer_failure_while_writer_pending() -> N
 
         writer_task = asyncio.ensure_future(writer())
         consumer_task = asyncio.ensure_future(failing_consumer())
+        hold_task = asyncio.ensure_future(
+            _hold_stdin_writer(
+                writer_task,
+                consumers=(consumer_task,),
+            )
+        )
         try:
+            done, _ = await asyncio.wait({hold_task}, timeout=2.0)
+            assert hold_task in done, (
+                "the hold must surface a consumer failure while the writer is held"
+            )
             with pytest.raises(ValueError, match="consumer failed") as caught:
-                await _hold_stdin_writer(
-                    writer_task,
-                    consumers=(consumer_task,),
-                )
+                hold_task.result()
             assert caught.value is error, (
                 f"the consumer's own failure must propagate; got {caught.value!r}"
             )
@@ -190,6 +197,7 @@ def test_hold_stdin_writer_raises_a_consumer_failure_while_writer_pending() -> N
             await asyncio.gather(
                 writer_task,
                 consumer_task,
+                hold_task,
                 return_exceptions=True,
             )
 

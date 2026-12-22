@@ -347,3 +347,48 @@ def _pid_is_running(pid: int) -> bool:
     except ProcessLookupError:
         return False
     return True
+
+
+@_posix_only
+def test_unconfirmed_reaping_preserves_the_supervision_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed fallback wait must reach the host with the primary error."""
+    from unittest import mock
+
+    from cuprum import _supervisor_runtime as runtime
+    from cuprum._supervisor_records import _SpawnRequest
+
+    _stub_supervisor_process_state(monkeypatch, runtime)
+    command = mock.Mock(pid=4_000_123, returncode=None)
+    command.kill.side_effect = PermissionError("kill refused")
+    command.wait.side_effect = subprocess.TimeoutExpired("probe", 1.0)
+    request = _SpawnRequest(argv=("probe",), env=None, cwd=None, grace=0.1)
+    with (
+        mock.patch.object(runtime, "_prepare_run", return_value=request),
+        mock.patch.object(runtime, "_spawn_command", return_value=command),
+        mock.patch.object(runtime, "_supervise", side_effect=OSError(5, "lost status")),
+        mock.patch.object(_supervisor_signals, "_cleanup", side_effect=OSError()),
+        mock.patch.object(runtime, "_send") as send,
+        socket.socket() as channel,
+    ):
+        status = runtime.main([
+            "--descriptor-fd=99",
+            f"--control-fd={channel.detach()}",
+        ])
+    message = send.call_args.args[1]
+    command.kill.assert_called_once_with()
+    command.wait.assert_called_once_with(
+        timeout=_supervisor_signals._COMMAND_REAP_TIMEOUT_S
+    )
+    assert status == 70, f"expected supervision failure, got {status}"
+    assert message["stage"] == "supervision", (
+        f"supervision must report its failure to the host: {status}, {message!r}"
+    )
+    assert message["errno"] == 5, f"primary errno was lost: {message!r}"
+    assert "lost status" in message["message"], (
+        f"the first error must survive fallback failure: {message!r}"
+    )
+    assert "command reaping unconfirmed" in message["message"], (
+        f"the host must see the unresolved child ownership: {message!r}"
+    )

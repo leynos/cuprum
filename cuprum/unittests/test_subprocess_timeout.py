@@ -28,6 +28,7 @@ from cuprum._subprocess_timeout import (
     _SubprocessTimeoutContext,
     _SubprocessTimeoutDetails,
     _SubprocessTimeoutError,
+    _timeout_timestamp,
 )
 from cuprum._subprocess_wait import (
     _drain_stream_consumers,
@@ -188,6 +189,7 @@ def test_handle_stream_timeout_preserves_timeout_and_output() -> None:
             TimeoutError(),
             payloads=("captured-out", None),
             timeout=1.5,
+            exited_at=0.0,
         )
 
     assert exc_info.value.timeout == pytest.approx(1.5), (
@@ -202,9 +204,7 @@ def test_handle_stream_timeout_preserves_timeout_and_output() -> None:
     )
 
 
-def test_handle_stream_timeout_preserves_an_explicit_exit_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_handle_stream_timeout_preserves_an_explicit_exit_time() -> None:
     """A caller-recorded exit instant survives instead of a fresh clock read."""
 
     def unexpected_clock() -> float:
@@ -212,16 +212,12 @@ def test_handle_stream_timeout_preserves_an_explicit_exit_time(
         msg = "the handler must not replace a recorded exit instant"
         raise AssertionError(msg)
 
-    monkeypatch.setattr(
-        "cuprum._subprocess_timeout.time.perf_counter",
-        unexpected_clock,
-    )
     with pytest.raises(_SubprocessTimeoutError) as exc_info:
         _handle_stream_timeout(
             TimeoutError(),
             payloads=(None, None),
             timeout=1.5,
-            exited_at=107.25,
+            exited_at=_timeout_timestamp(107.25, clock=unexpected_clock),
         )
 
     assert exc_info.value.exited_at == pytest.approx(107.25), (
@@ -230,20 +226,14 @@ def test_handle_stream_timeout_preserves_an_explicit_exit_time(
     )
 
 
-def test_handle_stream_timeout_falls_back_to_the_current_clock(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_handle_stream_timeout_falls_back_to_the_current_clock() -> None:
     """A path with no exit observation still reads the current clock."""
-    monkeypatch.setattr(
-        "cuprum._subprocess_timeout.time.perf_counter",
-        lambda: 321.5,
-    )
-
     with pytest.raises(_SubprocessTimeoutError) as exc_info:
         _handle_stream_timeout(
             TimeoutError(),
             payloads=(None, None),
             timeout=1.5,
+            exited_at=_timeout_timestamp(clock=lambda: 321.5),
         )
 
     assert exc_info.value.exited_at == pytest.approx(321.5), (
@@ -303,4 +293,5 @@ def test_handle_stream_timeout_requires_configured_timeout() -> None:
             TimeoutError(),
             payloads=(None, None),
             timeout=None,
+            exited_at=0.0,
         )

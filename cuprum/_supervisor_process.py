@@ -36,7 +36,7 @@ from cuprum._supervisor_pipes import (
     _feed_stdin,
     _read_stream,
 )
-from cuprum._supervisor_record import _SupervisorRecord
+from cuprum._supervisor_record import _CleanupSettlement, _SupervisorRecord
 from cuprum._supervisor_signal_routing import _route_supervisor_signal
 from cuprum._supervisor_teardown import (
     settle_cleanup,
@@ -75,9 +75,8 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self._record = _SupervisorRecord(
             pid=command_pid,
             reader=reader,
-            control=control,
-            delegate=delegate,
         )
+        self._settlement = _CleanupSettlement(self._record, control, delegate)
         self._exit_task: asyncio.Task[int] | None = None
         self.pid = command_pid
         self.stdin = delegate.stdin
@@ -184,7 +183,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         the exit status does not start reaping the supervisor. Repeated calls
         observe the same task.
         """
-        self._record.start_cleanup(self._read_final)
+        self._settlement.start(self._read_final)
 
     async def read_and_publish_exit(self) -> int:
         """Read the exit channel and publish status without starting cleanup.

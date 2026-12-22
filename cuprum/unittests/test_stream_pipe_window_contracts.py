@@ -30,6 +30,7 @@ from cuprum._subprocess_wait_types import (
     _CollectionExpiredError,
 )
 from cuprum.unittests._stream_contract_support import (
+    _await_ready_or_done,
     _ControlledClock,
     _owned_tasks,
 )
@@ -118,11 +119,16 @@ def test_a_callback_starting_in_the_pipe_window_returns_to_the_deadline() -> Non
                 unproven=True,
             )
         )
-        await consuming.wait()
-        # The drain is now in its pipe window with no work outstanding.
-        await asyncio.sleep(0.05)
-        activity.begin()
         try:
+            await _await_ready_or_done(
+                consuming,
+                drain,
+                timeout=5.0,
+                label="the pipe-window consumer",
+            )
+            # The drain is now in its pipe window with no work outstanding.
+            await asyncio.sleep(0.05)
+            activity.begin()
             # The work window ends well before the pipe allowance, so a drain
             # that never woke would still be waiting here.
             done, _ = await asyncio.wait({drain}, timeout=1.6)

@@ -142,9 +142,10 @@ class _FailedExitTestDouble:
         *,
         payloads: tuple[str | None, str | None],
         timeout: float | None,
+        exited_at: float,
     ) -> None:
         """Record translated timeout output and stop the test path."""
-        del timeout
+        del timeout, exited_at
         self.timeout_calls.append(payloads)
         raise _TimeoutHandledError
 

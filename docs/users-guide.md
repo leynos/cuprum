@@ -5108,9 +5108,10 @@ to a Cuprum logger at `WARNING`:
 - `cuprum.supervised_cleanup_incomplete` — a supervisor's final record named
   descendants still present, signals the kernel refused, or reaps that did not
   complete. The message carries the survivor pids, the refused and failed
-  reaps, whether the forced window expired, and how long cleanup ran. Recorded
-  by the `cuprum._group_teardown` logger for a run using
-  `SUPERVISE_DESCENDANTS`.
+  reaps, whether the forced window expired, and how long cleanup ran. A failed
+  wait for an unidentified child appears as `-1` even when a later wait obtains
+  the command status. Recorded by the `cuprum._group_teardown` logger for a run
+  using `SUPERVISE_DESCENDANTS`.
 - `cuprum.supervised_record_missing` — a supervisor ended without sending its
   final record, so descendant cleanup is unproven. The command's reported usage
   is unproven too when no valid exit record arrived; one that did arrive is
@@ -5118,9 +5119,10 @@ to a Cuprum logger at `WARNING`:
   directly looks like; it is distinct from a recorded incomplete cleanup.
 - `cuprum.supervised_supervisor_failed` — a supervisor sent a failure record
   after the command had started, instead of a final record. The message names
-  the stage, errno, and reason; descendant cleanup is unproven, the command's
-  usage is unproven unless a valid exit record arrived, and
-  `cuprum.supervised_record_missing` follows.
+  the stage, errno, and reason. If fallback cleanup cannot confirm that it
+  reaped the command, the reason includes `command reaping unconfirmed`.
+  Descendant cleanup is unproven, the command's usage is unproven unless a
+  valid exit record arrived, and `cuprum.supervised_record_missing` follows.
 - `cuprum.supervised_cleanup_allowance_expired` — the host's wait for the
   supervisor expired even after the forced request. The host force-killed the
   supervisor and recorded the allowance it used, because the subtree may have

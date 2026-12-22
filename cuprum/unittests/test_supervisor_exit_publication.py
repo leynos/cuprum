@@ -35,16 +35,11 @@ def socket_pair() -> cabc.Iterator[tuple[socket.socket, socket.socket]]:
             endpoint.close()
 
 
-def test_read_exit_report_does_not_publish_command_or_cleanup_state(
-    socket_pair: tuple[socket.socket, socket.socket],
-) -> None:
+def test_read_exit_report_does_not_publish_command_or_cleanup_state() -> None:
     """A channel read only returns the decoded report and observation time."""
-    parent, _child = socket_pair
     record = _SupervisorRecord(
         pid=_COMMAND_PID,
         reader=typ.cast("_AsyncFrameReader", _SplitReader()),
-        control=parent,
-        delegate=typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
     )
     record.clock = lambda: 12.5
 
@@ -72,7 +67,7 @@ def test_read_exit_report_does_not_publish_command_or_cleanup_state(
     assert record.cleanup_task is None, (
         "reading a report must not start supervisor cleanup"
     )
-    assert record._exit_report is None, (
+    assert record.exit_report is None, (
         "reading a report must not mark the exit as available for cleanup"
     )
 
@@ -82,10 +77,11 @@ def test_explicit_process_exit_publication_and_generic_adapter_share_one_read(
 ) -> None:
     """The named command and compatibility adapter publish one shared result."""
     parent, _child = socket_pair
+    reader = _SplitReader()
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", _SplitReader()),
+        typ.cast("_AsyncFrameReader", reader),
         _COMMAND_PID,
     )
 
@@ -106,6 +102,9 @@ def test_explicit_process_exit_publication_and_generic_adapter_share_one_read(
     )
     assert process.cleanup_task is None, (
         "publishing an exit report must leave cleanup settlement explicit"
+    )
+    assert reader.reads == 1, (
+        f"both entry points must share one channel read, got {reader.reads!r}"
     )
 
 

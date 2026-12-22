@@ -18,9 +18,9 @@ from cuprum import (
     StdinInput,
     TimeoutExpired,
 )
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
-    _reap_on_failure,
     _reap_on_failure_async,
     assert_running,
     captured_text,
@@ -39,6 +39,96 @@ if typ.TYPE_CHECKING:
 
 
 pytestmark = _linux_only
+
+_LOST_FINAL_CANCEL_GRACE_S = 0.2
+_LOST_FINAL_SCHEDULING_SLACK_S = 1.0
+
+
+async def _retrieve_retained_run_task(
+    task: asyncio.Task[CommandResult],
+    *,
+    timeout_s: float,
+    active_error: BaseException | None,
+) -> None:
+    """Retrieve a bounded task outcome without replacing an active failure."""
+    done, _ = await asyncio.wait({task}, timeout=0)
+    if task not in done:
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=timeout_s)
+    if task not in done:
+        if active_error is None:
+            msg = "the retained supervised run did not stop after cancellation"
+            raise AssertionError(msg)
+        active_error.add_note(
+            "the retained supervised run remained pending after bounded cancellation"
+        )
+        return
+    if task.cancelled():
+        return
+    _report_retained_run_error(task.exception(), active_error)
+
+
+def _report_retained_run_error(
+    task_error: BaseException | None,
+    active_error: BaseException | None,
+) -> None:
+    """Preserve an active failure while surfacing a retained task's exception."""
+    if task_error is None or task_error is active_error:
+        return
+    if active_error is None:
+        raise task_error
+    active_error.add_note(
+        f"the retained supervised run failed during cleanup: {task_error}"
+    )
+
+
+async def _observe_lost_final_recovery(pid_file: Path) -> CommandResult:
+    """Bound lost-final recovery before releasing any retained worker."""
+    observation_window = (
+        _INCOMPLETE_CLEANUP_DRAIN_S
+        + _LOST_FINAL_CANCEL_GRACE_S
+        + _LOST_FINAL_SCHEDULING_SLACK_S
+    )
+    run_task: asyncio.Task[CommandResult] | None = None
+    active_error: BaseException | None = None
+    try:
+        async with _reap_on_failure_async(pid_file, context="lost-final worker"):
+            started_at = time.monotonic()
+            run_task = asyncio.create_task(
+                tree_command(pid_file, "exit").run(
+                    context=supervised_context(cancel_grace=_LOST_FINAL_CANCEL_GRACE_S),
+                    output=RunOutputOptions(capture=True),
+                )
+            )
+            await asyncio.to_thread(
+                wait_for_pid_file,
+                pid_file,
+                context="lost-final worker readiness",
+            )
+            remaining_window = max(
+                0.0,
+                observation_window - (time.monotonic() - started_at),
+            )
+            done, _ = await asyncio.wait({run_task}, timeout=remaining_window)
+            assert run_task in done, (
+                "lost-final recovery must finish before the drain and grace "
+                f"allowance expires ({observation_window:.2f}s)"
+            )
+            result = run_task.result()
+            assert result.exit_code == 0, (
+                f"the command's status must survive a lost final record; got {result!r}"
+            )
+            return result
+    except BaseException as error:
+        active_error = error
+        raise
+    finally:
+        if run_task is not None:
+            await _retrieve_retained_run_task(
+                run_task,
+                timeout_s=observation_window,
+                active_error=active_error,
+            )
 
 
 def test_timeout_stops_and_reaps_a_sessioned_sigterm_immune_worker(
@@ -177,16 +267,4 @@ def test_a_lost_final_record_bounds_a_survivor_holding_the_pipes(
         "cuprum._supervisor_process._SupervisedProcess._read_final",
         kill_and_lose_final,
     )
-
-    async def run_case() -> CommandResult:
-        """Run a captured tree whose final record is lost with the supervisor."""
-        return await tree_command(pid_file, "exit").run(
-            context=supervised_context(cancel_grace=0.2),
-            output=RunOutputOptions(capture=True),
-        )
-
-    with _reap_on_failure(pid_file, context="lost-final worker"):
-        result = asyncio.run(run_case())
-        assert result.exit_code == 0, (
-            f"the command's status must survive a lost final record; got {result!r}"
-        )
+    asyncio.run(_observe_lost_final_recovery(pid_file))

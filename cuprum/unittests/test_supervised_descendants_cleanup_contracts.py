@@ -16,6 +16,7 @@ import typing as typ
 
 import pytest
 
+from cuprum import RunOutputOptions
 from cuprum.unittests import _supervised_descendants_support as support
 from cuprum.unittests import _supervised_worker_ownership as ownership
 from tests.helpers.process_exit import ExitObservation
@@ -138,6 +139,49 @@ def test_direct_cleanup_rejects_missing_worker_handle(
 
     with pytest.raises(RuntimeError, match="no retained cleanup handle"):
         cleanup(pid_file, context="direct cleanup")
+
+
+@support._linux_only
+@pytest.mark.parametrize(
+    "leader_mode",
+    ["exit", "unterminated"],
+    ids=["exit", "unterminated"],
+)
+def test_supervised_tree_rejects_eof_before_worker_readiness(
+    tmp_path: Path,
+    leader_mode: str,
+) -> None:
+    """A missing owner file closes the ack pipe and cannot look successful."""
+    pid_file = tmp_path / f"missing-owner-{leader_mode}.pid"
+    owner_file = pid_file.with_name(pid_file.name + ".owner")
+    leader_file = pid_file.with_name(pid_file.name + ".leader")
+
+    with support._reap_on_failure(
+        pid_file,
+        context=f"missing-owner {leader_mode} worker",
+    ):
+        owner_file.unlink()
+        assert not owner_file.exists(), (
+            "the child must encounter a missing owner discovery file before it "
+            "can publish readiness"
+        )
+        result = asyncio.run(
+            support.tree_command(pid_file, leader_mode).run(
+                context=support.supervised_context(cancel_grace=0.2),
+                output=RunOutputOptions(capture=True),
+            )
+        )
+
+        assert leader_file.exists(), (
+            "the leader must reach its readiness read after the worker fails"
+        )
+        assert not pid_file.exists(), (
+            "a worker that cannot discover its owner must not publish readiness"
+        )
+        assert result.exit_code != 0, (
+            "EOF before the worker acknowledgement must fail the leader; "
+            f"got {result.exit_code!r} for {leader_mode}"
+        )
 
 
 @pytest.mark.parametrize(

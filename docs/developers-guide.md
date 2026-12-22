@@ -3030,17 +3030,18 @@ The records, all at WARNING because each one reports an abnormal outcome:
 The first two are emitted only for a run that owns its group, since only an
 owned group can be left unreachable or unsettled. The third is emitted on both
 routes: a refused signal is reported for a direct child as well, because the
-wrapper is shared and the default policy is the one that inherits. Both are
-reported through `_group_teardown.py`, which owns the report, the log record,
-and the `group_teardown` observe event together.
+wrapper is shared and the default policy is the one that inherits.
+`signal_target_or_report` in `_signal_reporting.py` interprets the signal
+result and calls `report_group_teardown` in `_group_teardown.py`, which
+publishes the log record and `group_teardown` observe event together.
 
-The last of those is the subtle one, and the reason `signal_target_or_report`
-exists as a wrapper rather than the two signal sites each growing their own
-handler. Both ways a signal can fail to arrive reach the caller as the same
-`False` — "nothing left to do here" — so the value itself conflates a teardown
-that found nothing with one that failed. `ProcessLookupError` is the tolerated
-race and stays silent; a wider `OSError` is a process this run believes is
-running and could not signal, so it is reported before it is passed over.
+The last of those is the subtle one, and the reason `signal_target_or_report` in
+`_signal_reporting.py` handles both signal routes rather than the signal sites
+growing their own handlers. It returns a `SignalDelivery` value: `DELIVERED`
+when the signal was sent, `TARGET_GONE` for the tolerated and silent
+`ProcessLookupError` race, and `REFUSED` when a wider `OSError` is reported
+through `report_group_teardown` before the result is returned. The enum keeps a
+teardown that found no target distinct from one whose signal was refused.
 
 Reporting is diagnosis, not arithmetic. The fail-fast path reduces teardown
 outcomes with `outcome is True` (`cuprum/_process_lifecycle.py`), so a refused
@@ -3209,7 +3210,10 @@ child first discovered after the shared graceful window receives its own
 
 The module-by-module responsibility table for this supervisor and the shared
 teardown modules now lives in the repository layout guide, under
-[supervised-descendant modules][layout-supervised].
+[supervised-descendant modules][layout-supervised]. The supervisor entry point
+is `_supervisor_runtime.py`; `_supervisor_pipes.py` owns stream transport work,
+`_supervisor_channel.py` owns control-channel framing, and
+`_supervisor_failures.py` turns startup and runtime failures into exit records.
 
 Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
 through the `cuprum._group_teardown` logger and delegates event publication to
@@ -3308,6 +3312,15 @@ another frame. The process handle shares one `read_and_publish_exit()` task
 across waiters. It exposes the same operation as `wait_for_exit` for the
 generic wait adapter.
 
+The process handle also owns a separate `_CleanupSettlement` in
+`_supervisor_record.py`. Only this unit schedules the shared settlement task.
+It uses the published exit report to avoid a second channel read when the first
+record was final. It records incomplete cleanup before publishing diagnostics
+against the current observation, then closes the channel even if the reporter
+raises. When translating a stream timeout, pass the recorded exit time to
+`_handle_stream_timeout` via `_timeout_timestamp`. Its injectable clock
+supplies only missing times.
+
 The record delegates channel reads and decoding to `_SupervisorRecordReader` in
 `_supervisor_record_reader.py`. The reader returns the decoded record and any
 error without publishing state. The process handle delegates signal delivery to
@@ -3326,12 +3339,23 @@ lists the full protocol boundary. `_supervisor_records.py` declares the record
 types. `_supervisor_protocol.py` frames, decodes and validates records. It
 draws scalar and list checks from `_supervisor_validation.py` and compound
 checks from `_supervisor_payload.py`. `_supervisor_handshake.py` bounds the
-first read. `_supervisor_control.py` decodes subsequent requests.
-`_supervisor_fds.py` keeps internal descriptors clear of standard streams.
-`_supervisor_messages.py` constructs exit and final messages.
-`_supervisor_errors.py` supplies shared errors and constants.
-`_supervisor_diagnostics.py` identifies incomplete cleanup and describes
-supervisor failures.
+first read. `_supervisor_control.py` decodes subsequent requests. A failed
+control or wake read initiates cleanup. After each selector round, the command
+wait loop reaps exited children. A failed wait is retained as a single
+unidentified reap failure in the cleanup report, even after a later wait
+succeeds.
+
+On supervision failure, `reclaim_after_failure` attempts forced cleanup and a
+bounded fallback wait for an unreaped command. The supervisor retains the
+original failure and reports when it cannot confirm command reaping. Standard
+stream and wake-up descriptor release return unexpected close errors. These
+closes are best effort in the disposable supervisor. Already closed slots are
+harmless, retrying a close risks a reused descriptor, and writing diagnostics
+to inherited stderr would contaminate command output. `_supervisor_fds.py`
+keeps internal descriptors clear of standard streams. `_supervisor_messages.py`
+constructs exit and final messages. `_supervisor_errors.py` supplies shared
+errors and constants. `_supervisor_diagnostics.py` identifies incomplete
+cleanup and describes supervisor failures.
 
 ### Test seams
 
@@ -3360,6 +3384,12 @@ in the `test_stream_*_contracts` modules, with their shared doubles in
 `_stream_allowance_contract_support.py`. Supervisor tests share fixtures in
 `_supervisor_review_support.py`, `_supervisor_review_readers.py`, and
 `_supervisor_reclaim_report_support.py`.
+
+Use `_await_ready_or_done` from `_stream_contract_support.py` when a test must
+see readiness before interrupting work. It bounds observation and retrieves
+early failures. The caller retains the work task and must release and collect
+it on every exit. The supervisor's `_SplitReader.reads` counts consumed records
+so that equal status values cannot hide an extra read.
 
 The process-tree and script fixtures share `WorkerOwner` in
 `tests/helpers/worker_owner.py` for fallback cleanup. Linux tree workers

@@ -56,6 +56,7 @@ class _Ledger:
     command_pid: int
     status: int | None = None
     usage: _Usage | None = None
+    wait_failed: bool = False
 
 
 def _reap(
