@@ -224,7 +224,9 @@ def test_the_prefilter_never_clears_text_the_detector_reports(
     """The fast prefilter must retain any text the full detector flags."""
     argument = f"{keyword}=m" if retired else "catalogue=CATALOGUE"
     text = f"value = {callee}({argument})"
-    if _passes_retired_keyword(text):
+    detected = _passes_retired_keyword(text)
+    assert detected is retired, f"{text!r}: detected {detected}"
+    if detected:
         assert not _prefilter_clears_text(text), (
             f"the prefilter cleared detected text {text!r}"
         )

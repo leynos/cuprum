@@ -10,6 +10,7 @@ failure looks like.
 from __future__ import annotations
 
 import typing as typ
+from unittest import mock
 
 import pytest
 
@@ -143,9 +144,7 @@ def test_a_failed_parse_is_not_served_from_the_cache(tmp_path: Path) -> None:
             read_workflow(workflow)
 
 
-def test_a_parser_failure_is_not_cached_for_a_later_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_parser_failure_is_not_cached_for_a_later_read(tmp_path: Path) -> None:
     """A single transient parse failure leaves the cache key retryable."""
     workflow = tmp_path / "retry.yml"
     workflow.write_text("jobs:\n  retry: {}\n", encoding="utf-8")
@@ -162,10 +161,10 @@ def test_a_parser_failure_is_not_cached_for_a_later_read(
             raise AssertionError(message)
         return parse(text, name)
 
-    monkeypatch.setattr(ci_workflows, "parse_document", fail_once)
-    with pytest.raises(AssertionError, match="transient parse failure"):
-        read_workflow(workflow)
-    assert read_workflow(workflow) == {"jobs": {"retry": {}}}, (
-        f"the second read of {source!r} must reparse and succeed"
-    )
+    with mock.patch.object(ci_workflows, "parse_document", fail_once):
+        with pytest.raises(AssertionError, match="transient parse failure"):
+            read_workflow(workflow)
+        assert read_workflow(workflow) == {"jobs": {"retry": {}}}, (
+            f"the second read of {source!r} must reparse and succeed"
+        )
     assert calls == 2, f"the failed parse was cached: parser calls={calls}"
