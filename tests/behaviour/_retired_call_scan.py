@@ -309,6 +309,19 @@ def _prefilter_clears_text(text: str) -> bool:
     return "scoped" not in text or KEYWORD not in text
 
 
+def _detect_retired_keyword(text: str) -> bool:
+    """Return whether the full detector finds the retired keyword in ``text``."""
+    with warnings.catch_warnings():
+        # Most tracked files are not Python, so a SyntaxWarning here describes
+        # the scanned document's own escapes rather than a defect in this test.
+        warnings.simplefilter("ignore", SyntaxWarning)
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return _text_passes_retired_keyword(text)
+    return _python_passes_retired_keyword(tree)
+
+
 def _passes_retired_keyword(text: str) -> bool:
     """Return whether ``text`` gives ``scoped()`` a direct keyword argument.
 
@@ -332,12 +345,4 @@ def _passes_retired_keyword(text: str) -> bool:
         # Parsing every file made this scan the slowest test under coverage,
         # where two workers share two vCPU and it crossed the 30 s timeout.
         return False
-    with warnings.catch_warnings():
-        # Most tracked files are not Python, so a SyntaxWarning here describes
-        # the scanned document's own escapes rather than a defect in this test.
-        warnings.simplefilter("ignore", SyntaxWarning)
-        try:
-            tree = ast.parse(text)
-        except (SyntaxError, ValueError):
-            return _text_passes_retired_keyword(text)
-    return _python_passes_retired_keyword(tree)
+    return _detect_retired_keyword(text)

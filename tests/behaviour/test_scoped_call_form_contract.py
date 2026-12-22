@@ -13,6 +13,7 @@ from hypothesis import strategies as st
 from cuprum import GIT, ExecutionContext, sh
 from tests.behaviour._retired_call_scan import (
     KEYWORD,
+    _detect_retired_keyword,
     _passes_retired_keyword,
     _prefilter_clears_text,
 )
@@ -187,15 +188,12 @@ def _retired_call_offenders(paths: cabc.Iterable[Path]) -> list[str]:
             id="comment-before-the-equals-sign",
         ),
         pytest.param(
-            "scoped(" + _fullwidth(KEYWORD) + "=mate.allowlist)",
+            "scoped(" + _fullwidth(KEYWORD) + "=m)",
             True,
             id="nfkc-normalized-keyword",
         ),
         pytest.param(
-            _fullwidth("scoped")
-            + "(catalogue=CATALOGUE, "
-            + KEYWORD
-            + "=mate.allowlist)",
+            _fullwidth("scoped") + "(catalogue=CATALOGUE, " + KEYWORD + "=m)",
             True,
             id="nfkc-normalized-callee",
         ),
@@ -224,11 +222,14 @@ def test_the_prefilter_never_clears_text_the_detector_reports(
     """The fast prefilter must retain any text the full detector flags."""
     argument = f"{keyword}=m" if retired else "catalogue=CATALOGUE"
     text = f"value = {callee}({argument})"
-    detected = _passes_retired_keyword(text)
-    assert detected is retired, f"{text!r}: detected {detected}"
+    detected = _detect_retired_keyword(text)
+    assert detected is retired, f"{text!r}: full detector found {detected}"
     if detected:
         assert not _prefilter_clears_text(text), (
             f"the prefilter cleared detected text {text!r}"
+        )
+        assert _passes_retired_keyword(text), (
+            f"the prefilter hid a detected call in {text!r}"
         )
 
 
