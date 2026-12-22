@@ -136,16 +136,16 @@ class _RaisingHandler(logging.Handler):
 
 @pytest.mark.parametrize(
     "handler_error",
-    [RuntimeError("logger failed"), asyncio.CancelledError("logger cancelled")],
+    [RuntimeError, asyncio.CancelledError, SystemExit, KeyboardInterrupt],
 )
 @pytest.mark.parametrize(
     "kind", ["LiveStreamError", "ConsumerCancelledError", "StreamClaimedError"]
 )
 def test_raising_log_handlers_preserve_the_drain_failure(
-    kind: str, handler_error: BaseException
+    kind: str, handler_error: type[BaseException]
 ) -> None:
-    """Ordinary and cancellation failures in logging cannot replace drain errors."""
-    handler = _RaisingHandler(handler_error)
+    """Even process-level exceptions from a handler preserve the drain error."""
+    handler = _RaisingHandler(handler_error("logger failed"))
     _LOGGER.addHandler(handler)
     try:
         asyncio.run(_raise_from_callback(_failure(kind, untrusted=False)))

@@ -14,7 +14,6 @@ come from the shared base.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import typing as typ
@@ -212,7 +211,9 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
         """Report bounded metadata without letting logging replace the failure."""
         # A callback may raise these public types with arbitrary metadata. Only
         # known labels enter the record, including the exception category.
-        with contextlib.suppress(Exception, asyncio.CancelledError):
+        # This synchronous diagnostic runs while unwinding a drain failure.
+        # Even a handler raising SystemExit must leave that failure in charge.
+        with contextlib.suppress(BaseException):
             value = error.stream
             if type(value) is EchoStream:
                 value = value.value
