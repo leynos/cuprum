@@ -159,6 +159,7 @@ def _build_command_result(run: _LineStreamRun, settled: _SettledRun) -> CommandR
         pid=run.process.pid if run.process.pid is not None else -1,
         stdout=_require_text(settled.stdout_drain.payload, "stdout"),
         stderr=_require_text(settled.stderr_drain.payload, "stderr"),
+        started_at=run.wall_clock_started_at,
         relay_fallbacks=_relay_fallbacks_for_result(run.tasks.relay_diagnostics),
         resolved_path=execution.observation.resolved_path,
         captures=_recorded_captures(

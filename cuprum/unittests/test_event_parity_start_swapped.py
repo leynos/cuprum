@@ -7,6 +7,11 @@ reading, the multiset is unchanged, and every event is untouched, so no other
 rule fires. The test drives a real two-stage pipeline and then swaps the
 results' starts, which is the smallest change that a per-position comparison
 catches and a sorted one cannot.
+
+The last case is the same clause applied to ``SafeCmd.lines()``: its result now
+reports the wall-clock reading taken at spawn, so T4 compares it against the
+reading no event carries, and a result that reports the wrong start is
+rejected by name.
 """
 
 from __future__ import annotations
@@ -37,9 +42,15 @@ _PIPELINE = matrix.Cell(
     mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
 )
 
+_LINES = matrix.Cell(
+    subject=matrix.Subject.LINES,
+    hook=matrix.HookKind.SYNC,
+    mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
+)
 
-def _run(tmp_path: pathlib.Path) -> checks.CellRun:
-    """Run the two-stage cell in a directory of the test's own.
+
+def _run(tmp_path: pathlib.Path, cell: matrix.Cell = _PIPELINE) -> checks.CellRun:
+    """Run *cell* in a directory of the test's own.
 
     Returns
     -------
@@ -49,7 +60,7 @@ def _run(tmp_path: pathlib.Path) -> checks.CellRun:
     workdir = tmp_path / "cell"
     workdir.mkdir()
     try:
-        return runner.run_cell(_PIPELINE, workdir, _CLOCK_MODULES)
+        return runner.run_cell(cell, workdir, _CLOCK_MODULES)
     finally:
         runner.cleanup_workdir(workdir)
 
@@ -77,6 +88,49 @@ def test_swapping_two_stages_start_readings_is_rejected(tmp_path: pathlib.Path) 
         f"rejected by {sorted(str(rule) for rule in rejected_by)}"
     )
     named = {violation.field for violation in report.violations}
+    assert "started_at" in named, (
+        f"the rejection must name started_at; named {sorted(named)}"
+    )
+
+
+def test_a_lines_run_reports_its_spawn_reading_and_t4_rejects_a_wrong_one(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A ``lines()`` result's start is the spawn reading, and T4 compares it.
+
+    The baseline run must be clean, so the only difference in the second case
+    is the tampered start. Replacing the result's start with the placeholder
+    ``0.0`` then trips T4 alone and names ``started_at``, which is what proves
+    the time rule compares a ``lines()`` result's start rather than exempting
+    it.
+    """
+    baseline = _run(tmp_path, _LINES)
+    report = checks.check(baseline)
+
+    assert not report.violations, checks.render(_LINES, report.violations)
+    assert len(baseline.started_at) == 1, (
+        "a single-command lines run must publish one start; got "
+        f"{baseline.started_at!r}"
+    )
+    start = baseline.started_at[0]
+    assert start > 0.0, (
+        "a completed lines run must report its spawn wall-clock reading, not the "
+        f"0.0 placeholder; got {start!r}"
+    )
+    assert start in baseline.clock_readings, (
+        f"the published start must be a reading of the injected wall clock; "
+        f"got {start!r} against {baseline.clock_readings!r}"
+    )
+
+    tampered = dc.replace(baseline, started_at=(0.0,))
+    tampered_report = checks.check(tampered)
+
+    rejected_by = {violation.rule for violation in tampered_report.violations}
+    assert checks.Rule.TIME in rejected_by, (
+        "a lines result whose start is the placeholder must trip the time rule; "
+        f"rejected by {sorted(str(rule) for rule in rejected_by)}"
+    )
+    named = {violation.field for violation in tampered_report.violations}
     assert "started_at" in named, (
         f"the rejection must name started_at; named {sorted(named)}"
     )

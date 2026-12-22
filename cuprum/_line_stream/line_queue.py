@@ -65,6 +65,10 @@ class _LineStreamRun:
         so a coordinator holding the process without the stamping would
         measure the child against whatever ``0.0`` default the caller's bundle
         was built with.
+    wall_clock_started_at:
+        Wall-clock instant sampled immediately before the child was spawned.
+        The completed run publishes it as ``CommandResult.started_at``, the
+        same field every other execution path reports from its spawn.
 
     """
 
@@ -74,6 +78,7 @@ class _LineStreamRun:
     settlement_started: asyncio.Event
     execution: _SubprocessExecution
     telemetry: _LineStreamTelemetry
+    wall_clock_started_at: float
 
 
 def _line_event_queue() -> asyncio.Queue[_LineQueueItem]:
