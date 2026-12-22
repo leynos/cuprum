@@ -17,9 +17,15 @@ import typing as typ
 
 import pytest
 
+from cuprum.unittests._rust_splice_probe import (
+    _DRAINING,
+    _PIPELINE,
+    _PROBE_TIMEOUT_S,
+    _STUCK,
+    _run_probe_child,
+)
 from cuprum.unittests._rust_stream_test_support import _safe_close
 from tests.helpers.stream_pipes import (
-    _pipe_pair,
     _pump_rust_stream_payload,
     _read_all,
 )
@@ -91,51 +97,101 @@ class TestSpliceOptimization:
         assert transferred == len(payload), "expected all bytes transferred"
 
     @staticmethod
-    def test_broken_pipe_drains_reader(
+    def test_broken_pipe_stops_and_returns_promptly(
         rust_streams: ModuleType,
     ) -> None:
-        """Verify BrokenPipe handling drains the reader to avoid upstream deadlock."""
-        total_bytes = 1024 * 1024  # 1 MiB
+        """Verify BrokenPipe stops the pipeline pump without draining.
 
-        # Use _pipe_pair for resource management. The context manager creates:
-        # - src_read_fd, src_write_fd: source pipe (writer thread -> rust_pump_stream)
-        # - dst_read_fd, dst_write_fd: destination pipe (rust_pump_stream -> consumer)
-        with _pipe_pair() as (src_read_fd, src_write_fd, dst_read_fd, dst_write_fd):
+        The pipeline entry must not keep reading after the downstream hangs
+        up: holding the upstream read end open is what keeps a producer alive,
+        so the caller releases it instead. The regression is that the pump
+        *returns*; a drain-to-EOF would keep it reading a source nobody is
+        writing to and hang here. The probe runs in a child process so a stuck
+        pump is terminated and reaped rather than holding descriptors and
+        threads in the test runner. The standalone `rust_pump_stream` keeps
+        its established drain-to-EOF contract and is not the subject of this
+        test.
+        """
+        # The fixture skips this test when the native extension is absent.
+        del rust_streams
+        threads_before = _test_runner_thread_ids()
+        outcome = _run_probe_child(_PIPELINE, timeout_s=10.0)
 
-            def writer() -> None:
-                """Flood the source pipe with bytes from a worker thread."""
-                with contextlib.ExitStack() as stack:
-                    stack.callback(_safe_close, src_write_fd)
-                    remaining = total_bytes
-                    chunk = b"x" * 8192
-                    while remaining > 0:
-                        to_write = min(len(chunk), remaining)
-                        os.write(src_write_fd, chunk[:to_write])
-                        remaining -= to_write
+        assert outcome.ready, (
+            "the probe child must reach the pump boundary before timing out; "
+            f"stdout={outcome.stdout!r}, stderr={outcome.stderr!r}"
+        )
+        assert not outcome.timed_out, (
+            "the pipeline pump must return at a broken pipe without waiting "
+            f"for the source to close; stderr={outcome.stderr!r}"
+        )
+        assert outcome.returncode == 0, (
+            "the probe child must exit cleanly after reporting its result; "
+            f"stdout={outcome.stdout!r}, stderr={outcome.stderr!r}"
+        )
+        assert outcome.reaped, "the probe child must be reaped before returning"
+        assert outcome.payload is not None, (
+            "the probe child must report its structured outcome; "
+            f"stdout={outcome.stdout!r}, stderr={outcome.stderr!r}"
+        )
+        assert outcome.payload.get("status") == "ok", (
+            "the probe child must complete the pipeline pump; "
+            f"payload={outcome.payload!r}, stderr={outcome.stderr!r}"
+        )
+        assert outcome.payload["bytes_pumped"] == 0, (
+            "a downstream that hung up before the first write accepts no "
+            f"bytes, got {outcome.payload['bytes_pumped']}"
+        )
+        assert outcome.payload["downstream_closed"] is True, (
+            "the pipeline pump must report that it stopped at the close"
+        )
+        assert outcome.payload["reader_was_open"] is True, (
+            "the pipeline pump must return before the reader is released"
+        )
+        assert _test_runner_thread_ids() == threads_before, (
+            "the probe must not leave worker threads in the test runner"
+        )
 
-            writer_thread = threading.Thread(target=writer)
-            writer_thread.start()
+    @staticmethod
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            pytest.param(_DRAINING, id="draining-pump"),
+            pytest.param(_STUCK, id="stuck-pump"),
+        ],
+    )
+    def test_probe_timeout_reaps_child_and_leaves_no_worker_threads(
+        rust_streams: ModuleType,
+        mode: str,
+    ) -> None:
+        """Verify timeout cleanup reaps both a draining and a stuck pump."""
+        del rust_streams
+        threads_before = _test_runner_thread_ids()
+        outcome = _run_probe_child(mode, timeout_s=_PROBE_TIMEOUT_S)
 
-            # Close the consumer's read end to trigger BrokenPipe on the writer.
-            # _pipe_pair will attempt to close this again at exit, but _safe_close
-            # handles double-close gracefully.
-            _safe_close(dst_read_fd)
+        assert outcome.ready, (
+            "the probe child must reach the pump boundary before the timeout; "
+            f"stdout={outcome.stdout!r}, stderr={outcome.stderr!r}"
+        )
+        assert outcome.timed_out, (
+            f"the {mode} pump must remain blocked past the probe deadline; "
+            f"stdout={outcome.stdout!r}, stderr={outcome.stderr!r}"
+        )
+        assert outcome.reaped, "the timeout path must terminate and reap the child"
+        assert outcome.returncode is not None, (
+            "the reaped child must carry the termination exit status"
+        )
+        assert outcome.returncode != 0, (
+            "a timed-out probe child must not report a clean exit; "
+            f"returncode={outcome.returncode}"
+        )
+        assert _test_runner_thread_ids() == threads_before, (
+            "the timeout path must not leave worker threads in the test runner"
+        )
 
-            # rust_pump_stream should:
-            # - return promptly
-            # - report the number of bytes actually written
-            # - drain the remaining data from src_read_fd so the writer is not blocked
-            bytes_pumped = rust_streams.rust_pump_stream(
-                src_read_fd,
-                dst_write_fd,
-                buffer_size=64 * 1024,
-            )
 
-            writer_thread.join(timeout=2.0)
-            assert not writer_thread.is_alive(), (
-                "writer blocked because splice did not drain the reader"
-            )
-
-            assert 0 <= bytes_pumped < total_bytes, (
-                "expected partial transfer count due to broken pipe"
-            )
+def _test_runner_thread_ids() -> set[int]:
+    """Return the identities of threads active in the test runner."""
+    return {
+        thread.ident for thread in threading.enumerate() if thread.ident is not None
+    }

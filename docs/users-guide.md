@@ -1507,12 +1507,25 @@ broken pipe and keep writing. When completion must be bounded whatever the
 producer does, pass a pipeline `timeout` so the run ends with `TimeoutExpired`
 instead of waiting on that stage.
 
-The bounded drain and the reader close belong to the pure-Python pump. A hop
-that declines the Rust backend, and every hop of a Python-backend pipeline, use
-it, so the behaviour is the same whichever reason selected it. A successful
-native Rust hand-off does not: its transfer loop has no bounded post-close
-window to expire, so a producer that never stops writing keeps that hop busy
-for as long as it writes.
+The bounded drain and the reader release apply to every hop, whichever backend
+carries it. A hop that declines the Rust backend, every hop of a Python-backend
+pipeline, and a successful native Rust hand-off all settle an early downstream
+close the same way: the bounded window runs against the upstream reader, and
+when it expires Cuprum attempts to close the reader transport. A producer that
+never stops writing therefore reaches the same bounded window under either
+backend, rather than running until the pipeline's own deadline on one of them.
+Release remains best-effort on both backends: a transport that is absent or
+already closing, a close that fails, or a producer that ignores the broken pipe
+still leaves a pipeline `timeout` as the bound of last resort.
+
+Because a forced close can be the reason a pipeline fails, Cuprum reports it at
+`WARNING` on the `cuprum._streams_pump` logger rather than leaving it to debug
+output. `stream_reader_released` means the transport was closed and the
+producer should meet a broken pipe; `stream_reader_release_skipped` means the
+reader had no transport to close or was already closing, so nothing was
+released. Each record names `cuprum_operation`, the `cuprum_timeout_s` window,
+and the `cuprum_discarded_bytes` the window absorbed. No payload, path, or file
+descriptor is logged.
 
 ## Run commands concurrently
 
@@ -4094,16 +4107,16 @@ the returned registration as a context manager or call its `detach()` method.
 Registrations are context-local, like the policy registrations in
 [Apply a policy](#apply-a-policy).
 
-| Channel               | Register with                    | Reports                                                                                                                                             | Ready-made metrics hook                                             |
-| --------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Execution lifecycle   | `sh.observe(hook)`               | An `ExecEvent` per phase; see [Structured execution events](#structured-execution-events)                                                           | `MetricsHook` in `cuprum.adapters.metrics_adapter`                  |
-| Control operations    | `observe_control(hook)`          | A `ControlEvent` per `signal()`, `terminate()`, or `kill()` on a `RunningCommand`                                                                   | `control_metrics_hook` in `cuprum.adapters.control_metrics`         |
-| Capture outcomes      | `observe_capture(hook)`          | A `CaptureEvent` when a bound discards bytes or a spill file moves or fails; see [Bounded capture](#bounded-capture)                                | Not applicable                                                      |
-| Echo fallbacks        | `observe_echo(hook)`             | An `EchoEvent` when echo truncates a line, a sink fails, or bounded delivery drops or abandons output                                               | `EchoMetricsHook` in `cuprum.adapters.echo_metrics`                 |
-| Line-stream lifecycle | `observe_line_stream(hook)`      | A `LineStreamEvent` as a `SafeCmd.lines()` stream spawns, saturates, tears down, or ends                                                            | `line_stream_metrics_hook` in `cuprum.adapters.line_stream_metrics` |
-| Stream operations     | `observe_stream_operation(hook)` | A `StreamOperationEvent` per completed drain or transfer; see [Aggregate Python stream-operation events](#aggregate-python-stream-operation-events) | `stream_operation_metrics_hook` in `cuprum.adapters.stream_metrics` |
-| Rust-pump routing     | `observe_pump(hook)`             | A `PumpEvent` per routing decision; see [Counting pump routing decisions](#counting-pump-routing-decisions)                                         | `PumpMetricsHook` in `cuprum.adapters.pump_metrics`                 |
-| Rust-pump hop spans   | `observe_pump_span(tracer)`      | A span per native hop; see [Rust-pump executor-hop spans](#rust-pump-executor-hop-spans)                                                            | Not applicable                                                      |
+| Channel               | Register with                    | Reports                                                                                                                                                                 | Ready-made metrics hook                                             |
+| --------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Execution lifecycle   | `sh.observe(hook)`               | An `ExecEvent` per phase; see [Structured execution events](#structured-execution-events)                                                                               | `MetricsHook` in `cuprum.adapters.metrics_adapter`                  |
+| Control operations    | `observe_control(hook)`          | A `ControlEvent` per `signal()`, `terminate()`, or `kill()` on a `RunningCommand`                                                                                       | `control_metrics_hook` in `cuprum.adapters.control_metrics`         |
+| Capture outcomes      | `observe_capture(hook)`          | A `CaptureEvent` when a bound discards bytes or a spill file moves or fails; see [Bounded capture](#bounded-capture)                                                    | Not applicable                                                      |
+| Echo fallbacks        | `observe_echo(hook)`             | An `EchoEvent` when echo truncates a line, a sink fails, or bounded delivery drops or abandons output                                                                   | `EchoMetricsHook` in `cuprum.adapters.echo_metrics`                 |
+| Line-stream lifecycle | `observe_line_stream(hook)`      | A `LineStreamEvent` as a `SafeCmd.lines()` stream spawns, saturates, tears down, or ends                                                                                | `line_stream_metrics_hook` in `cuprum.adapters.line_stream_metrics` |
+| Stream operations     | `observe_stream_operation(hook)` | A `StreamOperationEvent` per completed drain, transfer, or native-hop settle; see [Aggregate Python stream-operation events](#aggregate-python-stream-operation-events) | `stream_operation_metrics_hook` in `cuprum.adapters.stream_metrics` |
+| Rust-pump routing     | `observe_pump(hook)`             | A `PumpEvent` per routing decision; see [Counting pump routing decisions](#counting-pump-routing-decisions)                                                             | `PumpMetricsHook` in `cuprum.adapters.pump_metrics`                 |
+| Rust-pump hop spans   | `observe_pump_span(tracer)`      | A span per native hop; see [Rust-pump executor-hop spans](#rust-pump-executor-hop-spans)                                                                                | Not applicable                                                      |
 
 _Table 10: Observation channels and their metrics adapters._
 
@@ -5180,13 +5193,19 @@ with observe_stream_operation(stream_operation_metrics_hook(metrics)):
 assert metrics.counters["cuprum_stream_operation_bytes_total"] > 0
 ```
 
-One `StreamOperationEvent` is emitted when each completed stream drain or
-pipeline transfer finishes. It reports aggregate `bytes_consumed`, completed
-`read_operations` (including EOF), and monotonic `duration_s`. Its closed
-`operation` values are `stream_drain` and `pipeline_transfer`; its closed
-`outcome` values are `eof`, `cancelled`, `failed`, `downstream_closed`, and
+One `StreamOperationEvent` is emitted when each completed stream drain,
+pipeline transfer, or native-hop settle finishes. It reports aggregate
+`bytes_consumed`, completed `read_operations` (including EOF), and monotonic
+`duration_s`. Its closed `operation` values are `stream_drain`,
+`pipeline_transfer`, and `native_hop_settle`; its closed `outcome` values are
+`eof`, `cancelled`, `failed`, `downstream_closed`, and
 `post_close_drain_timeout`. No event is emitted per read or per chunk, and no
 payload is included.
+
+`native_hop_settle` covers only the bounded post-close window a Rust-backed hop
+runs after its worker has settled, because the worker wrote that hop's bytes
+and the coordinator does not own the transfer. Its `bytes_consumed` counts what
+the window itself read, not the transfer.
 
 Observer failures are best-effort and do not alter stream execution. `exec_id`
 is present only when an existing pipeline-stage correlation context safely
@@ -5790,10 +5809,14 @@ An I/O failure while transferring raises `OSError`. When the failure came from
 the operating system, the exception carries its own code — `errno` on POSIX
 platforms, `winerror` on Windows — so branch on those attributes rather than on
 the message text, which is not a stable interface. Expected broken-pipe
-conditions do not surface at all: the pump treats a closed downstream as the
-end of the transfer, swallows the condition, and keeps draining the reader so
-the upstream process does not block on a full pipe buffer. A broken downstream
-is therefore not reported as an error.
+conditions do not surface at all: the standalone `rust_pump_stream` treats a
+closed downstream as non-fatal, swallows the broken-pipe condition, and keeps
+draining the reader so the upstream process does not block on a full pipe
+buffer. A pipeline hop instead uses the stopping pipeline entry point: it ends
+at the downstream close, and its coordinator runs the bounded window before
+releasing the reader, as described under
+[When a stage stops reading early](#when-a-stage-stops-reading-early). A broken
+downstream is therefore not reported as an error on either path.
 
 ### Stream telemetry in profiling reports
 
@@ -5807,10 +5830,10 @@ production run. Two keys carry it:
   combining the telemetry of every completed sample in the sweep.
 
 Both use the same shape: a `groups` mapping keyed first by the closed operation
-(`stream_drain` or `pipeline_transfer`) and then by the closed outcome (`eof`,
-`cancelled`, `failed`, `downstream_closed`, or `post_close_drain_timeout`),
-plus a `totals` group summed over every group present. Each group carries four
-aggregate fields, and nothing else:
+(`stream_drain`, `pipeline_transfer`, or `native_hop_settle`) and then by the
+closed outcome (`eof`, `cancelled`, `failed`, `downstream_closed`, or
+`post_close_drain_timeout`), plus a `totals` group summed over every group
+present. Each group carries four aggregate fields, and nothing else:
 
 | Field              | Type    | Meaning                                                          |
 | ------------------ | ------- | ---------------------------------------------------------------- |
@@ -5821,13 +5844,15 @@ aggregate fields, and nothing else:
 
 _Table 12: Aggregate fields of each `stream_telemetry` group._
 
-The telemetry observes only the pure-Python drain and pipeline-transfer paths. A
-`pipeline_transfer` group may therefore be absent when the Rust backend
-handles a pipeline hop: the pure-Python path did not run, so an absent group is
-not a failure. No per-read or per-chunk telemetry is emitted, and the telemetry
-does not change stream read behaviour or read-size and line-ending handling.
-These artefacts are profiling output rather than production telemetry; the
-opt-in production channel is
+The telemetry observes every completed stream-operation event, including the
+bounded post-close settle that follows a native Rust pipeline hop. A
+`pipeline_transfer` group may therefore be absent when the Rust backend handles
+a pipeline hop, and a `native_hop_settle` group appears only when that settle
+runs: an absent group means the path did not run, so it is not a failure. No
+per-read or per-chunk telemetry is emitted, and the telemetry does not change
+stream read behaviour or read-size and line-ending handling. These artefacts
+are profiling output rather than production telemetry; the opt-in production
+channel is
 [aggregate Python stream-operation events](#aggregate-python-stream-operation-events).
 
 ### Rust-pump executor-hop spans
@@ -5877,6 +5902,8 @@ values:
 | `blocking_mode_unavailable` | the descriptors could not be switched to the blocking mode the pump requires                                                                      |
 | `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be opened or duplicated — for example, it had closed, or the process ran out of descriptors |
 | `platform_unsupported`      | Windows Proactor pipes use overlapped handles that synchronous Rust I/O cannot safely use                                                         |
+| `pipeline_pump_unavailable` | the installed extension has no private pipeline entry point, so the hop falls back to the Python pump to stop at a downstream close               |
+| `native_load_failed`        | the native extension could not be imported, so the hop falls back to the Python pump rather than treating a broken installation as an older wheel |
 
 _Table 13: Reasons an inter-stage hop declines the Rust pump._
 
@@ -6180,11 +6207,12 @@ The `outcome` label on `cuprum_rust_pump_handoff_total` is closed to exactly
 `hold_observer_shutdown`, `submission_abandoned`,
 `executor_submission_rejected`, `native_load_failed`,
 `buffer_validation_failed`, `platform_writer_transfer_failed`,
-`native_io_failed`, `duplicate_writer_failed`, `reader_preparation_failed`, and
-`windows_raw_handle_rejected`. The last value represents the deliberate Windows
-raw-handle rejection exposed by the Python shim. `outcome` is the only label on
-this counter. Descriptor numbers, Windows handle values, errno values,
-exception types, exception messages, and tracebacks never become metric labels.
+`native_io_failed`, `duplicate_writer_failed`, `reader_preparation_failed`,
+`prefix_downstream_closed`, and `windows_raw_handle_rejected`. The last value
+represents the deliberate Windows raw-handle rejection exposed by the Python
+shim. `outcome` is the only label on this counter. Descriptor numbers, Windows
+handle values, errno values, exception types, exception messages, and
+tracebacks never become metric labels.
 
 The `reason` label takes exactly the values in Table 13, plus `unknown`, and
 nothing else. Table 13's values are published as the `RustPumpDeclineReason`

@@ -44,7 +44,10 @@ while not start.exists():
     time.sleep(0.01)
 fd = backend.open_lock_file(path)
 backend.append_holder(fd, ["uv"])
-done.write_text(str(os.getpid()), encoding="utf-8")
+# The parent treats existence as readiness, so publish only a complete PID.
+pending = done.with_suffix(".tmp")
+pending.write_text(str(os.getpid()), encoding="utf-8")
+pending.replace(done)
 deadline = time.monotonic() + 10
 while not release.exists():
     if time.monotonic() > deadline:

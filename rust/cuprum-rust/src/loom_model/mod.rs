@@ -49,7 +49,7 @@ impl std::error::Error for ModelError {}
 pub enum NativeOutcome {
     /// The synchronous Rust pump reaches end of input normally.
     Succeeded,
-    /// Downstream closes early, so the pump drains the reader without writing.
+    /// Downstream closes early, so the pump stops without writing.
     DownstreamClosed,
     /// The native operation returns a terminal error.
     Failed,

@@ -15,11 +15,25 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+    resolve_pipeline_pump_backend,
+)
+from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
+    _assert_fds_closed,
     _nonblocking_pipe_pair,
+    _record_acquired_worker_fds,
     _run_with_inline_executor,
     clear_backend_caches,
 )
+from cuprum.unittests._pump_stream_dispatch_transport_support import _FdTransport
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -37,12 +51,20 @@ class _DrainBaseException(BaseException):
     """Sentinel error used to verify non-``Exception`` drain cleanup."""
 
 
+class _TransportBackedReader:
+    """Reader double exposing a pause-recording transport."""
+
+    def __init__(self, transport: _FdTransport) -> None:
+        """Attach the recording transport."""
+        self.transport = transport
+
+
 def _install_recording_native_failure(
     monkeypatch: pytest.MonkeyPatch,
     call_order: list[str],
     close_writer: mock.AsyncMock,
-) -> None:
-    """Install native-pump failure doubles that record cleanup ordering."""
+) -> PipelinePumpBackend:
+    """Install native-pump failure doubles and return their backend."""
 
     def pause_reader(
         reader: asyncio.StreamReader,
@@ -96,9 +118,7 @@ def _install_recording_native_failure(
     )
     monkeypatch.setattr(_pipeline_streams, "_close_stream_writer", close_writer)
 
-    import cuprum._streams_rs as streams_rs
-
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", fail_rust_pump)
+    return pipeline_pump_backend(fail_rust_pump)
 
 
 class _NativeLoadFailureExecutor:
@@ -168,12 +188,18 @@ class TestRustPumpFailures:
         with pytest.raises(_DrainBaseException, match=_DRAIN_FAILURE_MESSAGE):
             asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=_pipeline_streams._RustPumpHandoff(
                         reader_fd=1,
                         writer_fd=2,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
                     ),
                 )
             )
@@ -195,7 +221,9 @@ class TestRustPumpFailures:
         """
         call_order: list[str] = []
         close_writer = mock.AsyncMock()
-        _install_recording_native_failure(monkeypatch, call_order, close_writer)
+        backend = _install_recording_native_failure(
+            monkeypatch, call_order, close_writer
+        )
 
         with _nonblocking_pipe_pair() as (
             read_fd,
@@ -208,12 +236,16 @@ class TestRustPumpFailures:
                 asyncio.run(
                     _run_with_inline_executor(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=SETTLED_READER,
                             writer=None,
                             handoff=_pipeline_streams._RustPumpHandoff(
                                 reader_fd=read_fd,
                                 writer_fd=write_fd,
                                 cleanup_grace_s=0.5,
+                            ),
+                            dispatch=make_pump_dispatch_plan(
+                                pipeline_backend=backend,
+                                dependencies=_PumpStreamDispatchDependencies(),
                             ),
                         )
                     )
@@ -235,29 +267,16 @@ class TestRustPumpFailures:
         # test_fatal_handoff_failure_closes_the_writer_transport.
         close_writer.assert_awaited_once_with(None)
 
-    def test_run_rust_pump_closes_duplicate_after_native_load_failure(
+    def test_run_rust_pump_rolls_back_after_native_load_failure(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A native-load failure should close every state and native duplicate."""
-        duplicated_fds: list[int] = []
-        original_dup = os.dup
-
-        def record_dup(fd: int) -> int:
-            """Duplicate an FD while retaining its value for the assertion."""
-            duplicate = original_dup(fd)
-            duplicated_fds.append(duplicate)
-            return duplicate
-
-        monkeypatch.setattr(os, "dup", record_dup)
-
-        import cuprum._streams_rs as streams_rs
+        """A native-load failure must close descriptors and restore state."""
+        acquired_fds = _record_acquired_worker_fds(monkeypatch)
 
         def fail_native_load() -> object:
             """Model an unavailable native extension import."""
             raise ImportError(_NATIVE_LOAD_FAILURE_MESSAGE)
-
-        monkeypatch.setattr(streams_rs, "_load_native", fail_native_load)
 
         with _nonblocking_pipe_pair() as (
             read_fd,
@@ -266,24 +285,44 @@ class TestRustPumpFailures:
             write_fd,
         ):
             del read_write_fd, write_read_fd
+            transport = _FdTransport(read_fd)
+            reader = typ.cast(
+                "asyncio.StreamReader",
+                _TransportBackedReader(transport),
+            )
             with pytest.raises(ImportError, match=_NATIVE_LOAD_FAILURE_MESSAGE):
                 asyncio.run(
                     _run_with_native_load_failure(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=reader,
                             writer=None,
                             handoff=_pipeline_streams._RustPumpHandoff(
                                 reader_fd=read_fd,
                                 writer_fd=write_fd,
                                 cleanup_grace_s=0.5,
                             ),
+                            dispatch=make_pump_dispatch_plan(
+                                pipeline_backend=resolve_pipeline_pump_backend(
+                                    native_loader=fail_native_load
+                                ),
+                                dependencies=_PumpStreamDispatchDependencies(),
+                            ),
                         )
                     )
                 )
 
-            assert duplicated_fds, (
-                "native pumping should create state and native duplicates"
+            assert len(acquired_fds) == 2, (
+                "the hand-off must acquire the reader and writer descriptors"
             )
-            for duplicated_fd in duplicated_fds:
-                with pytest.raises(OSError, match="Bad file descriptor"):
-                    os.fstat(duplicated_fd)
+            _assert_fds_closed(acquired_fds)
+            assert not os.get_blocking(read_fd), (
+                "native-load rollback must restore the reader's blocking mode"
+            )
+            assert not os.get_blocking(write_fd), (
+                "native-load rollback must restore the writer's blocking mode"
+            )
+
+        assert transport.pause_calls == 1, "the reader must be paused once"
+        assert transport.resume_calls == 1, (
+            "native-load rollback must resume the paused reader exactly once"
+        )

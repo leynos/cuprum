@@ -424,18 +424,17 @@ because they require real descriptors or pipes:
   `allocation_failure_inside_the_pump_span_keeps_its_context`,
   `classify_write_reports_a_completed_write`,
   `classify_write_propagates_a_fatal_error`, and
-  `pump_drains_the_reader_after_the_writer_breaks`.
+  `pump_stops_the_reader_after_the_writer_breaks`.
 - `test_support_tests.rs`: `dup_as_file_preserves_the_original_owner`,
   `write_all_to_returns_an_error_for_a_pipe_read_end`, and
   `read_all_from_returns_an_error_for_a_pipe_write_end`.
 
-The four real-descriptor splice tests,
+The three real-descriptor splice tests,
 `splice_transfers_all_bytes_between_pipes`,
-`unsupported_descriptors_signal_fallback`,
-`broken_pipe_drains_reader_and_reports_transferred_bytes`, and
-`drain_reader_consumes_to_eof`, are excluded because Miri has no unshimmed
-`libc::splice` support. PyO3/CPython remains excluded at the `cuprum-rust`
-boundary; `cuprum-streams` contains no PyO3 tests.
+`unsupported_descriptors_signal_fallback`, and
+`broken_pipe_stops_reader_and_reports_the_close`, are excluded because Miri has
+no unshimmed `libc::splice` support. PyO3/CPython remains excluded at the
+`cuprum-rust` boundary; `cuprum-streams` contains no PyO3 tests.
 
 The correspondence test in `scripts/tests/test_boundary_proof_render.py` checks
 that the rendered proof bodies still match the production kernels. The current
@@ -685,6 +684,13 @@ spike between samples. The earlier 13-identity dispatch `47118085439` used the
 five-second default and recorded no samples; these two runs supersede it.
 
 Table 5. Current 13-identity supervised Kani measurements.
+
+The harness names recorded in Tables 4 and 5 are those reported at the measured
+commits. `closed_writer_drains_without_writing` and `loop_stops_exactly_on_eof`
+were later renamed to `closed_writer_stops_without_writing` and
+`loop_stops_on_eof_or_a_downstream_close`; the live inventory is
+`tools/kani/HARNESSES`, and each candidate's own `make boundary-kani` report is
+the evidence for that candidate.
 
 | Harness                                                                                | Run 47137505016 (0.1 s)                     | Run 47138570802 (0.1 s)                     |
 | -------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------- |

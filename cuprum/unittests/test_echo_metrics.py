@@ -29,7 +29,7 @@ from cuprum.echo_events import (
     EchoStream,
 )
 from cuprum.echo_observation import observe_echo
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

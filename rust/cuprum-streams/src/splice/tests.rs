@@ -1,6 +1,6 @@
-//! Behavioural tests for the unified splice loop and the EINTR-correct
-//! drain: full transfer between pipes, fallback signalling for
-//! unsupported descriptor types, and broken-pipe draining.
+//! Behavioural tests for the unified splice loop and its EINTR-correct retry:
+//! full transfer between pipes, fallback signalling for unsupported descriptor
+//! types, and a downstream close that stops the transfer rather than draining.
 
 use std::io;
 #[cfg(not(miri))]
@@ -13,12 +13,16 @@ use rstest::rstest;
 #[cfg(not(miri))]
 use tempfile::NamedTempFile;
 
+#[cfg(not(miri))]
+use super::try_splice_pump;
 use super::{accumulate_splices, splice_once_with};
 #[cfg(not(miri))]
-use super::{drain_reader, try_splice_pump};
-#[cfg(not(miri))]
-use crate::test_support::{make_pipe, read_all_from, write_all_to};
-use crate::{errors::PumpError, test_support::unwrap_ok};
+use crate::test_support::{make_pipe, read_all_from, run_pump_with_open_writer, write_all_to};
+use crate::{
+    errors::{PumpError, PumpSummary},
+    pump_machine::TransferMode,
+    test_support::unwrap_ok,
+};
 
 /// A connected `pipe(2)` pair: `(read_end, write_end)`.
 #[cfg(not(miri))]
@@ -58,13 +62,20 @@ fn splice_transfers_all_bytes_between_pipes(
     unwrap_ok(write_all_to(&source_write, payload));
     drop(source_write); // EOF for the splice loop.
 
-    let outcome = try_splice_pump(&source_read, &sink_write, 4096);
+    let outcome = try_splice_pump(&source_read, &sink_write, 4096, TransferMode::StopAtClose);
     drop(sink_write); // EOF for the verification read.
 
     let expected_len = unwrap_ok(u64::try_from(payload.len()));
     match outcome {
-        Some(Ok(transferred)) => {
-            assert_eq!(transferred, expected_len);
+        Some(Ok(summary)) => {
+            assert_eq!(
+                summary,
+                PumpSummary {
+                    bytes_written: expected_len,
+                    downstream_closed: false,
+                },
+                "a clean EOF transfer must count every byte and report no close",
+            );
         }
         other => panic!("expected Some(Ok(_)) from pipe splice, got {other:?}"),
     }
@@ -92,21 +103,22 @@ fn unsupported_descriptors_signal_fallback() {
 
     // Two regular files cannot splice; the first call must signal the
     // read/write fallback rather than erroring.
-    let outcome = try_splice_pump(&reader, &writer, 4096);
+    let outcome = try_splice_pump(&reader, &writer, 4096, TransferMode::StopAtClose);
     assert!(
         outcome.is_none(),
         "expected fallback signal, got {outcome:?}"
     );
 }
 
-/// A broken sink drains the source and reports zero delivered bytes.
+/// A broken sink stops the transfer, reports zero delivered bytes, and leaves
+/// the source readable so the caller can release it.
 #[rstest]
 #[cfg_attr(
     miri,
     ignore = "Miri cannot execute unshimmed libc::splice on real descriptors"
 )]
 #[cfg(not(miri))]
-fn broken_pipe_drains_reader_and_reports_transferred_bytes(
+fn broken_pipe_stops_reader_and_reports_the_close(
     #[from(pipe)] source_result: io::Result<PipePair>,
     #[from(pipe)] sink_result: io::Result<PipePair>,
 ) {
@@ -115,40 +127,43 @@ fn broken_pipe_drains_reader_and_reports_transferred_bytes(
     let payload = b"bytes that can no longer be delivered";
 
     unwrap_ok(write_all_to(&source_write, payload));
-    drop(source_write);
+    // Keep the source's write end open: the pump must stop on the broken sink,
+    // not because the source reached EOF.
     drop(sink_read); // Break the downstream pipe before pumping.
 
-    let outcome = try_splice_pump(&source_read, &sink_write, 4096);
-    match outcome {
-        Some(Ok(0)) => {}
-        other => panic!("expected Some(Ok(0)) after broken pipe, got {other:?}"),
-    }
+    let ((splice_outcome, returned_source_read), returned_source_write) =
+        run_pump_with_open_writer(source_write, move || {
+            let pump_outcome =
+                try_splice_pump(&source_read, &sink_write, 4096, TransferMode::StopAtClose);
+            (pump_outcome, source_read)
+        });
+    let summary = match splice_outcome {
+        Some(Ok(summary)) => summary,
+        other => panic!("expected Some(Ok(summary)) after a broken pipe, got {other:?}"),
+    };
 
-    // The drain must have consumed the source to EOF so upstream writers
-    // cannot block on a full pipe buffer.
-    let leftover = unwrap_ok(read_all_from(&source_read));
-    assert!(
-        leftover.is_empty(),
-        "reader must be drained, got {leftover:?}"
+    assert_eq!(
+        summary,
+        PumpSummary {
+            bytes_written: 0,
+            downstream_closed: true,
+        },
+        "a broken sink must be reported as a downstream close with no bytes delivered",
     );
-}
 
-/// Draining a reader consumes all pending bytes through EOF.
-#[rstest]
-#[cfg_attr(
-    miri,
-    ignore = "Miri cannot execute unshimmed libc::splice on real descriptors"
-)]
-#[cfg(not(miri))]
-fn drain_reader_consumes_to_eof(#[from(pipe)] pipe_result: io::Result<PipePair>) {
-    let (read_end, write_end) = unwrap_ok(pipe_result);
-    unwrap_ok(write_all_to(&write_end, b"residual data"));
-    drop(write_end);
-
-    unwrap_ok(drain_reader(cuprum_native_io::borrow(&read_end), 8));
-
-    let leftover = unwrap_ok(read_all_from(&read_end));
-    assert!(leftover.is_empty(), "drain must consume the pipe to EOF");
+    // The pump must NOT have drained the source: the payload, or the tail of
+    // it after the one failing splice, is still there for the caller to
+    // release the reader against. Close the source's write end first, or
+    // reading to EOF would block on a pipe that still has a writer alive.
+    drop(returned_source_write);
+    let leftover = unwrap_ok(read_all_from(&returned_source_read));
+    assert!(
+        !leftover.is_empty() && payload.ends_with(&leftover),
+        "the pump must stop short of end of input, leaving the unread tail; leftover {} bytes of \
+         a {}-byte payload",
+        leftover.len(),
+        payload.len(),
+    );
 }
 
 #[rstest]
@@ -235,9 +250,10 @@ proptest! {
     #![proptest_config(crate::miri_proptest_config())]
 
     /// The unified loop sums every `Ok(n)` before the terminal outcome,
-    /// drains exactly on a broken pipe, and propagates a fatal error
-    /// without draining. Covers the `Ok(0)` / `Ok(n)` / non-fatal / fatal
-    /// transitions the production loop feeds from `splice_once`.
+    /// reports a broken pipe as a downstream close with the bytes so far,
+    /// and propagates a fatal error. Covers the `Ok(0)` / `Ok(n)` /
+    /// non-fatal / fatal transitions the production loop feeds from
+    /// `splice_once`.
     #[test]
     fn accumulate_splices_sums_until_terminal(
         chunks in prop::collection::vec(1_u16..4096, 0..32),
@@ -261,44 +277,41 @@ proptest! {
 
         let mut remaining = outcomes.into_iter();
         let first = remaining.next().unwrap_or(Ok(0));
-        let mut drained = 0_u32;
 
-        let result = accumulate_splices(
-            first,
-            || remaining.next().unwrap_or(Ok(0)),
-            || {
-                drained = drained.saturating_add(1);
-                Ok(())
-            },
-        );
+        let result = accumulate_splices(first, || remaining.next().unwrap_or(Ok(0)), TransferMode::StopAtClose, || Ok(()));
 
         let expected_total: u64 = chunks.iter().map(|&n| u64::from(n)).sum();
         match terminal {
-            Terminal::Eof => {
-                prop_assert_eq!(drained, 0);
-                match result {
-                    Ok(total) => prop_assert_eq!(total, expected_total),
-                    Err(err) => prop_assert!(false, "unexpected error: {err:?}"),
+            Terminal::Eof => match result {
+                Ok(summary) => prop_assert_eq!(
+                    summary,
+                    PumpSummary {
+                        bytes_written: expected_total,
+                        downstream_closed: false,
+                    },
+                    "EOF must count every byte and report no downstream close",
+                ),
+                Err(err) => prop_assert!(false, "unexpected error: {err:?}"),
+            },
+            Terminal::BrokenPipe => match result {
+                Ok(summary) => prop_assert_eq!(
+                    summary,
+                    PumpSummary {
+                        bytes_written: expected_total,
+                        downstream_closed: true,
+                    },
+                    "a broken pipe must count the bytes so far and report the close",
+                ),
+                Err(err) => prop_assert!(false, "unexpected error: {err:?}"),
+            },
+            Terminal::Fatal => match result {
+                Err(PumpError::Io(io_err)) => {
+                    prop_assert_eq!(io_err.kind(), io::ErrorKind::PermissionDenied);
                 }
-            }
-            Terminal::BrokenPipe => {
-                prop_assert_eq!(drained, 1);
-                match result {
-                    Ok(total) => prop_assert_eq!(total, expected_total),
-                    Err(err) => prop_assert!(false, "unexpected error: {err:?}"),
+                other => {
+                    prop_assert!(false, "expected propagated PermissionDenied, got {other:?}");
                 }
-            }
-            Terminal::Fatal => {
-                prop_assert_eq!(drained, 0);
-                match result {
-                    Err(PumpError::Io(io_err)) => {
-                        prop_assert_eq!(io_err.kind(), io::ErrorKind::PermissionDenied);
-                    }
-                    other => {
-                        prop_assert!(false, "expected propagated PermissionDenied, got {other:?}");
-                    }
-                }
-            }
+            },
         }
     }
 }
@@ -313,7 +326,12 @@ fn accumulate_splices_reports_length_overflow() {
     let mut remaining = outcomes.into_iter();
     let first = remaining.next().unwrap_or(Ok(0));
 
-    let result = accumulate_splices(first, || remaining.next().unwrap_or(Ok(0)), || Ok(()));
+    let result = accumulate_splices(
+        first,
+        || remaining.next().unwrap_or(Ok(0)),
+        TransferMode::StopAtClose,
+        || Ok(()),
+    );
 
     assert!(
         matches!(result, Err(PumpError::LengthOverflow)),

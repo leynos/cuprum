@@ -1,9 +1,12 @@
 # Behavioural coverage for the public Unix stream entry points.
 #
-# Every scenario drives `pump_stream` or `consume_stream` directly over real
-# pipe descriptors, so the ownership contract those entry points carry — the
-# writer is consumed and closed on every exit, the borrowed reader stays open —
-# is exercised composed rather than through a crate-private seam.
+# Every scenario drives `pump_stream`, `pump_pipeline_stream` or
+# `consume_stream` directly over real pipe descriptors, so the ownership
+# contract those entry points carry — the writer is consumed and closed on
+# every exit, the borrowed reader stays open — is exercised composed rather
+# than through a crate-private seam. The two pump entry points differ only in
+# what they do after a downstream close: `pump_stream` drains the source, and
+# `pump_pipeline_stream` stops and reports it.
 #
 # The grammar here is deliberately narrow: `scenario_guard` parses this file
 # and fails closed on outlines, examples, rules, tables, doc strings and
@@ -52,7 +55,15 @@ Feature: Public Unix stream entry points
     When the public consume runs with buffer size 1
     Then the consume output equals the decoded payload
 
-  Scenario: Pump drains the reader after the destination hangs up
+  Scenario: Pipeline pump stops when the destination hangs up
+    Given a source pipe preloaded with the hangup payload
+    And a sink pipe whose reader is closed
+    When the public pipeline pump runs with buffer size 8
+    Then the pump reports nothing transferred
+    And the pump reported a downstream close
+    And the pump stopped before draining the source
+
+  Scenario: Drain pump consumes the source when the destination hangs up
     Given a source pipe preloaded with the hangup payload
     And a sink pipe whose reader is closed
     When the public pump runs with buffer size 8

@@ -46,7 +46,7 @@ from cuprum.capture_policy import FullCapture
 from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
 from cuprum.echo_observation import observe_echo
 from cuprum.sh import CommandResult, ExecutionContext, RunOutputOptions
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from tests.helpers.catalogue import python_builder as build_python_builder
 
 if typ.TYPE_CHECKING:

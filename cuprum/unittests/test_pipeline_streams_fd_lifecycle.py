@@ -16,8 +16,16 @@ import typing as typ
 import pytest
 
 from cuprum import _pipeline_stream_fds, _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum.pump_events import RustPumpDeclineReason
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
+from cuprum.unittests._pump_fd_test_support import owned_fds
 
 
 @pytest.mark.parametrize("fault_error", [OSError, ValueError])
@@ -86,10 +94,18 @@ def test_run_rust_pump_falls_back_and_resumes_when_blocking_fails(
                     writer_fd=writer_fd,
                     cleanup_grace_s=0.5,
                 ),
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=PipelinePumpBackend(
+                        PipelinePumpAvailability.ABSENT
+                    ),
+                    dependencies=_PumpStreamDispatchDependencies(),
+                ),
             )
         )
 
-    assert handled is False, "a blocking-toggle failure must fall back to Python"
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
+        "a blocking-toggle failure must fall back to Python"
+    )
     assert resume_calls["count"] == 1, "the reader must be resumed on fallback"
 
 
@@ -125,10 +141,18 @@ def test_pump_over_raw_fds_falls_back_when_pause_fails(
                     writer_fd=writer_fd,
                     cleanup_grace_s=0.5,
                 ),
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=PipelinePumpBackend(
+                        PipelinePumpAvailability.ABSENT
+                    ),
+                    dependencies=_PumpStreamDispatchDependencies(),
+                ),
             )
         )
 
-    assert handled is False, "a failed pause must report the Python-fallback signal"
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
+        "a failed pause must report the Python-fallback signal"
+    )
     assert engaged["count"] == 0, (
         "a failed pause must return before engaging blocking mode"
     )

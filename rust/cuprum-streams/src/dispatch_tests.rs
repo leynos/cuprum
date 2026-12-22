@@ -1,8 +1,8 @@
 //! Linux dispatcher tests for `pump_stream`'s transfer-strategy choice.
 //!
-//! `pump_stream_files` is the only place that decides whether a pump splices
-//! or runs the read/write loop, and each strategy already has tests of its
-//! own. These tests enter through the public [`crate::pump_stream`] so the
+//! `transfer::pump_stream_files` is the only place that decides whether a pump
+//! splices or runs the read/write loop, and each strategy already has tests of
+//! its own. These tests enter through the public [`crate::pump_stream`] so the
 //! decision itself is under test: the selected strategy must leave its own
 //! trace and the strategy not selected must leave none. A byte count alone
 //! cannot tell the two branches apart, because either delivers the payload.
@@ -22,7 +22,7 @@ use tracing::Level;
 
 use crate::{
     BufferSize,
-    errors::PumpError,
+    errors::{PumpError, PumpSummary},
     pump_stream,
     test_support::{make_pipe, read_all_from, unwrap_ok, write_all_to},
     tracing_capture::{Captured, capture},
@@ -60,8 +60,8 @@ fn buffer_size() -> BufferSize { unwrap_ok(BufferSize::new(65_536)) }
 /// [`capture`] takes a closure with no return value, so the pump's result
 /// travels out through an `Option` the closure fills exactly once.
 fn pump_under_capture(
-    pump: impl FnOnce() -> Result<u64, PumpError>,
-) -> (Result<u64, PumpError>, Captured) {
+    pump: impl FnOnce() -> Result<PumpSummary, PumpError>,
+) -> (Result<PumpSummary, PumpError>, Captured) {
     let mut outcome = None;
     let captured = capture(Level::DEBUG, || {
         outcome = Some(pump());
@@ -121,8 +121,8 @@ fn pipe_pair_pumps_through_splice(
         pump_under_capture(|| pump_stream(&source_read, sink_write, buffer_size()));
 
     match outcome {
-        Ok(total) => assert_eq!(
-            total,
+        Ok(summary) => assert_eq!(
+            summary.bytes_written,
             unwrap_ok(u64::try_from(PAYLOAD.len())),
             "splice must count every payload byte",
         ),
@@ -150,8 +150,8 @@ fn regular_files_pump_through_the_fallback() {
     let (outcome, captured) = pump_under_capture(|| pump_stream(&reader, writer, buffer_size()));
 
     match outcome {
-        Ok(total) => assert_eq!(
-            total,
+        Ok(summary) => assert_eq!(
+            summary.bytes_written,
             unwrap_ok(u64::try_from(PAYLOAD.len())),
             "the fallback must count every payload byte",
         ),
@@ -181,7 +181,10 @@ fn bad_descriptor_propagates_without_the_fallback() {
         pump_under_capture(|| pump_stream(&source_write, sink_write, buffer_size()));
 
     match outcome {
-        Ok(total) => panic!("splice must reject a write-end reader, moved {total} bytes"),
+        Ok(summary) => panic!(
+            "splice must reject a write-end reader, moved {} bytes",
+            summary.bytes_written
+        ),
         Err(PumpError::Io(error)) => assert_eq!(
             error.raw_os_error(),
             Some(libc::EBADF),

@@ -12,9 +12,9 @@ cuprum-native-io::fd_ownership_kani_proofs::repeated_borrows_never_close_the_rea
 cuprum-native-io::kani_proofs::counts_stay_in_bounds
 cuprum-native-io::kani_proofs::production_scope_preserves_reader_and_drops_writer
 cuprum-native-io::kani_proofs::progress_is_exact_or_rejected
-cuprum-streams::pump_machine::kani_proofs::closed_writer_drains_without_writing
+cuprum-streams::pump_machine::kani_proofs::closed_writer_stops_without_writing
 cuprum-streams::pump_machine::kani_proofs::eof_never_writes
-cuprum-streams::pump_machine::kani_proofs::loop_stops_exactly_on_eof
+cuprum-streams::pump_machine::kani_proofs::loop_stops_on_eof_or_a_downstream_close
 cuprum-streams::pump_machine::kani_proofs::total_is_monotonic_across_a_step
 cuprum-streams::pump_machine::kani_proofs::total_stays_monotonic_over_three_steps
 cuprum-streams::pump_machine::kani_proofs::write_counts_bytes_and_latches_by_variant

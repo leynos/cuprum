@@ -27,7 +27,7 @@ from cuprum._idle_heartbeat import (
     _stop_idle_monitor,
 )
 from cuprum.sh import RunOutputOptions
-from cuprum.unittests._rust_pump_test_helpers import ControllableMonotonicClock
+from cuprum.unittests._pump_clock_test_helpers import ControllableMonotonicClock
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

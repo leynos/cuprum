@@ -18,10 +18,8 @@ from pytest_bdd import scenario, then
 
 from cuprum import _rust_backend, sh
 from cuprum._backend import StreamBackend, _check_rust_available, get_stream_backend
-from cuprum._testing import (
-    reset_pump_stream_dispatch_for_testing,
-    set_rust_availability_for_testing,
-)
+from cuprum._testing import set_rust_availability_for_testing
+from cuprum.pump_events import RustPumpHandoffOutcome
 from tests.behaviour._native_pipeline_hand_off import (
     _make_echo_python_pipeline,
     assert_deep_native_pipeline_completes,
@@ -53,12 +51,10 @@ def requires_rust_backend() -> None:
 def reset_stream_dispatch_test_hooks() -> cabc.Iterator[None]:
     """Reset stream-dispatch test hooks before and after each scenario."""
     set_rust_availability_for_testing(is_available=None)
-    reset_pump_stream_dispatch_for_testing()
     _check_rust_available.cache_clear()
     get_stream_backend.cache_clear()
     yield
     set_rust_availability_for_testing(is_available=None)
-    reset_pump_stream_dispatch_for_testing()
     _check_rust_available.cache_clear()
     get_stream_backend.cache_clear()
 
@@ -158,6 +154,34 @@ def test_pipeline_fallback_releases_continuing_producer() -> None:
 
 @scenario(
     "../features/stream_backend_pipeline.feature",
+    "A continuing producer settles under the Python backend",
+)
+def test_pipeline_python_releases_continuing_producer() -> None:
+    """The Python backend settles a producer whose consumer exits early."""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX native hand-off")
+@pytest.mark.usefixtures("requires_rust_backend")
+@scenario(
+    "../features/stream_backend_pipeline.feature",
+    "A continuing producer settles under the Rust backend",
+)
+def test_pipeline_rust_releases_continuing_producer() -> None:
+    """The Rust backend submits native pumping and releases the producer."""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX native hand-off")
+@pytest.mark.usefixtures("requires_rust_backend")
+@scenario(
+    "../features/stream_backend_pipeline.feature",
+    "A continuing producer settles under the auto backend",
+)
+def test_pipeline_auto_releases_continuing_producer() -> None:
+    """AUTO resolves to native pumping and releases the producer."""
+
+
+@scenario(
+    "../features/stream_backend_pipeline.feature",
     "Pipeline raises when Rust is forced but unavailable",
 )
 def test_pipeline_forced_rust_unavailable_error() -> None:
@@ -227,6 +251,60 @@ def then_early_consumer_settles(pipeline_run: _PipelineRun) -> None:
     assert pipeline_run.result.stages[1].exit_code == 0, (
         "the early consumer should exit cleanly, got "
         f"{pipeline_run.result.stages[1].exit_code}"
+    )
+
+
+@then("the native pump is submitted for the hop")
+def then_native_pump_submitted(pipeline_run: _PipelineRun) -> None:
+    """Assert the release path used a real native hand-off.
+
+    Parameters
+    ----------
+    pipeline_run : _PipelineRun
+        The timed run, including observed pump events.
+    """
+    submitted = [
+        event
+        for event in pipeline_run.events
+        if event.phase == "handoff"
+        and event.outcome is RustPumpHandoffOutcome.SUBMITTED
+    ]
+    assert submitted, (
+        "the native regression requires a SUBMITTED hand-off event, got "
+        f"{pipeline_run.events!r}"
+    )
+
+
+@then("the released producer exits with the broken-pipe status")
+def then_released_producer_exits(pipeline_run: _PipelineRun) -> None:
+    """Assert the released producer reported its broken-pipe status.
+
+    Parameters
+    ----------
+    pipeline_run : _PipelineRun
+        The timed run whose first stage is the continuing producer.
+    """
+    assert pipeline_run.result.stages[0].exit_code == 42, (
+        "the released producer should exit with status 42, got "
+        f"{pipeline_run.result.stages[0].exit_code}"
+    )
+
+
+@then("the pipeline reports the producer as its failure")
+def then_pipeline_reports_producer_failure(pipeline_run: _PipelineRun) -> None:
+    """Assert the produced failure is attributed to the producer stage.
+
+    Parameters
+    ----------
+    pipeline_run : _PipelineRun
+        The timed run whose first stage is the continuing producer.
+    """
+    assert pipeline_run.result.ok is False, (
+        "a released producer's non-zero exit must make the pipeline fail"
+    )
+    assert pipeline_run.result.failure_index == 0, (
+        "the continuing producer must be the first failing stage, got "
+        f"{pipeline_run.result.failure_index}"
     )
 
 

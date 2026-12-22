@@ -142,6 +142,7 @@ def _log_native_pump_handoff_failed(
         "executor_submission",
         "reader_preparation",
         "platform_writer_transfer",
+        "native_load",
     ],
     error: BaseException,
 ) -> None:

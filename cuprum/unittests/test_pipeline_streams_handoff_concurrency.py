@@ -33,6 +33,10 @@ from cuprum import (
     _pipeline_stream_native_drain,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_HELD_PAIRS,
     HeldPairCounterRegistry,
@@ -40,12 +44,10 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
-from cuprum.unittests._rust_pump_test_helpers import (
-    RecordingCollector,
-    allow_pause,
-    install_fake_pump,
-)
+from cuprum.unittests._rust_pump_path_test_helpers import allow_pause
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -134,7 +136,7 @@ class _HeldHandoff:
         self.marker = object()
         self.started = asyncio.Event()
         self.gate = asyncio.Event()
-        self.task: asyncio.Task[bool] | None = None
+        self.task: asyncio.Task[_pipeline_streams._RustHopResult] | None = None
         self.worker_fds: tuple[int, int] | None = None
         self.native_fds: tuple[int, int] | None = None
         self.outcomes: list[RustPumpHandoffOutcome] = []
@@ -174,6 +176,7 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
         self._real_duplicate = (
             _pipeline_stream_native_cleanup._duplicate_native_pump_fds
         )
+        self.backend = fake_pump_backend(self._native_pump)
         self._install()
 
     def _install(self) -> None:
@@ -200,7 +203,6 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
         ):
             real = getattr(module, name)
             patch.setattr(module, name, _counted_close(real, self.audit))
-        install_fake_pump(patch, self._native_pump)
 
     async def _drain(
         self,
@@ -259,13 +261,13 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
             self.loop.run_until_complete(operation)
 
     @staticmethod
-    def _task_of(act: _HeldHandoff) -> asyncio.Task[bool]:
+    def _task_of(act: _HeldHandoff) -> asyncio.Task[_pipeline_streams._RustHopResult]:
         """Return the act's task, which every settlement path requires."""
         task = act.task
         assert task is not None, "an act is settled only after it was started"
         return task
 
-    async def _drive(self, act: _HeldHandoff) -> bool:
+    async def _drive(self, act: _HeldHandoff) -> _pipeline_streams._RustHopResult:
         """Drive the real coordinator over the descriptors the act owns."""
         return await _pipeline_streams._pump_over_raw_fds(
             reader=typ.cast("asyncio.StreamReader", act.marker),
@@ -274,6 +276,10 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
                 reader_fd=act.reader_fd,
                 writer_fd=act.writer_fd,
                 cleanup_grace_s=0.5,
+            ),
+            dispatch=make_pump_dispatch_plan(
+                pipeline_backend=self.backend,
+                dependencies=_PumpStreamDispatchDependencies(),
             ),
         )
 
@@ -287,7 +293,9 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
         task = self._task_of(act)
         act.gate.set()
         if not act.drain_fails:
-            assert await task, "the native pump must carry a completed hop"
+            assert await task is _pipeline_streams._RustHopResult.TRANSFERRED, (
+                "the native pump must carry a completed hop"
+            )
             return
         with pytest.raises(RuntimeError, match="buffered drain failed"):
             await task

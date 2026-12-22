@@ -28,7 +28,7 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpDeclineReason
 from cuprum.pump_observation import _emit_pump_event, observe_pump
-from cuprum.unittests._rust_pump_test_helpers import (
+from cuprum.unittests._pump_metrics_test_helpers import (
     RecordingCollector,
     SlottedGaugeCollector,
 )

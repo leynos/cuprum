@@ -1,4 +1,8 @@
-"""Aggregate completion events for pure-Python stream operations."""
+"""Aggregate completion events for completed stream operations.
+
+The operations include pure-Python drains and pipeline transfers, and the
+bounded post-close settle of a native pipeline hop.
+"""
 
 from __future__ import annotations
 
@@ -12,10 +16,18 @@ if typ.TYPE_CHECKING:
 
 
 class StreamOperation(enum.StrEnum):
-    """Closed kinds of completed pure-Python stream operation."""
+    """Closed kinds of completed stream operation.
+
+    ``NATIVE_HOP_SETTLE`` is the post-close window a *native* hop runs after its
+    worker has settled. It is a separate member rather than another
+    ``PIPELINE_TRANSFER`` because the hop's bytes were written by the Rust
+    worker, and only the settle itself is measured here; reporting it as a
+    transfer would understate that transfer and double-count the reader.
+    """
 
     DRAIN = "stream_drain"
     PIPELINE_TRANSFER = "pipeline_transfer"
+    NATIVE_HOP_SETTLE = "native_hop_settle"
 
 
 class StreamOperationOutcome(enum.StrEnum):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import functools
 import os
 import typing as typ
 
@@ -14,10 +15,15 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
-from cuprum._testing import (
-    configure_pump_stream_dispatch_for_testing,
-    set_rust_availability_for_testing,
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
 )
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
+from cuprum._testing import set_rust_availability_for_testing
 from cuprum.unittests._pump_stream_dispatch_support import (
     PumpCallCounts,
     _fake_python_fallback,
@@ -45,7 +51,7 @@ class _ValueErrorRecoveryScenario:
 def _install_value_error_recovery_doubles(
     monkeypatch: pytest.MonkeyPatch,
     scenario: _ValueErrorRecoveryScenario,
-) -> None:
+) -> _PumpStreamDispatchDependencies:
     """Install the test doubles for writer-blocking recovery."""
 
     def pause_reader(
@@ -72,13 +78,6 @@ def _install_value_error_recovery_doubles(
 
     monkeypatch.setattr(_pipeline_streams, "_pause_reader_transport", pause_reader)
     monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", no_drain)
-    monkeypatch.setattr(
-        _pipeline_streams,
-        "_extract_stream_fd",
-        lambda stream: (
-            scenario.read_fd if stream is scenario.reader else scenario.write_fd
-        ),
-    )
 
     def fail_worker_blocking_mode(**_kwargs: object) -> typ.NoReturn:
         """Fail worker-only mode setup with the regression's ValueError."""
@@ -89,12 +88,11 @@ def _install_value_error_recovery_doubles(
         "engage",
         fail_worker_blocking_mode,
     )
-    configure_pump_stream_dispatch_for_testing(
-        python_pump=lambda fallback_reader, fallback_writer: _fake_python_fallback(
-            fallback_reader,
-            fallback_writer,
-            scenario.calls,
-        )
+    return _PumpStreamDispatchDependencies(
+        raw_fd_extractor=lambda stream: (
+            scenario.read_fd if stream is scenario.reader else scenario.write_fd
+        ),
+        python_pump=functools.partial(_fake_python_fallback, calls=scenario.calls),
     )
 
 
@@ -128,12 +126,24 @@ class TestPumpStreamFdRecovery:
                 resume_calls=resume_calls,
                 calls=calls,
             )
-            _install_value_error_recovery_doubles(
+            dependencies = _install_value_error_recovery_doubles(
                 monkeypatch,
                 scenario,
             )
+            backend = PipelinePumpBackend(
+                PipelinePumpAvailability.AVAILABLE,
+                pump=lambda _reader_fd, _writer_fd: (0, False),
+            )
 
-            asyncio.run(_pipeline_streams._pump_stream_dispatch(reader, writer))
+            asyncio.run(
+                _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
+                    ),
+                )
+            )
 
             assert calls["python_pump"] == 1, (
                 "expected Python fallback after invalid writer blocking mode"

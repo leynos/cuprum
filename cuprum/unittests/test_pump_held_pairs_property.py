@@ -33,11 +33,8 @@ from cuprum.adapters.pump_metrics import (
     PumpMetricsHook,
 )
 from cuprum.pump_observation import _emit_rust_pump_hold, observe_pump
-from cuprum.unittests._rust_pump_test_helpers import (
-    NestedHoldEmitter,
-    PausingHook,
-    RecordingCollector,
-)
+from cuprum.unittests._pump_hook_test_helpers import NestedHoldEmitter, PausingHook
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

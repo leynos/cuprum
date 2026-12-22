@@ -25,6 +25,10 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_HELD_PAIRS,
     HeldPairCounterRegistry,
@@ -32,18 +36,23 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
-from cuprum.unittests._rust_pump_test_helpers import (
-    RecordingCollector,
-    allow_pause,
+from cuprum.unittests._pump_backend_test_helpers import (
     close_writer_and_succeed,
-    fail_engage,
-    install_fake_pump,
-    owned_fds,
+    fake_pump_backend,
 )
+from cuprum.unittests._pump_blocking_mode_test_helpers import fail_engage
+from cuprum.unittests._pump_fd_test_support import owned_fds
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
+from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
+    clear_backend_caches,
+)
+from cuprum.unittests._rust_pump_path_test_helpers import allow_pause
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
 
 __all__ = ["clear_backend_caches"]
 
@@ -93,6 +102,7 @@ class _ScheduleRunner:
         self._original_open = (
             _pipeline_stream_native_cleanup._open_native_pump_worker_fds
         )
+        self.backend: PipelinePumpBackend | None = None
 
     def record_open(
         self,
@@ -112,15 +122,23 @@ class _ScheduleRunner:
         ):
             self.observed.append(event.outcome)
 
-    async def drive(self, reader_fd: int, writer_fd: int) -> bool:
+    async def drive(
+        self, reader_fd: int, writer_fd: int
+    ) -> _pipeline_streams._RustHopResult:
         """Drive the real coordinator over the descriptors a test owns."""
+        backend = self.backend
+        assert backend is not None, "the act must install its pump backend"
         return await _pipeline_streams._pump_over_raw_fds(
-            reader=typ.cast("asyncio.StreamReader", object()),
+            reader=SETTLED_READER,
             writer=None,
             handoff=_pipeline_stream_native_cleanup._RustPumpHandoff(
                 reader_fd=reader_fd,
                 writer_fd=writer_fd,
                 cleanup_grace_s=0.5,
+            ),
+            dispatch=make_pump_dispatch_plan(
+                pipeline_backend=backend,
+                dependencies=_PumpStreamDispatchDependencies(),
             ),
         )
 
@@ -153,7 +171,7 @@ class _ScheduleRunner:
             "_open_native_pump_worker_fds",
             self.record_open,
         )
-        install_fake_pump(patch, close_writer_and_succeed)
+        self.backend = fake_pump_backend(close_writer_and_succeed)
         if engage is not None:
             patch.setattr(_pipeline_stream_fds._BlockingModeGuard, "engage", engage)
         if guard_init is not None:
@@ -169,7 +187,7 @@ class _ScheduleRunner:
         *,
         engage: cabc.Callable[..., object] | None = None,
         guard_init: cabc.Callable[..., typ.NoReturn] | None = None,
-    ) -> bool:
+    ) -> _pipeline_streams._RustHopResult:
         """Run one hand-off to its settlement and report what it returned."""
         with (
             self._patched(drain, engage=engage, guard_init=guard_init),
@@ -274,9 +292,10 @@ class HandoffSettlementMachine(RuleBasedStateMachine):
     @rule()
     def refused_activation(self) -> None:
         """Fall back to Python when blocking mode is refused."""
-        assert self.runner.run(_drain_completes, engage=fail_engage) is False, (
-            "a blocking-mode refusal must let the Python pump carry the hop"
-        )
+        assert (
+            self.runner.run(_drain_completes, engage=fail_engage)
+            is _pipeline_streams._RustHopResult.DECLINED
+        ), "a blocking-mode refusal must let the Python pump carry the hop"
         self._settled(RustPumpHandoffOutcome.BLOCKING_SETUP_FAILED)
 
     @rule()

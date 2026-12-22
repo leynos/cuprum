@@ -1,9 +1,10 @@
 """Shared fixtures and helpers for pump-stream dispatch selection tests.
 
 Split from the oversized ``test_pipeline_stream_backend_selection`` module so
-the non-blocking pipe context manager, pause-free transport stubs, backend
-cache-clearing fixture, and Rust/Python pump doubles have a single, focused
-home shared by the selection and FD-blocking test modules.
+the non-blocking pipe context manager, backend cache-clearing fixture, and
+Rust/Python pump doubles have a single, focused home shared by the selection
+and FD-blocking test modules. Transport and writer doubles live beside it in
+``_pump_stream_dispatch_transport_support``.
 """
 
 from __future__ import annotations
@@ -20,17 +21,17 @@ import pytest
 from cuprum import (
     _pipeline_native_pump_runtime,
     _pipeline_stream_fds,
+    _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
-from cuprum._testing import (
-    reset_pump_stream_dispatch_for_testing,
-    set_rust_availability_for_testing,
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
 )
+from cuprum._testing import set_rust_availability_for_testing
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-_WRITER_TOGGLE_FAILURE = "writer toggle failed"
 
 
 class PumpCallCounts(typ.TypedDict, total=False):
@@ -60,27 +61,6 @@ class _ClosingRustPumpDescriptors(typ.TypedDict, total=False):
     writer_fd: int
 
 
-def _make_writer_toggle_failure(
-    reader_fd: int,
-    error_class: type[OSError] | type[ValueError],
-) -> cabc.Callable[[int, object], None]:
-    """Return a blocking-mode double that rejects the writer descriptor."""
-    original_set_blocking = os.set_blocking
-    reader_inode = os.fstat(reader_fd).st_ino
-
-    def fail_writer_toggle(fd: int, is_blocking: object) -> None:
-        """Change the reader mode then reject the writer mode change."""
-        is_reader = os.fstat(fd).st_ino == reader_inode
-        if is_reader and is_blocking is True:
-            original_set_blocking(fd, bool(is_blocking))
-            return
-        if not is_reader and is_blocking is True:
-            raise error_class(_WRITER_TOGGLE_FAILURE)
-        original_set_blocking(fd, bool(is_blocking))
-
-    return fail_writer_toggle
-
-
 @contextlib.contextmanager
 def _nonblocking_pipe_pair() -> cabc.Iterator[tuple[int, int, int, int]]:
     """Yield two pipes with active ends configured for non-blocking I/O."""
@@ -99,126 +79,59 @@ def _nonblocking_pipe_pair() -> cabc.Iterator[tuple[int, int, int, int]]:
         yield read_fd, read_write_fd, write_read_fd, write_fd
 
 
-class _TransportWithoutPause:
-    """Transport shim exposing fileno() and pipe info for tests."""
+class _SettledReader:
+    """A reader that already reached end of input.
 
-    def __init__(self, fd: int) -> None:
-        """Store the file descriptor backing this stub transport."""
-        self._fd = fd
+    After a native hop settles, the dispatcher runs the shared bounded window
+    over the transport's reader. A hop that delivered its whole payload leaves
+    that reader at end of input, so the window returns immediately and releases
+    nothing. Tests that drive the hand-off seams directly use this to stand in
+    for a reader the pump finished with, without a real pipe.
+    """
 
-    def get_extra_info(self, name: str) -> object | None:
-        """Return stub transport info for the requested key."""
-        if name != "pipe":
-            return None
-        return self
-
-    def fileno(self) -> int:
-        """Return the file descriptor exposed by this stub transport."""
-        return self._fd
+    async def read(self, size: int) -> bytes:
+        """Report end of input, whatever size the caller asks for."""
+        del size
+        return b""
 
 
-class _ReaderWithoutPause:
-    """Test reader object holding a transport without pause support."""
+SETTLED_READER: asyncio.StreamReader = typ.cast(
+    "asyncio.StreamReader", _SettledReader()
+)
+"""The one stateless reader double for a hop that finished cleanly.
 
-    def __init__(self, fd: int) -> None:
-        """Attach a pause-free transport built from the given descriptor."""
-        self.transport = _TransportWithoutPause(fd)
-
-
-class _WriterWithoutPause:
-    """Test writer object holding a transport without pause support."""
-
-    def __init__(self, fd: int) -> None:
-        """Attach a pause-free transport built from the given descriptor."""
-        self.transport = _TransportWithoutPause(fd)
-
-
-class _FdTransport:
-    """Transport double exposing a descriptor and pause/resume hooks."""
-
-    def __init__(self, fd: int) -> None:
-        """Store the descriptor and start with no pause or resume calls."""
-        self._fd = fd
-        self.pause_calls = 0
-        self.resume_calls = 0
-
-    def get_extra_info(self, name: str) -> object | None:
-        """Return this transport as the pipe info for descriptor extraction."""
-        return self if name == "pipe" else None
-
-    def fileno(self) -> int:
-        """Return the descriptor this transport exposes."""
-        return self._fd
-
-    def is_closing(self) -> bool:
-        """Report that the transport is still open."""
-        return False
-
-    def pause_reading(self) -> None:
-        """Record a reader pause."""
-        self.pause_calls += 1
-
-    def resume_reading(self) -> None:
-        """Record a reader resume."""
-        self.resume_calls += 1
-
-
-class _RecordingWriter:
-    """Writer double that records writes, EOF, and close."""
-
-    def __init__(self, fd: int) -> None:
-        """Attach a transport exposing ``fd`` and start with no output."""
-        self.transport = _FdTransport(fd)
-        self.written = bytearray()
-        self.eof = False
-        self.closed = False
-
-    def write(self, data: bytes) -> None:
-        """Record bytes written downstream."""
-        self.written.extend(data)
-
-    async def drain(self) -> None:
-        """Yield once, modelling backpressure without blocking."""
-        await asyncio.sleep(0)
-
-    def write_eof(self) -> None:
-        """Record that downstream EOF was signalled."""
-        self.eof = True
-
-    def close(self) -> None:
-        """Record that the writer was closed."""
-        self.closed = True
-
-    async def wait_closed(self) -> None:
-        """Complete immediately; the double owns no transport to wait for."""
+Typed as the seam's parameter so a test can pass it wherever a real reader is
+expected; it implements only the ``read`` the bounded window calls.
+"""
 
 
 @pytest.fixture
 def clear_backend_caches() -> cabc.Iterator[None]:
-    """Clear and restore backend-selection caches and test hooks.
+    """Clear and restore backend-selection caches around one test.
 
-    Resets the Rust availability override, the pump-dispatch test hooks, and
-    the ``_check_rust_available``/``get_stream_backend`` LRU caches before the
-    test runs, then restores the prior state afterwards so backend selection
-    for other tests is unaffected.
+    Resets the Rust availability override and the
+    ``_check_rust_available``/``get_stream_backend`` LRU caches before the
+    test runs, then restores them afterwards so backend selection for other
+    tests is unaffected.
 
     Yields
     ------
     None
-        Control passes to the test while the caches and hooks are cleared.
+        Control passes to the test while the caches are cleared.
     """
     from cuprum import _backend
 
     def reset() -> None:
-        """Reset availability, dispatch, and both backend caches."""
+        """Reset availability and both backend caches."""
         set_rust_availability_for_testing(is_available=None)
-        reset_pump_stream_dispatch_for_testing()
         _backend._check_rust_available.cache_clear()
         _backend.get_stream_backend.cache_clear()
 
     reset()
-    yield
-    reset()
+    try:
+        yield
+    finally:
+        reset()
 
 
 def _make_blocking_fd_spy(
@@ -262,9 +175,11 @@ async def _fake_python_fallback(
     reader: asyncio.StreamReader | None,
     writer: asyncio.StreamWriter | None,
     calls: PumpCallCounts,
+    *,
+    read_size: int | None = None,
 ) -> None:
     """Stand in for the Python pump fallback and record that it ran."""
-    del reader, writer
+    del reader, writer, read_size
     await asyncio.sleep(0)
     calls["python_pump"] += 1
 
@@ -323,34 +238,82 @@ async def _run_with_inline_executor(awaitable: cabc.Awaitable[object]) -> None:
     await _run_with_inline_executor_returning(awaitable)
 
 
-def install_closing_rust_pump(
-    monkeypatch: pytest.MonkeyPatch,
-) -> _ClosingRustPumpDescriptors:
-    """Patch the native pump to consume the writer FD, as Rust does.
+def closing_rust_pump_backend(
+    *,
+    downstream_closed: bool = False,
+) -> tuple[PipelinePumpBackend, _ClosingRustPumpDescriptors]:
+    """Build a backend whose pump consumes the writer FD, as Rust does.
 
     Parameters
     ----------
-    monkeypatch : pytest.MonkeyPatch
-        Fixture used to replace ``rust_pump_stream``.
+    downstream_closed : bool
+        What the double reports as its terminal outcome. The default is a
+        clean transfer, which is what most hop tests model; a post-close
+        scenario passes ``True`` so the dispatcher runs the bounded settle.
 
     Returns
     -------
-    _ClosingRustPumpDescriptors
-        Populated with ``writer_fd``, the descriptor the pump received.
+    tuple[PipelinePumpBackend, _ClosingRustPumpDescriptors]
+        The explicit backend and the record populated with ``writer_fd``,
+        the descriptor the pump received.
     """
     received: _ClosingRustPumpDescriptors = {}
 
-    def closing_rust_pump(reader_fd: int, writer_fd: int) -> int:
+    def closing_rust_pump(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> tuple[int, bool]:
         """Record the writer descriptor and close it, mirroring ``OwnedFd``."""
-        del reader_fd
+        del reader_fd, buffer_size
         received["writer_fd"] = writer_fd
         os.close(writer_fd)
-        return 0
+        return 0, downstream_closed
 
-    import cuprum._streams_rs as streams_rs
+    backend = PipelinePumpBackend(
+        PipelinePumpAvailability.AVAILABLE,
+        pump=closing_rust_pump,
+    )
+    return backend, received
 
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", closing_rust_pump)
-    return received
+
+def _assert_fds_closed(fds: list[int]) -> None:
+    """Assert every recorded duplicate descriptor has been closed."""
+    for fd in fds:
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(fd)
+
+
+async def _skip_reader_drain(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter | None,
+) -> None:
+    """Skip the buffered drain for tests targeting later hand-off steps."""
+    del reader, writer
+    await asyncio.sleep(0)
+
+
+def _record_acquired_worker_fds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[int]:
+    """Record worker descriptors acquired by the real buffered drain path."""
+    original_open = _pipeline_stream_native_cleanup._open_native_pump_worker_fds
+    acquired: list[int] = []
+
+    def record_open(**kwargs: int) -> object:
+        """Record the worker pair acquired before the real buffered drain."""
+        worker_fds = original_open(**kwargs)
+        if worker_fds is not None:
+            acquired.extend([worker_fds.reader_fd, worker_fds.writer_fd])
+        return worker_fds
+
+    monkeypatch.setattr(
+        _pipeline_stream_native_cleanup,
+        "_open_native_pump_worker_fds",
+        record_open,
+    )
+    return acquired
 
 
 def bypass_reader_drain(monkeypatch: pytest.MonkeyPatch) -> None:

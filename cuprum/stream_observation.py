@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import logging
 import time
@@ -130,6 +131,47 @@ def _complete_stream_operation(
     """Emit completion when the operation started under an observer."""
     if measurement is not None:
         measurement.complete(outcome)
+
+
+async def _measure_stream_operation(
+    operation: StreamOperation,
+    *,
+    exec_id: ExecId | None,
+    work: cabc.Callable[
+        [_StreamOperationMeasurement | None],
+        cabc.Awaitable[StreamOperationOutcome],
+    ],
+) -> StreamOperationOutcome:
+    """Run one operation, completing its aggregate measurement on every exit.
+
+    The ordering here is the part that is easy to get wrong, and getting it
+    wrong is silent: the measurement must start before the work, the work's own
+    outcome must be the one reported, and cancellation must still close the
+    measurement so an observer sees one completion rather than a gap. Owning it
+    once means each caller supplies only its work, and cannot forget the close.
+
+    Returns
+    -------
+    StreamOperationOutcome
+        Whatever ``work`` returns. ``CANCELLED`` and ``FAILED`` are reported
+        instead when cancellation or another exception unwinds through it.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        When the surrounding task is cancelled; the measurement is completed as
+        ``CANCELLED`` first, then the cancellation propagates unchanged.
+    """
+    measurement = _start_stream_operation(operation, exec_id=exec_id)
+    outcome = StreamOperationOutcome.FAILED
+    try:
+        outcome = await work(measurement)
+    except asyncio.CancelledError:
+        outcome = StreamOperationOutcome.CANCELLED
+        raise
+    finally:
+        _complete_stream_operation(measurement, outcome)
+    return outcome
 
 
 def _record_stream_read(
