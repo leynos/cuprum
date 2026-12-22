@@ -944,7 +944,7 @@ Table 2: CI suite execution by job and interpreter
 | `coverage-upload` (`main`)        | 3.12   | **the only run**, instrumented | full collection                          | absent    |
 | `typecheck-test` 3.13, 3.14, 3.15 | each   | none                           | `make develop`, then xdist `test-python` | **built** |
 | `extension-tests`                 | 3.13   | none                           | 16 gated modules, then `make typecheck`  | **built** |
-| `extension-tests-windows`         | 3.13   | none                           | 16 gated modules                         | **built** |
+| `extension-tests-windows`         | 3.13   | none                           | 16 gated modules, plus drain settlement  | **built** |
 
 No matrix leg runs on Ubicloud, and none is a required context. The 3.13, 3.14
 and 3.15 legs run on `ubuntu-latest`, which is free on a public repository, on
@@ -1000,7 +1000,11 @@ Two jobs survive that look like duplicates and are not:
   gated modules skip there; run 33752095108 logged its `rust-backend` cases as
   `SKIPPED`. The two runs execute different code. Its Windows counterpart,
   `extension-tests-windows`, runs the same gated modules against the native
-  Windows boundary rather than duplicating the Linux run.
+  Windows boundary rather than duplicating the Linux run. It also runs
+  `cuprum/unittests/test_live_byte_drain_settlement_race.py` directly in the
+  separate "Exercise live byte drain settlement on Windows" step. That test
+  sits outside the 16 extension-gated modules and verifies that the child
+  starts with the large settlement-race payload on Windows.
 - **The 3.12 typecheck** runs in the `coverage` job, after the install, rather
   than in a matrix leg of its own. The coverage job runs the 3.12 suite, so a
   3.12 leg would only start a runner to repeat it. The move is safe because the
@@ -4152,6 +4156,10 @@ The live-byte suite is split by responsibility: the supervised scenarios in
 `test_live_byte_stream_platform.py`. Their shared child builder, scenario
 tuples, reader helpers, and cleanup probes live in
 `cuprum/unittests/_live_byte_stream_support.py`.
+
+For the drain unit tests, shared fixtures, behavioural stories, and child
+registration points, see the
+[live-byte test inventory](repository-layout.md#live-byte-supervised-scenario-modules).
 
 `tests/helpers/supervised_scenario.py` runs each scenario in a separate
 interpreter in a new POSIX session. At a hard deadline it kills the scenario's
