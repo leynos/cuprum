@@ -133,6 +133,13 @@ async def _join_legacy_executor(loop: asyncio.BaseEventLoop) -> None:
             # These releases join in finally, even on cancellation. The await
             # has already spent the allowance, so the join must be non-blocking.
             await loop.shutdown_default_executor(timeout=0)
+    except RuntimeWarning as error:
+        # The shutdown future can complete just before its thread exits. A
+        # zero-time join then warns even though the executor has finished.
+        if str(error) != (
+            "The executor did not finishing joining its threads within 0 seconds."
+        ):
+            raise
     except TimeoutError:
         if not deadline.expired():
             raise

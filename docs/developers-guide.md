@@ -10711,7 +10711,10 @@ an asynchronous caller owns the event loop.
 On Python 3.12.0 to 3.12.2, `_join_legacy_executor` bounds the await before the
 executor join. Those versions apply the join timeout only after the await
 finishes. Passing zero to the final join keeps shutdown within the same
-allowance. Later versions enforce the timeout on the await themselves.
+allowance. The shutdown future can complete just before the joining thread
+exits. If the warning from that zero-time join becomes an exception, preserve
+the command result. Other warnings retain their normal handling. Later versions
+enforce the timeout on the await themselves.
 
 During shutdown, `_retrieve_callback` owns late callback failures.
 `_report_shutdown_failure` reports failures from other tasks to the loop
@@ -10726,6 +10729,12 @@ that can block synchronous loop shutdown. The helper runs a fixed test script
 in a separate process group with an external deadline. The script owns its
 children and must verify cleanup before reporting success. The helper stops the
 group if the script exceeds its deadline.
+
+For partial capture tests, use `retained_stdout_writer` in the same helper. The
+command queues its stdout descriptor on a private Unix datagram socket. The
+queue keeps the writer open through timeout without creating an orphan. The
+probe receives the descriptor after timeout and verifies its release after the
+fixture closes.
 
 The two observation channels have separate payloads and responsibilities. The
 line callback path delivers `LineEvent` values. `sh.observe()` delivers
