@@ -1,0 +1,346 @@
+# Add tested Plumbum-to-Cuprum migration recipes (#890)
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & Discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
+be kept up to date as work proceeds.
+
+Status: IN PROGRESS
+
+## Purpose / big picture
+
+Cuprum's users' guide currently teaches callers how to move `subprocess` calls
+to native Cuprum patterns. Shared Actions, a prospective beta4 adopter, uses
+Plumbum extensively and needs a migration path that preserves its application
+contracts without rebuilding a Plumbum compatibility facade.
+
+After this change, a reader arriving from Plumbum can follow
+`### Migrate from Plumbum` under `## Migrate a caller`. The path provides six
+executed recipes covering environment and working directory, foreground stdio,
+catalogue and executable binding, non-zero exits and failures, complete versus
+bounded capture, and CmdMox command doubles. Each recipe links to the existing
+reference rather than duplicating it, and each has an assertion that rejects an
+incorrect implementation.
+
+Observable success: `make test` executes the six new `tested-example` blocks
+through `tests/behaviour/test_documentation_examples_behaviour.py`, and the
+CmdMox recipe runs a real public Cuprum command through a CmdMox PATH shim.
+Documentation gates format, lint, check spelling, and validate every marked
+example. The guide and the ExecPlan record the beta4 candidate SHA and the
+outstanding published-artefact qualification until beta4 is released.
+
+## Conformance basis
+
+- Governing issue: [#890](https://github.com/leynos/cuprum/issues/890), whose
+  Required recipes 1–6, Verification and adoption-gap policy, and Acceptance
+  criteria are the primary requirements.
+- Release target: [#873](https://github.com/leynos/cuprum/issues/873) for
+  `v0.2.0-beta4`.
+- Related contracts: #819 (default stdin EOF), #820 (typed output access),
+  #821/#836 (one execution deadline and cleanup settlement), #826 (bounded
+  presentation delivery by default), #830 (concurrent byte drain), #831
+  (fail-closed explicit executable paths), #853 (inherited stdio), and #854
+  (`FileBackedCapture.keep_file` qualification in the guide).
+- `AGENTS.md` documentation maintenance, Markdown guidance, spelling rules, and
+  Rust/Python verification policy.
+- `docs/documentation-style-guide.md` and the documentation-example parser in
+  `tests/behaviour/_documentation_examples_support.py`.
+
+Trace chain:
+
+```plaintext
+ISSUE-890-R1..R6 -> EP-M1..EP-M4 -> test_documentation_examples_behaviour
+```
+
+## Context and orientation
+
+The work starts from commit `db0397d02` on the branch
+`issue-890-add-tested-plumbum-to-cuprum-migration-recipes-using-native-cuprum-patterns`.
+Local `main` is stale; `origin/main` is the base.
+
+`docs/users-guide.md` is the primary deliverable. Its `## Migrate a caller`
+section starts near line 1710 and currently contains a `subprocess` comparison
+and Table 5. The new `### Migrate from Plumbum` subsection belongs there, with
+a navigation bullet under `## Choose a path`. `docs/contents.md` indexes living
+execution plans.
+
+The documentation-example gate parses `README.md`, `docs/users-guide.md`,
+`docs/v0-2-0-migration-guide.md`, and `docs/scripting-standards.md`. Every
+fenced block requires one of `tested-example`, `illustrative-example`, or
+`shell-example`; tested examples must be `python`, contain an executable
+`assert`, and run through `sys.executable`; illustrative examples need a prose
+bullet justifying exclusion; shell examples are not executed. Duplicate names
+are rejected across documents.
+
+`pyproject.toml` has a `[dependency-groups] dev` list and an empty runtime
+`dependencies` list. CmdMox is a development-only dependency. The published
+`cmd-mox==0.3.0b1` wheel declares Python >= 3.12 and only `pywin32` on Windows;
+it has no transitive Cuprum pin. CmdMox's `main` branch currently pins
+`cuprum==0.2.0b3`, so adopters must state versions explicitly until a beta4 pin
+exists.
+
+Prerequisite PRs #881 (#826) and #874 (#830) were open at survey time. The
+current tree has opt-in `BoundedDelivery` and inline default presentation;
+#826 changes the omitted default to bounded delivery and makes explicit
+`delivery=None` the inline compatibility choice. Recipes use explicit options
+that behave as documented on both the current tree and the integrated beta4
+candidate, and the guide states the beta4 default in prose.
+
+## Constraints
+
+- Implement native Cuprum application patterns only. Do not add a `local`, `FG`,
+  `run_cmd`, or `subprocess.run` compatibility facade, shell-string
+  translation, private Cuprum testing hook, or v0.3.0 typed-output API.
+- Keep CmdMox in the development dependency group only; do not add a runtime
+  dependency to Cuprum.
+- Use unique `tested-example: plumbum-...` identifiers and meaningful
+  assertions. Examples must use `sys.executable`, temporary directories,
+  controlled PATH and synthetic values, with no container engine or external
+  service.
+- Keep existing public API references linked, not duplicated.
+- Reflect integrated beta4 contracts: stdin EOF default (#819), bounded
+  presentation default (#826), typed result views (#820), one execution deadline
+  and settlement allowances (#821/#836), explicit-path fail-closed semantics
+  (#831), inherited stdio distinction (#853), and spill `keep_file` ownership
+  (#854).
+- Prose uses en-GB-oxendict spelling. Wrap Markdown paragraphs and bullets at
+  80 columns, code blocks at 120 columns, do not wrap tables or headings, and
+  use `-` bullets.
+- ExecPlan files are excluded from source-size budgets. The guide has no code
+  line budget; keep each example self-contained and focused.
+
+## Tolerances (exception triggers)
+
+- Stop and record an escalation if the documentation-example gate cannot import
+  or execute CmdMox in the project's development environment without a runtime
+  dependency change.
+- Stop and record a deviation if a recipe requires a private Cuprum hook, a
+  compatibility facade, or weakening executable validation to make a mock work.
+- Stop and record a deviation if a native recipe exposes a genuine Cuprum
+  deficiency: search for an existing issue or file a focused upstream issue
+  with adopter, reproducer, expected/actual behaviour, impact, acceptance
+  evidence, and beta4-blocking disposition before adding a workaround.
+- Stop and record a deviation if beta4 prerequisites are not integrated by
+  milestone completion and the guide would claim unpublished behaviour as
+  shipped; qualify the guide and record outstanding qualification instead.
+
+## Risks
+
+- **CmdMox cwd observation gap.** CmdMox `Invocation` has no `cwd` field and its
+  handler runs in the test process, so CmdMox cannot itself assert the child
+  working directory. Mitigation: search for an existing issue; otherwise file a
+  focused upstream issue in `leynos/cmd-mox`, keep mocked assertions on argv,
+  environment, exit status, and order, and prove cwd propagation through a
+  CmdMox passthrough/real child witness while clearly separating it from mocked
+  assertions. Do not fake cwd in the handler.
+- **Unmerged prerelease branches.** #826/#830 may merge while this branch is in
+  progress. Mitigation: use explicit options compatible with both states,
+  re-fetch/rebase before final integration, and rerun the example gate.
+- **Platform and process races.** Shell-script fixtures and inherited
+  descriptors are POSIX-oriented while Cuprum also supports Windows.
+  Mitigation: select portable Python child commands for core semantics where
+  possible; state platform limitations in prose; use real children for
+  executable-selection and lifecycle claims and deterministic fixtures for
+  environment and PATH.
+- **Spell-checker noise from upstream names.** `Plumbum`, `CmdMox`, and
+  `cmd_mox` may be flagged. Mitigation: use code spans for identifiers and add
+  only narrow `typos.local.toml` exceptions if the gate requires them.
+- **Timeout partial-output timing.** A timeout may expire before a child flushes
+  its first line. Mitigation: use an explicit flush and accept the documented
+  empty-or-prefix outcome, as the existing `scope-timeout` example does, while
+  asserting the timeout and cleanup contract.
+
+## Progress
+
+- [x] Survey current guide structure, public APIs, docs example gate, CmdMox
+  wheel/API, and prerequisite PR status.
+- [ ] Add CmdMox development dependency and refresh `uv.lock`.
+- [ ] Fix the #854 spill `keep_file` wording in `docs/users-guide.md`.
+- [ ] Add `### Migrate from Plumbum` navigation and six tested recipes.
+- [ ] Resolve CmdMox cwd evidence and file/link an upstream issue if required.
+- [ ] Run focused documentation, lint, spelling, type, and example gates.
+- [ ] Run full commit gates through `scrutineer`, commit, push, open PR, address
+  review and CI, and merge.
+
+## Plan of work
+
+1. Create this ExecPlan and index it in `docs/contents.md`.
+2. Add `cmd-mox==0.3.0b1` to `[dependency-groups] dev` in `pyproject.toml`,
+   refresh `uv.lock`, verify no runtime dependency and no transitive Cuprum pin,
+   then commit the checkpoint.
+3. Correct the #854 wording near `docs/users-guide.md:639`.
+4. Add the discoverable navigation under `## Choose a path` and the new
+   `### Migrate from Plumbum` subsection after the `subprocess` migration
+   content, with six independently tested examples:
+   - `plumbum-environment-and-cwd`: overlay versus `EnvMode.REPLACE`, scoped
+     policy, live parent environment, deliberate PATH, independent invocations,
+     no process-global mutation and no credential inheritance.
+   - `plumbum-foreground-stdio`: inherited descriptors versus capture plus
+     echo, explicit input/default EOF, bounded presentation default versus
+     explicit inline `delivery=None`, process-group terminal implications.
+   - `plumbum-catalogue-and-binding`: narrow catalogue, scoped bindings,
+     logical authorization versus resolution, fail-closed explicit path,
+     intentional PATH lookup, and classified registration/resolution/launch
+     failures.
+   - `plumbum-nonzero-and-failures`: results-as-data, caller-defined success,
+     expected non-zero exit, missing/unusable binary, timeout partial
+     diagnostics, parse failure, one deadline and settlement limits.
+   - `plumbum-complete-vs-truncated`: full capture for machine-readable data,
+     tail/head bounds for diagnostics, parser guard rejecting absent/truncated/
+     failed retention, complete empty versus missing output, presence versus
+     completeness, and spill ownership/read-back.
+   - `plumbum-cmdmox`: real public Cuprum command through a CmdMox PATH shim,
+     mocked argv/environment/exit/order assertions, cwd evidence and documented
+     CmdMox limitation, explicit-bound bypass and intended-shim binding,
+     compatible versions, and a justified PEP 723/uv illustrative example
+     aligned with the test interpreter.
+5. Use `make fmt`, `make markdownlint`, `make spelling`, `make nixie`,
+   `make check-fmt`, `make typecheck`, and the focused behavioural example test;
+   then run the full local gates through `scrutineer` before the milestone
+   commit and PR CI.
+6. Commit atomic increments. Treat checkpoint commits as `[skip ci]`; omit the
+   marker on the milestone completion commit. Push over SSH, refresh the
+   tracking ref, create the PR with `Closes #890` and the required references,
+   request CodeRabbit review, clear findings, and merge once required checks are
+   green.
+
+## Concrete steps
+
+Create and index the plan:
+
+```plaintext
+$ git status --short
+$ make markdownlint
+```
+
+Add the development dependency:
+
+```plaintext
+$ uv lock
+$ uv run python -c "import cmd_mox; print(cmd_mox.__file__)"
+```
+
+Run the focused example gate after adding recipes:
+
+```plaintext
+$ uv run pytest tests/behaviour/test_documentation_examples_behaviour.py -q
+```
+
+Run documentation gates:
+
+```plaintext
+$ make fmt
+$ make check-fmt
+$ make markdownlint
+$ make nixie
+```
+
+## Validation and acceptance
+
+Acceptance requires all of the following:
+
+- A reader can find `### Migrate from Plumbum` from `## Choose a path` and from
+  `## Migrate a caller`.
+- All six recipe identifiers execute through the documentation-example gate and
+  fail when the asserted behaviour is wrong.
+- The CmdMox recipe runs a public `sh.make` command through a PATH shim and
+  records argv, environment, exit status, and order; cwd propagation is proven
+  without a fake handler assertion, and the CmdMox limitation has an upstream
+  issue link or documented disposition.
+- No recipe uses legacy facade calls, private hooks, shell-string translation,
+  or v0.3.0 output APIs.
+- `make check-fmt`, `make markdownlint`, `make spelling`, `make nixie`, the
+  focused example test, and the full commit gates pass; the PR's required CI
+  checks are green.
+
+## Verification plan
+
+- **Invariant V1 — recipe execution.** Every `tested-example: plumbum-*` block
+  parses, contains an `assert`, and runs in `ROOT` through
+  `test_documentation_examples_behaviour.py`. Evidence: focused pytest output
+  and gate logs. Non-vacuity: deliberately broken assertions or an intentionally
+  wrong expected value fail the gate; the existing parser tests already reject
+  missing assertions.
+- **Invariant V2 — environment/cwd isolation.** Child output observes the
+  requested cwd and environment, while the parent `os.getcwd()` and `os.environ`
+  are unchanged and a synthetic credential variable is absent under `REPLACE`.
+  Evidence: child output plus parent-state assertions in the recipe. Non-
+  vacuity: using `OVERLAY` where `REPLACE` is asserted, or omitting the cwd,
+  changes the observed values.
+- **Invariant V3 — stdout/stdin and delivery.** Inherited descriptors are
+  distinguished from echo; supplied input is delivered; no-input sees EOF; an
+  explicit `delivery=None` keeps inline presentation. Evidence: child marker
+  output and captured/echo assertions. Non-vacuity: asserting captured text for
+  an inherited stream fails because it is `None`.
+- **Invariant V4 — authorization and executable selection.** A narrow catalogue
+  permits only its program; a scope can forbid it; an explicit bound path fails
+  closed when absent even if PATH holds a decoy; bare-name lookup is
+  intentional; registration, resolution, and launch failures are classified.
+  Evidence: real child outputs, `resolved_path`, recorded exception classes.
+  Non-vacuity: a PATH decoy makes a fallback visible as the wrong marker.
+- **Invariant V5 — result and failure semantics.** Non-zero exits return data;
+  missing/unusable binaries, timeout with partial output, and parse failures
+  remain distinct; `TimeoutExpired` carries only what arrived and the documented
+  cleanup allowance applies. Evidence: assertions over exit status, exception
+  classes, partial payload, and `json.loads` failure. Non-vacuity: a wrong
+  exit-code or parse expectation fails.
+- **Invariant V6 — complete versus bounded capture.** Full capture supports
+  JSON parsing; bounded head/tail records report truncation; the parser guard
+  rejects absent, truncated, and failed-retention payloads; `require_value()`
+  does not imply completeness; spill files are readable only under
+  `keep_file=True`, with ownership and byte-mode read-back checked. Evidence:
+  capture records, `read_text`, union payloads, and cleanup assertions.
+  Non-vacuity: parsing a bounded tail as complete JSON either fails the guard
+  or the JSON assertion.
+- **Invariant V7 — CmdMox integration.** A real public command resolves the
+  CmdMox PATH shim; the journal records expected argv, env, exit status, and
+  ordered calls; explicit binding bypasses the shim; binding the shim path
+  intentionally routes to it. Evidence: CmdMox journal, command result, and
+  `mox.verify()`; cwd propagation is witnessed by a real passthrough child.
+  Non-vacuity: removing the mock registration or passing the wrong argv makes
+  verification fail.
+- **Axiom A1 — external tools.** CmdMox's shim, IPC, and passthrough behaviour
+  are treated as documented third-party interfaces; the recipe verifies
+  repository-owned Cuprum-to-CmdMox wiring through the real installed package.
+- **Axiom A2 — platform.** Full shell fixtures are POSIX-oriented; portable
+  Python children carry core semantics, and platform limitations are stated.
+
+Residual gap: published beta4 artefacts are not yet available, so PyPI
+qualification remains outstanding until release. Record the candidate SHA and
+prerequisite state in `Outcomes & retrospective` and the PR.
+
+## Surprises & Discoveries
+
+- CmdMox `Invocation` (0.3.0b1 and `main`) has no `cwd` field, and its shim
+  handler runs in the test process. This directly affects the #890 requirement
+  for cwd assertions and needs an upstream issue/disposition.
+- `cmd-mox==0.3.0b1` has no transitive Cuprum dependency; CmdMox `main` pins
+  `cuprum==0.2.0b3`.
+- #854 is still open; the guide's narrowed-results paragraph still says spilled
+  text is in the record's file without qualifying `keep_file=True`.
+- #826 and #830 are open at survey time; main still has inline delivery default
+  and no concurrent byte-drain helper.
+
+## Decision log
+
+- Use the published `cmd-mox==0.3.0b1` in the dev group rather than CmdMox
+  `main`, because the wheel has no transitive Cuprum beta3 pin and is an
+  explicit prerelease. Record the absence of a beta4 pin as an adoption note.
+- Make recipes self-contained and executable under both current main and the
+  integrated beta4 candidate where possible, using explicit `delivery=None` for
+  inline compatibility and prose for the beta4 bounded default.
+- Do not hide the CmdMox cwd gap. Propose an upstream issue and use a clearly
+  separated real passthrough/real-child witness for cwd propagation if the
+  public CmdMox API cannot record it.
+
+## Outcomes & retrospective
+
+Not yet complete. Record the final commit, gate evidence, PR link, and beta4
+artefact qualification status here.
+
+## Verification commands and expected output
+
+Success is a clean tree after each commit, `100%` on the new examples in the
+focused pytest run, and no output from `make check-fmt`, `make markdownlint`,
+`make spelling`, and `make nixie` beyond tool progress. Full gate logs belong in
+`/tmp` and are cited from the final report.

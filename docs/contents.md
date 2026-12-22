@@ -269,6 +269,9 @@ and the content boundary.
     measured evidence under `profiling/issue-823-import-time/`.
   - [Snapshot backups plan][execplan-855] - implementation notes for replacing
     hard-linked backups with bounded, digest-verified independent snapshots.
+  - [Plumbum migration recipes plan][execplan-890] - implementation and
+    validation for issue #890's six tested native Cuprum migration recipes and
+    CmdMox development support.
 - [Tee hot-path profiling baseline (2026-06-12)][tee-baseline] - measured
   hotspot verdicts from the tee profiling harness, gating ADR-002 Phase 2.
 - [Tee hot-path read-size sweep (2026-08-29)][tee-read-size-sweep] - the
@@ -342,6 +345,7 @@ and the content boundary.
 [adr-039]: adrs/adr-0039-isolate-structured-idle-observation.md
 [execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [execplan-855]: execplans/issue-855-snapshot-hard-linked-backups-against-in-place-writes.md
+[execplan-890]: execplans/issue-890-add-tested-plumbum-to-cuprum-migration-recipes-using-native-cuprum-patterns.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md
 [rstest-bdd-guide]: rstest-bdd-users-guide.md
