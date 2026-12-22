@@ -1816,6 +1816,14 @@ delivery failure or abandonment on worker exit. A permanently stalled worker
 cannot emit its exit warning. Use the gauges and loop-side events for timely
 diagnosis. The worker emits categories without destination or exception text.
 
+Adapters inheriting the internal `_StderrSink` marker receive a routed
+`SessionStart` for bounded opening. The bracket pins the default stderr and the
+adapter's plain destination field before admission. A subclass descriptor runs
+on the owner, with the original stderr as its fallback. The marker keeps
+adapter callbacks and copy hooks out of loop-side setup. Other sinks retain
+their ordinary start metadata. After opening, the bracket adopts the session
+before checking the execution budget again so expiry still has a close owner.
+
 The private `_DeliveryResources` bundle supplies the delivery worker with a
 pool and factories for a fresh FIFO and settlement state. Only the pool is
 shared. Tests and measurements can substitute an isolated pool. Construction

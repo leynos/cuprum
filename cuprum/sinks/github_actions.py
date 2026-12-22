@@ -50,7 +50,6 @@ read at :meth:`open_session` time). Pass ``force=True`` to frame local runs.
 
 from __future__ import annotations
 
-import copy
 import sys
 import typing as typ
 
@@ -74,11 +73,12 @@ from cuprum.sinks._github_actions_titles import (
     _redacted_session_titles,
     _session_titles,
 )
+from cuprum.sinks.base import _resolve_pinned_destination, _RoutedStart, _StderrSink
 
 if typ.TYPE_CHECKING:
     import threading
 
-    from cuprum.sinks.base import OutputSink, SessionOutcome, SessionStart
+    from cuprum.sinks.base import SessionOutcome, SessionStart
 
 __all__ = ["GitHubActionsSession", "GitHubActionsSink"]
 
@@ -256,7 +256,7 @@ class GitHubActionsSession:
         _write_frame_block(self._log, frames)
 
 
-class GitHubActionsSink:
+class GitHubActionsSink(_StderrSink):
     """Opt-in presentation sink for GitHub Actions CI callers.
 
     The sink holds only immutable configuration; every run gets a fresh
@@ -376,7 +376,10 @@ class GitHubActionsSink:
             emit_group=self.emit_group,
             emit_annotation=self.emit_annotation,
         )
-        log = self.destination if self.destination is not None else sys.stderr
+        if isinstance(start, _RoutedStart):
+            log = _resolve_pinned_destination(start, self)
+        else:
+            log = self.destination if self.destination is not None else sys.stderr
         return GitHubActionsSession(
             log,
             titles.group,
@@ -387,13 +390,3 @@ class GitHubActionsSink:
             ),
             leases=self.leases,
         )
-
-
-def _snapshot_sink(sink: OutputSink, stderr: typ.IO[str]) -> OutputSink:
-    """Pin the run's default destination before handing opening to a worker."""
-    if type(sink) is not GitHubActionsSink:
-        return sink
-    snapshot = copy.copy(sink)
-    if snapshot.destination is None:
-        snapshot.destination = stderr
-    return snapshot

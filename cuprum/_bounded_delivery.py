@@ -63,7 +63,13 @@ _DEFAULT_RESOURCES = _DeliveryResources(_DELIVERY_POOL)
 
 @dc.dataclass(slots=True, init=False)
 class _DeliveryWorker:
-    """One run-owned daemon worker with a bounded shared stream queue."""
+    """Serialize admission and operations for one run-owned daemon.
+
+    The same condition must order thread start, FIFO publication and the last
+    abandonment check. Capacity decisions, loss arithmetic and deadline policy
+    live in the injected queue, report and settlement collaborators. The
+    operation lock serializes sink entry without holding that condition.
+    """
 
     destinations: dict[EchoStream, _DeliveryDestination]
     max_queued_bytes: int
@@ -120,7 +126,7 @@ class _DeliveryWorker:
             self._queue.closing = True
             self._condition.notify_all()
             completion = self._budget.completion if self._thread is not None else None
-        return completion, self._budget.start_or_remaining(grace)
+        return completion, self._budget.start_or_consume(grace)
 
     @property
     def has_worker(self) -> bool:
@@ -208,7 +214,7 @@ class _DeliveryWorker:
 
     def _wait_drain(self, grace: float) -> None:
         """Share the drain allowance with any outstanding session close."""
-        remaining = self._budget.start_or_remaining(grace)
+        remaining = self._budget.start_or_consume(grace)
         if not remaining:
             return
         if self.settlement is None:

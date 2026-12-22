@@ -7,7 +7,6 @@ a timely session result, and retire late sessions on the original owner.
 from __future__ import annotations
 
 import dataclasses as dc
-import sys
 import typing as typ
 
 from cuprum._delivery_admission import _DeliveryCapacityError
@@ -17,7 +16,6 @@ from cuprum._sink_session_operations import _close_owned_session
 from cuprum._subprocess_deadline import _remaining_budget
 from cuprum.echo_events import EchoErrorCategory, EchoStream
 from cuprum.events import TerminalOutcome
-from cuprum.sinks import _snapshot_sink
 from cuprum.sinks import base as sinks
 
 if typ.TYPE_CHECKING:
@@ -39,10 +37,13 @@ type _OpenedSession = tuple[
 class _BoundedOpening:
     """Keep initialization and late retirement on the admitted delivery worker."""
 
-    def __init__(self, sink: sinks.OutputSink, start: sinks.SessionStart) -> None:
+    def __init__(
+        self, sink: sinks.OutputSink, start: sinks.SessionStart, *, stderr: typ.IO[str]
+    ) -> None:
         """Snapshot initialization before any worker can observe it."""
         self.worker: _DeliveryWorker | None = None
-        self._sink, self._start = _snapshot_sink(sink, sys.stderr), start
+        self._sink = sink
+        self._start = sinks._pin_session_start(sink, start, stderr)
         self.destinations: dict[EchoStream, _DeliveryDestination] = {}
         self.startup = _DeliveryStartup(self._open, _retire_late_session)
 
@@ -115,7 +116,7 @@ async def _prepare_presentation(
     worker = bracket._worker
     if worker is None:
         return
-    remaining = _opening_budget(configured_timeout, started_at, clock)
+    remaining = _require_spawn_budget(configured_timeout, started_at, clock)
     opening = bracket.opening
     if opening is None:
         return
@@ -124,11 +125,12 @@ async def _prepare_presentation(
     except BaseException:
         opening.abandon()
         raise
+    # Claim first so a failed deadline check still leaves one close owner.
     bracket.adopt_opening(worker, opened)
-    _opening_budget(configured_timeout, started_at, clock)
+    _require_spawn_budget(configured_timeout, started_at, clock)
 
 
-def _opening_budget(
+def _require_spawn_budget(
     timeout: float | None, started_at: float, clock: cabc.Callable[[], float]
 ) -> float | None:
     """Reject expired execution before starting presentation or spawning."""

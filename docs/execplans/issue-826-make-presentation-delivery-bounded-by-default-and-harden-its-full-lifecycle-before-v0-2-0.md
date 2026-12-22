@@ -342,6 +342,12 @@ The 7e42451 review isolated the metrics sampler and made opening admission
 explicit. One public integration test still saturates the production pool.
 Gauge assertions use a separate injected pool with no unrelated owners.
 
+The 9592a16 review exposed a subclass gap in default stderr pinning. Bounded
+opening now takes the stream from the bracket and uses inherited adapter
+routing. Tests distinguish plain destinations, fallback and worker-only
+descriptor resolution. The post-adoption budget guard remains after transfer so
+failure always has an owner.
+
 ## Revision note
 
 2026-12-16. Recorded approval and initial worker measurements for M1.

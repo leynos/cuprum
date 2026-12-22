@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import sys
 import threading
 import typing as typ
 
@@ -153,7 +154,7 @@ class _SinkBracket:
             self.bounded_delivery = bounded_delivery
             self.delivery_grace_s = delivery_grace_s
         if bounded_delivery and sink is not None:
-            self.opening = _BoundedOpening(sink, start)
+            self.opening = _BoundedOpening(sink, start, stderr=sys.stderr)
             return
         session = _open_sink_session(sink, start)
         with self._state_lock:

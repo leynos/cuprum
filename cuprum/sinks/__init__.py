@@ -23,9 +23,6 @@ from cuprum.sinks.github_actions import (
     GitHubActionsSession,
     GitHubActionsSink,
 )
-from cuprum.sinks.github_actions import (
-    _snapshot_sink as _snapshot_sink,
-)
 
 __all__ = [
     "GitHubActionsSession",

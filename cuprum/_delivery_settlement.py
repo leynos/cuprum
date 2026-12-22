@@ -39,7 +39,7 @@ class _DeliverySettlement:
         self._expiry: float | None = None
         self._finalize: cabc.Callable[[], None] | None = None
 
-    def start_or_remaining(self, grace: float) -> float:
+    def start_or_consume(self, grace: float) -> float:
         """Start the absolute allowance once and consume its remainder."""
         with self._lock:
             self._expiry, remaining = _settlement_window(
@@ -49,7 +49,7 @@ class _DeliverySettlement:
 
     def request(self, finalize: cabc.Callable[[], None], grace: float) -> None:
         """Transfer one terminal operation to the original worker."""
-        self.start_or_remaining(grace)
+        self.start_or_consume(grace)
         with self._lock:
             if self.requested.is_set():
                 return
@@ -80,7 +80,7 @@ class _DeliverySettlement:
         """Observe completion without cancelling the worker on timeout."""
         done, _ = await asyncio.wait(
             {asyncio.wrap_future(self._finished)},
-            timeout=self.start_or_remaining(grace),
+            timeout=self.start_or_consume(grace),
         )
         if done:
             self.wait_close(0.0)
@@ -88,7 +88,7 @@ class _DeliverySettlement:
     def wait_close(self, grace: float) -> None:
         """Propagate a completed close error within the remaining allowance."""
         try:
-            failure = self._finished.result(timeout=self.start_or_remaining(grace))
+            failure = self._finished.result(timeout=self.start_or_consume(grace))
         except TimeoutError:
             return
         if failure is not None:

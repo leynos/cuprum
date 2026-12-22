@@ -92,9 +92,9 @@ def test_zero_wait_does_not_consume_or_extend_previous_grace() -> None:
 
     times = iter((1.0, 2.0, 3.0))
     settlement = _DeliverySettlement(clock=times.__next__)
-    assert settlement.start_or_remaining(5) == 5, "start with the full allowance"
-    assert settlement.start_or_remaining(0) == 0, "a cancelled drain cannot wait"
-    assert settlement.start_or_remaining(5) == 3, "keep the original deadline"
+    assert settlement.start_or_consume(5) == 5, "start with the full allowance"
+    assert settlement.start_or_consume(0) == 0, "a cancelled drain cannot wait"
+    assert settlement.start_or_consume(5) == 3, "keep the original deadline"
 
 
 def test_direct_session_close_drains_within_remaining_allowance() -> None:
