@@ -132,6 +132,13 @@ def encode_terminate(*, force: bool) -> bytes:
     return encode_frame({"type": "terminate", "force": force})
 
 
+def _close_errnos(message: cabc.Mapping[str, object]) -> tuple[int, ...]:
+    """Decode optional release evidence independently of subtree cleanup."""
+    if "close_errnos" not in message:
+        return ()
+    return _required_list(message, "close_errnos", int)
+
+
 def decode_record(
     message: cabc.Mapping[str, object],
 ) -> _Started | _Exited | _Failure | _Final:
@@ -164,6 +171,7 @@ def decode_record(
                 errno=_optional_int(message, "errno"),
                 message=_string(message, "message"),
                 filename=filename,
+                close_errnos=_close_errnos(message),
             )
         case "exited":
             return _Exited(
@@ -187,6 +195,7 @@ def decode_record(
                 budget_expired=_required_bool(message, "budget_expired"),
                 escalated=_required_bool(message, "escalated"),
                 elapsed_s=_required_seconds(message, "elapsed_s"),
+                close_errnos=_close_errnos(message),
             )
         case other:
             msg = f"unknown control record type {other!r}"

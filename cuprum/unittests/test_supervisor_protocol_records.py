@@ -99,6 +99,7 @@ def test_the_final_record_renders_back_to_the_same_message() -> None:
         budget_expired=False,
         elapsed_s=0.75,
         escalated=True,
+        close_errnos=(5, 4),
     )
 
     message = final_message(record)
@@ -170,6 +171,8 @@ def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None
 @pytest.mark.parametrize(
     ("key", "value"),
     [
+        ("close_errnos", "5"),
+        ("close_errnos", ["5"]),
         ("budget_expired", "false"),
         ("budget_expired", 0),
         ("budget_expired", None),

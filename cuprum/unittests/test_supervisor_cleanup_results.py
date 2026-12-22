@@ -67,11 +67,15 @@ def test_a_spawn_failure_keeps_the_kernel_error() -> None:
         stage="spawn",
         errno=errno.ENOENT,
         message="missing",
+        close_errnos=(errno.EIO,),
     )
 
     with pytest.raises(FileNotFoundError) as excinfo:
         _raise_failure(failure, ("/no/such/command",))
 
+    assert f"supervisor close_errnos=({errno.EIO},)" in excinfo.value.__notes__, (
+        "a descriptor failure must accompany the original spawn error"
+    )
     assert excinfo.value.filename == "/no/such/command", (
         "the error must name the command that could not be created"
     )
