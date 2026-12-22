@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 
+from cuprum import _delivery_admission
 from cuprum.adapters.echo_metrics import (
     ECHO_DELIVERY_BYTES_TOTAL,
     ECHO_DELIVERY_EVENTS_TOTAL,
@@ -52,3 +55,18 @@ def test_delivery_events_and_bytes_use_bounded_metric_labels(
             "stream": "stderr",
             "error_category": category.value,
         }
+
+
+def test_default_sampler_binds_current_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replacing the pool before constructing a hook must change its samples."""
+    pool = mock.create_autospec(_delivery_admission._WorkerPool, instance=True)
+    pool.sample.return_value = (7, 3, 123)
+    monkeypatch.setattr(_delivery_admission, "_DELIVERY_POOL", pool)
+    collector = RecordingCollector()
+    EchoMetricsHook(collector).sample_delivery()
+    assert collector.gauge_values("cuprum_delivery_workers") == [7, 3], (
+        "default occupancy must come from the pool selected at construction"
+    )
+    assert collector.gauge_values("cuprum_delivery_queued_bytes") == [123], (
+        "queued bytes must come from the same pool"
+    )

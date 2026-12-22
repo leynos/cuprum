@@ -1,4 +1,11 @@
-"""Drain a run's FIFO and serialize blocking sink calls on its owner."""
+"""Drain a run's FIFO and serialize blocking sink calls on its owner.
+
+The daemon in _bounded_delivery runs this loop to keep sink I/O off the
+event loop. It takes _DeliveryItem records from _delivery_payload's shared
+_DeliveryQueue, resolves byte or text payloads and serializes write and
+flush using the sink bracket's lock. The queue condition orders each operation
+against abandonment without holding up settlement during a blocked call.
+"""
 
 from __future__ import annotations
 

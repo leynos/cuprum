@@ -11,7 +11,8 @@ from unittest import mock
 
 import pytest
 
-from cuprum.echo_events import EchoErrorCategory
+from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum.echo_events import EchoErrorCategory, EchoStream
 from cuprum.sh import (
     BoundedDelivery,
     ExecutionContext,
@@ -120,6 +121,7 @@ def test_binary_buffer_property_runs_on_worker(*, binary: bool | None) -> None:
     )
     mirrored = output.getvalue() if binary else sink.getvalue().encode()
     assert mirrored == result.stdout == b"binary\n", "preserve raw bytes"
+    assert not result.relay_fallbacks, "the text fallback must avoid delivery errors"
     assert accesses, "delivery must resolve the binary view"
     assert threading.current_thread() not in accesses, (
         "even sink attribute access can block the caller"
@@ -220,3 +222,18 @@ def test_decoder_tail_survives_full_queue() -> None:
         release.set()
         worker.close(5)
     assert sink.getvalue() == "\ufffd", "EOF must finalize the incomplete sequence"
+
+
+def test_direct_binary_payload_without_text_fallback() -> None:
+    """A binary destination without a buffer attribute receives raw bytes."""
+    sink = io.BytesIO()
+    worker = _DeliveryWorker({EchoStream.STDOUT: sink}, 8)
+    raw = bytes([0, 255])
+    try:
+        worker.admit_and_enqueue(
+            EchoStream.STDOUT, _DeliveryPayload(raw, len(raw)), flush=True
+        )
+    finally:
+        result = worker.close(2)
+    assert not result.failures, "direct binary delivery must not require decoding"
+    assert sink.getvalue() == raw, "the sink must receive the original bytes"
