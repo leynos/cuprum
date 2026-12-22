@@ -271,13 +271,12 @@ def test_public_run_releases_the_fallback_pipes_a_descendant_holds(
     _select_the_asyncio_fallback(monkeypatch)
     spawned = _record_spawns(monkeypatch)
 
-    with (
-        scoped(ScopeConfig(allowlist=catalogue.allowlist)),
-        sh.observe(_fail_start_once_the_descendant_is_recorded(events, pid_file)),
-    ):
-        effects = asyncio.run(_run_until_the_hook_fails(command, spawned, pid_file))
-
     try:
+        with (
+            scoped(ScopeConfig(allowlist=catalogue.allowlist)),
+            sh.observe(_fail_start_once_the_descendant_is_recorded(events, pid_file)),
+        ):
+            effects = asyncio.run(_run_until_the_hook_fails(command, spawned, pid_file))
         _assert_the_reclaim_released_everything(effects)
     finally:
         _kill_descendant(_recorded_pid(pid_file))
