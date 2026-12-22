@@ -4355,17 +4355,20 @@ count; the payload itself is never logged. The warning can also accompany
 drain, may still have live bytes arriving that it will not receive, and the
 count reports those late drops. The closure name remains the one the reader
 published, so only `TRUNCATED_BY_SETTLEMENT` means settlement truncated a
-reader that was still live. A `drain()` failure writes a best-effort
-`cuprum.stream` warning named `live_byte_drain_failed`. Its structured fields
-are `cuprum_exec_id`, `cuprum_stream`, and `cuprum_error_type`. Stream values
-are `stdout`, `stderr`, or `unknown`; error types are the fixed class names
-`LiveStreamError`, `ConsumerCancelledError`, and `StreamClaimedError`. A claim
-refusal also records `cuprum_owner` as `the drain helper`, `another consumer`,
-or `unknown`. The warning contains no exception message or byte payload. A
-logging failure is suppressed, and the original drain error is re-raised. The
-helper emits no `StreamOperationEvent`: it consumes the existing live readers
-and starts no separate stream operation. Neither warning replaces the reader
-contract: the consumer still observes `READER_CLOSED`,
+reader that was still live.
+
+Only three errors from `drain()` trigger the best-effort `cuprum.stream` warning
+`live_byte_drain_failed`. They are `LiveStreamError`,
+`ConsumerCancelledError`, and `StreamClaimedError`. Other callback exceptions
+such as `ValueError` propagate without this warning. The structured fields are
+`cuprum_exec_id`, `cuprum_stream`, and `cuprum_error_type`. The stream is
+`stdout`, `stderr`, or `unknown`. The error type is the public class name. A
+claim refusal also records `cuprum_owner` as `the drain helper`,
+`another consumer`, or `unknown`. The warning contains no exception message or
+byte payload. A logging failure is suppressed, and the original drain error is
+re-raised. The helper emits no `StreamOperationEvent`: it consumes the existing
+live readers and starts no separate stream operation. Neither warning replaces
+the reader contract: the consumer still observes `READER_CLOSED`,
 `TRUNCATED_BY_SETTLEMENT`, or `LiveStreamError` as appropriate. No metric is
 emitted for either event.
 
