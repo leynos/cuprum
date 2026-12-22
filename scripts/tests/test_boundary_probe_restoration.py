@@ -5,6 +5,8 @@ from __future__ import annotations
 import typing as typ
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from scripts import boundary_probe
 from scripts.boundary_probe import probe_appended, unsafe_was_forbidden
@@ -15,6 +17,22 @@ if typ.TYPE_CHECKING:
 
 
 SUMMARY = "error: could not compile `cuprum-streams` (lib) due to 1 previous error\n"
+
+UNSAFE_CAUSES = st.sampled_from((
+    "error: usage of an `unsafe` block",
+    "error: declaration of an `unsafe` function",
+    "error: declaration of an `unsafe` trait",
+    "error: implementation of an `unsafe` trait",
+))
+UNRELATED_CAUSES = st.sampled_from((
+    "error[E0308]: mismatched types",
+    "error: missing documentation for a function",
+    "error: rustc 1.88.0 is not supported by the following package:",
+))
+CLOSING_SUMMARIES = st.sampled_from((
+    "error: aborting due to 1 previous error",
+    SUMMARY.rstrip(),
+))
 
 
 @pytest.mark.parametrize(
@@ -75,6 +93,23 @@ def test_an_unrelated_error_is_never_a_rejection(unrelated: str) -> None:
     assert not unsafe_was_forbidden(1, UNSAFE_BLOCK_REJECTION + unrelated + SUMMARY), (
         "an unrelated failure beside the prohibition is not a rejection"
     )
+
+
+@given(data=st.data(), code=st.integers(0, 2), marked=st.booleans())
+def test_only_unsafe_causes_make_a_rejection(
+    data: st.DataObject, code: int, *, marked: bool
+) -> None:
+    """Order, repetition, summaries and colour never change the verdict."""
+    unsafe = data.draw(st.lists(UNSAFE_CAUSES, max_size=3), label="unsafe")
+    unrelated = data.draw(st.lists(UNRELATED_CAUSES, max_size=2), label="unrelated")
+    summaries = data.draw(st.lists(CLOSING_SUMMARIES, max_size=2), label="summaries")
+    lines = data.draw(st.permutations(unsafe + unrelated + summaries), label="lines")
+    if data.draw(st.booleans(), label="coloured"):
+        lines = [f"\x1b[1m\x1b[91m{line}\x1b[0m" for line in lines]
+    output = "\n".join(lines) + "\n" + (FORBID_NOTE if marked else "")
+
+    expected = code != 0 and marked and bool(unsafe) and not unrelated
+    assert unsafe_was_forbidden(code, output) is expected, output
 
 
 def test_a_probe_is_removed_even_when_compilation_fails(tmp_path: Path) -> None:
