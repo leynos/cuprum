@@ -11,6 +11,9 @@ This module states those as properties over generated orderings. Each case is
 still driven by real ``asyncio`` primitives — a gate the pair awaits and a turn
 count that decides when the cancellation lands — so a failure is a real
 interleaving, not a modelled one.
+
+The cases run on a virtual clock: a bound is checked against the loop's own
+time, so the load on the machine cannot move the result.
 """
 
 from __future__ import annotations
@@ -24,21 +27,21 @@ from hypothesis import strategies as st
 from cuprum._process_handle.settle import _settle_teardown_bounded
 from cuprum._teardown_supervisor import _TeardownBound
 from cuprum.unittests._byte_teardown_support import _stage_observation
+from cuprum.unittests._virtual_clock_loop import run_on_virtual_clock
 from cuprum.unittests.strategies import PROPERTY_SETTINGS
 
 #: Bounds the generated timings stay under, so no case can hang the suite.
 _MAX_TURNS = 6
 _MAX_BOUND = 0.05
-#: Slack allowed on top of the bound for scheduling. It is deliberately smaller
-#: than the largest generated bound, so an implementation that restarts the
-#: budget after a cancellation lands outside the window this permits.
-_SLACK_S = 0.02
+#: Rounding allowed on top of the bound. The clock is virtual, so there is no
+#: scheduling delay to allow for; this only absorbs float addition.
+_TOLERANCE_S = 1e-6
 #: How long a completed ordering is given to reach settlement, so a broken
 #: implementation fails rather than hangs. Generous against the bound and
 #: turns, small enough that 50 cases of a broken one stay under a minute.
 _SETTLE_BUDGET_S = 0.5
 #: Raised when the caller's wait ran past its bound; caught by the case.
-_OVER_BOUND = "caller wait exceeded the bound plus slack"
+_OVER_BOUND = "caller wait exceeded the bound"
 
 
 async def _await_within(
@@ -134,7 +137,7 @@ def test_the_caller_wait_and_settlement_hold_for_every_ordering(
             await _turn(cancel_turns)
             running.cancel()
         with contextlib.suppress(asyncio.CancelledError):
-            await _await_within(running, bound + _SLACK_S)
+            await _await_within(running, bound + _TOLERANCE_S)
         # Wait for the shared settlement to report its end rather than for a
         # fixed number of turns. The stop here always finishes, so every
         # ordering reaches settlement; a budget keeps a broken implementation
@@ -143,7 +146,7 @@ def test_the_caller_wait_and_settlement_hold_for_every_ordering(
             await asyncio.wait_for(settled_once.wait(), timeout=_SETTLE_BUDGET_S)
         return None if not should_cancel else loop.time() - started
 
-    asyncio.run(scenario())
+    run_on_virtual_clock(scenario())
 
     # Settlement runs exactly once per teardown: never twice, which a broken
     # arbitration would cause by resuming the pair after a handoff, and never
@@ -162,10 +165,12 @@ _RENEWAL_S = 0.04
 @given(
     cancel_turns=st.integers(min_value=0, max_value=_MAX_TURNS),
     bound=st.floats(min_value=0.0, max_value=_MAX_BOUND, allow_nan=False),
+    cancel_fraction=st.floats(min_value=0.0, max_value=0.9, allow_nan=False),
 )
 def test_a_cancellation_never_lets_the_wait_exceed_the_bound(
     cancel_turns: int,
     bound: float,
+    cancel_fraction: float,
 ) -> None:
     """A cancellation arriving at any turn cannot renew the caller's budget.
 
@@ -189,7 +194,7 @@ def test_a_cancellation_never_lets_the_wait_exceed_the_bound(
         """Nothing to do: this case is only about the caller's wait."""
 
     async def scenario() -> float:
-        """Cancel at the chosen turn and report the elapsed caller wait."""
+        """Cancel at the chosen point and report the elapsed caller wait."""
         loop = asyncio.get_running_loop()
         started = loop.time()
         running = asyncio.ensure_future(
@@ -209,17 +214,20 @@ def test_a_cancellation_never_lets_the_wait_exceed_the_bound(
             # does; see the note there.
             await asyncio.sleep(0)
             await _turn(cancel_turns)
+            # Turns take no virtual time, and a deadline renewed at the same
+            # instant is the same deadline, so also spend part of the budget.
+            await asyncio.sleep(bound * cancel_fraction)
             running.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await _await_within(running, bound + _SLACK_S)
+                await _await_within(running, bound + _TOLERANCE_S)
             return loop.time() - started
         finally:
             release.set()
             await _turn(_MAX_TURNS)
 
-    elapsed = asyncio.run(scenario())
+    elapsed = run_on_virtual_clock(scenario())
 
-    assert elapsed <= bound + _SLACK_S, (
+    assert elapsed <= bound + _TOLERANCE_S, (
         f"the caller waited {elapsed:.3f}s under a {bound:.3f}s bound"
     )
 
@@ -264,15 +272,15 @@ def test_a_cancellation_partway_through_the_budget_does_not_restart_it() -> None
             await asyncio.sleep(_RENEWAL_S)
             running.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await _await_within(running, bound + _SLACK_S)
+                await _await_within(running, bound + _TOLERANCE_S)
             return loop.time() - started
         finally:
             release.set()
             await _turn(_MAX_TURNS)
 
-    elapsed = asyncio.run(scenario())
+    elapsed = run_on_virtual_clock(scenario())
 
-    assert elapsed <= bound + _SLACK_S, (
+    assert elapsed <= bound + _TOLERANCE_S, (
         f"a late cancellation waited {elapsed:.3f}s under a {bound:.3f}s bound; "
         "a renewed deadline would land near twice that"
     )

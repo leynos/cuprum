@@ -1905,6 +1905,11 @@ warning whether the probe reports unavailable or itself raises. This is an
 internal decomposition for testability; the observable behaviour and precedence
 are unchanged.
 
+For pipelines, `_spawn_and_drive_pipeline` in `_pipeline_internals.py` calls
+`get_stream_backend()` after the before hooks and before spawning any stage. An
+unavailable forced Rust backend raises `ImportError` inside the startup cleanup
+guard. A successful choice is cached for the process.
+
 ## Command argument construction
 
 `cuprum.sh.build_argv(*args, **kwargs)` is the public, pure argv-construction
@@ -3332,20 +3337,9 @@ interpreters therefore confirm the contracts rather than skipping them.
 
 ### Pipeline stream module boundaries
 
-Pipeline byte movement is split so each module has one reason to change:
-
-Table 1: pipeline stream modules and their responsibilities
-
-| Module                                  | Owns                                                                                                                                       |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `_pipeline_streams.py`                  | Backend choice, the Python/Rust pump dispatch, and the ordered hand-off coordinator                                                        |
-| `_pipeline_pump_entry.py`               | Typed pipeline backend resolution (`AVAILABLE`, `ABSENT`, `LOAD_FAILED`) and the private `rust_pump_pipeline_stream` entry point           |
-| `_pipeline_dispatch_hooks.py`           | Explicit dispatch dependency and plan records (`_PumpStreamDispatchDependencies`, `_PumpStreamDispatchPlan`) and `make_pump_dispatch_plan` |
-| `_pipeline_stream_results.py`           | Stream-task collection, cancellation, and outcomes                                                                                         |
-| `_pipeline_stream_fds.py`               | Raw-descriptor hand-off for the Rust pump                                                                                                  |
-| `_pipeline_stream_native_cleanup.py`    | The hand-off steps the coordinator calls: acquisition, activation, and submission                                                          |
-| `_pipeline_stream_native_drain.py`      | The buffered drain while the pair is held, and each way that window settles or fails                                                       |
-| `_pipeline_stream_native_completion.py` | Post-submission settlement: descriptor cleanup, blocking restoration, and reader resume                                                    |
+For the modules that carry the startup selection into each hop and coordinate
+native hand-off, see
+[pipeline stream modules](repository-layout.md#pipeline-stream-modules).
 
 ### Rust pump raw-descriptor lifecycle
 
@@ -3444,15 +3438,21 @@ from the transport, so the closing-reader hazard does not apply; a real
 hand-off keeps the decline and derives its worker descriptor from the
 transport. The permitted verdict carries no resume hook, because nothing was
 paused. Production dispatch dependencies carry only the raw descriptor
-extractor and the Python pump. `make_pump_dispatch_plan()` bundles an optional
-explicit backend, dependency record, cleanup grace, and read size for one
-dispatch edge. When the plan carries no backend, production resolves the
-capability only in `_try_rust_pump`, after raw descriptor extraction and before
-pausing or duplicating anything; Python-selected dispatch therefore never
-imports the native extension. Tests that need the synthetic supply build a plan
-with their dependency record and pass it to `_create_pipe_tasks`, or install it
-through `install_pump_dispatch_overrides`, so no mutable production seam exists
-for a later test to inherit.
+extractor and the Python pump.
+
+`_PipelineSpawnResult.stream_backend` carries the startup selection into
+`_collect_pipeline_inputs`. It builds a `_PumpStreamDispatchPlan` with that
+`StreamBackend` and the context's `native_pump_cleanup_grace` as
+`cleanup_grace_s`, then passes the plan to `_create_pipe_tasks` through the
+keyword-only `dispatch=` argument. Only direct private calls that omit
+`stream_backend` need the resolver fallback in `_pump_stream_dispatch`.
+
+The separate `pipeline_backend` field holds an optional `PipelinePumpBackend`.
+When it is absent, `_try_rust_pump` probes native capability after extracting
+raw descriptors and before pausing or duplicating anything. Python dispatch
+skips that probe. Tests can use `make_pump_dispatch_plan()` for a direct call or
+`install_pump_dispatch_overrides` to replace dependencies on the incoming plan
+while preserving the startup choice and cleanup grace.
 
 Cancellation is handled explicitly. `run_in_executor` cannot interrupt the
 worker thread running the Rust pump. `_run_rust_pump_with_blocking_fds` shields

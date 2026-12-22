@@ -494,6 +494,12 @@ memory, peak disk, and least-free disk to the log as well as to the step
 summary. The log matters because the jobs API exposes it and does not expose
 the summary.
 
+`lint-test`, `coverage` and `coverage-upload` also run the shared
+`ci-telemetry-start` and `ci-telemetry-finish` actions. They record busy cores,
+peak memory, least free disk and `sccache` statistics as one line in the job
+log, which the estate's CI collector reads. The finish step runs immediately
+before the resource sampler's report, which stays last.
+
 `benchmark-ratchet` is the exception, and deliberately so. It times commands
 that run for about half a second and compares the ratio of two of them, so a
 background loop waking every 15 s to shell out to `free` and `df` would be

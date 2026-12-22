@@ -318,6 +318,24 @@ _Table 6: The supervised live-byte scenario modules and their jobs._
 asyncio reaping route instead of `wait4`, which is how the POSIX scenarios run
 under both routes.
 
+## Pipeline stream modules
+
+`cuprum/_pipeline_internals.py` selects the backend before spawning any stage.
+`_pipeline_collect.py` passes that choice to the modules below.
+
+| Module                                  | Owns                                                                                                                                    |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `_pipeline_streams.py`                  | Dispatch using the startup selection and coordination of the ordered native hand-off                                                    |
+| `_pipeline_pump_entry.py`               | Typed pipeline backend resolution (`AVAILABLE`, `ABSENT`, `LOAD_FAILED`) and the private `rust_pump_pipeline_stream` entry point        |
+| `_pipeline_dispatch_hooks.py`           | Dispatch dependencies and the `_PumpStreamDispatchPlan` fields `stream_backend`, `pipeline_backend`, `cleanup_grace_s`, and `read_size` |
+| `_pipeline_stream_results.py`           | Stream-task collection, cancellation, and outcomes                                                                                      |
+| `_pipeline_stream_fds.py`               | Raw-descriptor hand-off for the Rust pump                                                                                               |
+| `_pipeline_stream_native_cleanup.py`    | The hand-off steps the coordinator calls: acquisition, activation, and submission                                                       |
+| `_pipeline_stream_native_drain.py`      | The buffered drain while the pair is held, and each way that window settles or fails                                                    |
+| `_pipeline_stream_native_completion.py` | Post-submission settlement: descriptor cleanup, blocking restoration, and reader resume                                                 |
+
+_Table 7: Pipeline stream modules and their responsibilities._
+
 ## Conventions
 
 Source code for the Python package belongs under `cuprum/`. The Rust workspace

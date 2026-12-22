@@ -16,3 +16,4 @@ language:
           review_trigger: >-
             Revisit when the wheel build images carry the fast linker, or when the
             dev-fast nightly or the linker pin moves.
+enrolled: true

@@ -108,6 +108,9 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet
           df -m /
 
+      - name: Start CI telemetry
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+
       - name: Start resource sampler
         uses: ./.github/actions/resource-sampler
         with:
@@ -472,6 +475,12 @@ jobs:
           mode: upload
           matrix-leg: none
           pr-number: ${{ github.event.pull_request.number }}
+
+      - name: Report CI telemetry
+        if: always()
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        with:
+          sccache-status: ${{ steps.sccache.outputs.status }}
 
       - name: Report peak resource use
         if: always()
@@ -1561,6 +1570,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start CI telemetry
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+
       # Started before the first cache restore, so the archive downloads and
       # every build below fall inside the measured window. `ubicloud-standard-2`
       # starts with about 31 GB free, and disk, not memory, is what kills a job
@@ -1808,6 +1820,12 @@ jobs:
             echo "No instrumented build tree found to discard"
           fi
           df -h .
+
+      - name: Report CI telemetry
+        if: always()
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        with:
+          sccache-status: ${{ steps.sccache.outputs.status }}
 
       # Last, and unconditional, so a job that failed on disk still reports the
       # high-water mark that explains why.

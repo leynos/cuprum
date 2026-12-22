@@ -4970,9 +4970,15 @@ Cuprum selects the stream backend at runtime using the following precedence:
 
 2. **Availability resolution:**
 
-   - `get_stream_backend()` resolves the backend through three seams:
-     `_parse_backend_value(raw)` parses the `CUPRUM_STREAM_BACKEND` value (pure),
-     `_probe_rust_availability(requested)` performs the impure availability probe
+   - Pipeline startup runs the before hooks, then
+     calls `get_stream_backend()` before spawning any stage. A forced
+     but unavailable Rust backend raises `ImportError` inside the startup
+     cleanup guard. The private spawn result carries the resolved
+     `StreamBackend` into the dispatch plan shared by the hops. Each hop
+     still checks its own native feasibility.
+   - `get_stream_backend()` resolves the backend through three seams.
+     `_parse_backend_value(raw)` parses the `CUPRUM_STREAM_BACKEND` value,
+     `_probe_rust_availability(requested)` performs the availability probe
      honouring each mode's failure policy, and
      `_resolve_backend(requested, *, rust_available)` is the pure decision core
      that never returns `AUTO`;
@@ -5078,8 +5084,7 @@ determine which pathway is used.
 
 ```mermaid
 flowchart TD
-    A["Start stream_operation
-(Pipeline_run / SafeCmd_run)"] --> B["Call get_stream_backend()"]
+    A["Pipeline startup before spawning stages"] --> B["Call get_stream_backend()"]
     B --> C["Read CUPRUM_STREAM_BACKEND
 (env var or default auto)"]
 
@@ -5198,24 +5203,11 @@ The Rust extension releases the GIL during I/O operations, allowing other
 Python threads and asyncio tasks to proceed. Integration with asyncio uses
 `loop.run_in_executor()`.
 
-The dispatcher itself only chooses; `_try_rust_pump` owns the whole attempt and
-reports whether it succeeded, so the caller never runs the native pump itself:
-
-```python
-async def _pump_stream_dispatch(
-    reader: asyncio.StreamReader | None,
-    writer: asyncio.StreamWriter | None,
-) -> None:
-    if reader is None:
-        await _run_python_pump(reader, writer)
-        return
-
-    backend = get_stream_backend()
-    if backend is StreamBackend.RUST and await _try_rust_pump(reader, writer):
-        return
-
-    await _run_python_pump(reader, writer)
-```
+Pipeline startup resolves the stream backend before launching any stage. Each
+inter-stage task receives that choice in its dispatch plan. A Python selection
+or a missing reader goes straight to the Python pump. With Rust selected and a
+reader present, `_try_rust_pump` checks whether this particular hop can use the
+native worker. Only a declined attempt falls back to Python.
 
 `_try_rust_pump` extracts both descriptors — declining with
 `raw_fd_unavailable` if either is missing — and hands off to `_run_rust_pump`,

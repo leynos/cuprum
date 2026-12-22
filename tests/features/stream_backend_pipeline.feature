@@ -72,9 +72,14 @@ Feature: Pipeline execution with stream backend selection
     And the released producer exits with the broken-pipe status
     And the pipeline reports the producer as its failure
 
-  Scenario: Pipeline raises when Rust is forced but unavailable
+  Scenario Outline: Pipeline raises when Rust is forced but unavailable
     Given the stream backend is set to rust
     And the Rust extension is not available for pipeline execution
-    And a two stage python pipeline with an immediately-exiting downstream stage
-    When I attempt to run the pipeline synchronously
+    And a two stage python pipeline with an <mode> downstream stage
+    When I attempt to run the pipeline under a watchdog without a timeout
     Then an ImportError is raised during pipeline execution
+
+    Examples:
+      | mode                |
+      | immediately-exiting |
+      | uppercasing         |
