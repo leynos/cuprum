@@ -4503,6 +4503,18 @@ up to 250 ms for its default executor. Python can warn if workers are still
 running. Arrange for those workers to stop, as they can otherwise delay
 interpreter exit.
 
+The `cuprum._sync_callbacks` logger reports two private-loop warnings. Filter on
+`cuprum_action` and `cuprum_outcome` to count them across runs:
+
+- `sync_callback_shutdown_abandoned` with outcome `abandoned` reports
+  `cuprum_pending_tasks` and `cuprum_callback_allowance_s`.
+- `sync_executor_shutdown_expired` with outcome `expired` reports
+  `cuprum_executor_allowance_s` when the early Python 3.12 deadline expires or
+  Python promotes the executor timeout warning to an exception.
+
+These warnings describe the whole loop and carry no individual pipeline stage's
+execution ID.
+
 What reached the exception depends on each stream's capture policy, exactly as
 it would on a completed result; a bounded policy may also have discarded part
 of what the child wrote. `TimeoutExpired.output` and `.stderr` are

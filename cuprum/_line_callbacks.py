@@ -210,7 +210,16 @@ def _invoke_on_line(
     context: _LineEmissionContext,
     event: LineEvent | None = None,
 ) -> _LineHookOutcome:
-    """Stamp ``line`` — or reuse a deferred stamp — for the caller's hook."""
+    """Stamp a line unless its synchronous callback scope is cancelling.
+
+    The scope lookup deliberately skips new hooks while preserving capture
+    finalized by a reader that is already unwinding cancellation.
+
+    Returns
+    -------
+    _LineHookOutcome
+        The callback result, or None when no hook may be invoked.
+    """
     if context.on_line is None:
         return None
     if _sync_callback_cancelled():

@@ -10708,6 +10708,18 @@ only for awaitable hook results. It checks for reader cancellation before
 invoking another hook. Keep this policy out of shared drain settlement, where
 an asynchronous caller owns the event loop.
 
+`cuprum/_sync_callback_shutdown.py` owns the task and executor deadlines. The
+loop owner supplies the callback tasks, failure reporter and Python version.
+The shutdown module classifies both spellings of CPython's executor join
+warning for the applicable allowance. It propagates unrelated warnings.
+
+Shutdown warnings describe the private loop. A pipeline can have several stage
+execution IDs, and a task left on the loop may belong to none of them. The loop
+closes after the command coroutine finishes, when a stage may already have
+published its terminal `settled` event. Keep these warnings independent of
+stage IDs and stage observation hooks. Dispatching an asynchronous hook here
+could also create new work on the loop being closed.
+
 On Python 3.12.0 to 3.12.2, `_join_legacy_executor` bounds the await before the
 executor join. Those versions apply the join timeout only after the await
 finishes. Passing zero to the final join keeps shutdown within the same
