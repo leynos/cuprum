@@ -42,6 +42,10 @@ dev = [
     "pyright",
     "pytest-timeout",
     "pytest-xdist",
+    # Documentation-example integration tests a real Cuprum command through a
+    # CmdMox PATH shim. The published beta1 wheel has no transitive Cuprum pin;
+    # CmdMox's unreleased main pins beta3, so this stays an explicit prerelease.
+    "cmd-mox==0.3.0b1",
     "syrupy",
     "ty==0.0.74",
     # Kept in step with .github/workflows/build-wheels.yml and
