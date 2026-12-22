@@ -1575,10 +1575,15 @@ manifest. Cargo treats that as the publication and compatibility contract, and
 MSRV-aware Clippy lints use it while the Linux debug lint route runs on the
 dev-fast nightly. `make msrv-check` separately compiles every workspace target
 on Rust `1.88.0` without the fragment, so the accelerated lint compiler cannot
-replace compatibility verification. `cargo metadata --locked` reports
-`encoding_rs` 0.8.44 at `rust_version` `1.88`, the highest non-workspace
-declaration; `wasip2` at `1.87.0` is reachable only under the unsupported
-`wasm32-wasip2` target. No host target raises the floor above the workspace pin.
+replace compatibility verification. It checks the committed `rust/Cargo.lock`,
+development dependencies included, and fails if the lockfile is out of date. CI
+runs it before `make lint`, so a dependency that needs a newer compiler is
+reported early. When that happens, keep the last compatible version of the
+dependency; do not pass `--ignore-rust-version`. `cargo metadata --locked`
+reports `encoding_rs` 0.8.44 at `rust_version` `1.88`, the highest
+non-workspace declaration; `wasip2` at `1.87.0` is reachable only under the
+unsupported `wasm32-wasip2` target. No host target raises the floor above the
+workspace pin.
 
 Maturin accepts a Cargo executable but cannot pass Cargo's configuration-file
 flag itself. The Linux-only `tools/dev-fast/cargo` adapter receives the injected

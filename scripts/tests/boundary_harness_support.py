@@ -23,6 +23,13 @@ if typ.TYPE_CHECKING:
 # Cargo metadata may wait for the shared package-cache lock.
 CARGO_METADATA_TIMEOUT_SECONDS = 120
 
+# Rust 1.88.0 diagnostics, trimmed to the lines the probe classifier reads.
+FORBID_NOTE = """\
+note: the lint level is defined here
+1 | #![forbid(unsafe_code)]
+"""
+UNSAFE_BLOCK_REJECTION = f"error: usage of an `unsafe` block\n{FORBID_NOTE}"
+
 
 def copy_boundary_repository(tmp_path: Path) -> Path:
     """Copy the Rust workspace and the tool pins into a temporary root.

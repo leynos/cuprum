@@ -345,6 +345,13 @@ jobs:
       - name: Install the YAML lint tools
         uses: leynos/shared-actions/.github/actions/install-yaml-lint@a9e83dc3b9692e13912aeef001968007f99d232f
 
+      # The accelerated lint pass uses a maintenance nightly, so retain a
+      # separate fragment-free compilation check on the published Rust MSRV. It
+      # runs before lint so that a dependency needing a newer compiler is
+      # reported at once.
+      - name: Verify Rust MSRV
+        run: make msrv-check
+
       - name: Run lint, including Skylos dead-code detection
         run: /usr/bin/make lint
 
@@ -353,11 +360,6 @@ jobs:
 
       - name: Duplication gate
         uses: leynos/shared-actions/.github/actions/df12-duplication@a9e83dc3b9692e13912aeef001968007f99d232f
-
-      # The accelerated lint pass uses a maintenance nightly, so retain a
-      # separate fragment-free compilation check on the published Rust MSRV.
-      - name: Verify Rust MSRV
-        run: make msrv-check
 
       # The Windows wheel build compiles this arm but without `-D warnings`,
       # so it catches a Windows arm that fails to build and nothing else. This
