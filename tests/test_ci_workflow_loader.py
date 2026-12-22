@@ -13,6 +13,7 @@ import typing as typ
 
 import pytest
 
+from tests.helpers import ci_workflows
 from tests.helpers.ci_workflows import read_source, read_workflow, workflow_sources
 
 if typ.TYPE_CHECKING:
@@ -140,3 +141,31 @@ def test_a_failed_parse_is_not_served_from_the_cache(tmp_path: Path) -> None:
     for _ in range(2):
         with pytest.raises(AssertionError, match=r"ci\.yml is not valid YAML"):
             read_workflow(workflow)
+
+
+def test_a_parser_failure_is_not_cached_for_a_later_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single transient parse failure leaves the cache key retryable."""
+    workflow = tmp_path / "retry.yml"
+    workflow.write_text("jobs:\n  retry: {}\n", encoding="utf-8")
+    source = workflow.read_text(encoding="utf-8")
+    calls = 0
+    parse = ci_workflows.parse_document
+
+    def fail_once(text: str, name: str) -> dict[object, object]:
+        """Raise on the first call, then delegate to the real parser."""
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            message = "retry.yml had a transient parse failure"
+            raise AssertionError(message)
+        return parse(text, name)
+
+    monkeypatch.setattr(ci_workflows, "parse_document", fail_once)
+    with pytest.raises(AssertionError, match="transient parse failure"):
+        read_workflow(workflow)
+    assert read_workflow(workflow) == {"jobs": {"retry": {}}}, (
+        f"the second read of {source!r} must reparse and succeed"
+    )
+    assert calls == 2, f"the failed parse was cached: parser calls={calls}"
