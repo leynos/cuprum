@@ -19,7 +19,13 @@ _PROTOCOL_VERSION = 1
 
 # Failure stages the supervisor can report before it creates a command. A
 # failure at any other stage leaves open the possibility a command existed.
-_PRE_COMMAND_FAILURE_STAGES = frozenset({"subreaper", "descriptor", "proc", "spawn"})
+_PRE_COMMAND_FAILURE_STAGES = frozenset({
+    "subreaper",
+    "descriptor",
+    "proc",
+    "signals",
+    "spawn",
+})
 
 
 class _ProtocolError(Exception):

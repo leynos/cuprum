@@ -3214,7 +3214,10 @@ teardown modules now lives in the repository layout guide, under
 is `_supervisor_runtime.py`; `_supervisor_pipes.py` owns stream transport work,
 `_supervisor_channel.py` owns control-channel framing, and
 `_supervisor_failures.py` maps failure records to host exceptions.
-`_supervisor_runtime.py` creates the error records.
+`_supervisor_runtime.py` creates the error records. If wake-up pipe or signal
+handler installation fails before command creation, the host logs
+`cuprum.supervisor_unavailable` with `stage=signals` and the error number when
+available.
 
 Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
 through the `cuprum._group_teardown` logger and delegates event publication to

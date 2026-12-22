@@ -29,7 +29,7 @@ def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
     RuntimeError
         If supervision fails for any other reason.
     """
-    if failure.stage in {"subreaper", "proc", "descriptor"}:
+    if failure.stage in {"subreaper", "proc", "descriptor", "signals"}:
         _LOGGER.warning(
             "cuprum.supervisor_unavailable stage=%s errno=%r message=%s",
             failure.stage,
