@@ -877,7 +877,7 @@ test-rust: $(RUST_DEBUG_PREREQUISITE) ## Run the Rust suite
 msrv-check: ## Verify every Rust target compiles on the published MSRV
 	rustup run "$(MSRV_TOOLCHAIN)" rustc -vV
 	RUSTUP_TOOLCHAIN="$(MSRV_TOOLCHAIN)" $(CARGO) -V
-	cd $(RUST_DIR) && $(MSRV_CARGO_COMMAND) check --workspace --all-targets --all-features
+	cd $(RUST_DIR) && $(MSRV_CARGO_COMMAND) check --locked --workspace --all-targets --all-features
 
 modern-stable-toolchain-check: ## Verify the pinned modern stable Rust and Cargo toolchain
 	@$(MODERN_STABLE_TOOLCHAIN_CHECK_COMMAND)

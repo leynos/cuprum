@@ -5,21 +5,35 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses as dc
+import re
 import typing as typ
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
+# Public probes carry documentation because the workspace denies missing docs:
+# each probe must break the unsafe-code rule and no other.
 UNSAFE_PROBES = (
-    "pub fn unsafe_probe() { unsafe {} }",
-    "pub unsafe fn unsafe_probe() {}",
+    "/// Probe.\npub fn unsafe_probe() { unsafe {} }",
+    "/// Probe.\npub unsafe fn unsafe_probe() {}",
     "unsafe trait Probe {} unsafe impl Probe for () {}",
 )
+ANSI_STYLE = re.compile(r"\x1b\[[0-9;]*m")
+ERROR_HEADLINE = re.compile(r"^error(?:\[E\d+\])?: .*$", re.MULTILINE)
+UNSAFE_CODE_ERROR = re.compile(
+    r"error: (?:usage|declaration|implementation) of an `unsafe` \w+"
+)
+SUMMARY_ERROR = re.compile(r"error: (?:aborting due to|could not compile) .+")
 
 
 def unsafe_was_forbidden(code: int, output: str) -> bool:
-    """Return whether compiler output shows the required unsafe prohibition.
+    """Return whether the unsafe prohibition alone made compilation fail.
+
+    A probe that also hits an unrelated error proves nothing: the compiler
+    might have rejected the source without the prohibition. Every error must
+    therefore be an ``unsafe_code`` diagnostic or Cargo's or rustc's closing
+    summary.
 
     Parameters
     ----------
@@ -31,11 +45,21 @@ def unsafe_was_forbidden(code: int, output: str) -> bool:
     Returns
     -------
     bool
-        Whether compilation failed and its output names a required unsafe
-        prohibition marker.
+        Whether compilation failed, its output names a required unsafe
+        prohibition marker, and it reports no unrelated error.
     """
+    plain = ANSI_STYLE.sub("", output)
     markers = ("forbid(unsafe_code)", "-F unsafe-code")
-    return code != 0 and any(marker in output for marker in markers)
+    if code == 0 or not any(marker in plain for marker in markers):
+        return False
+    causes = [
+        headline
+        for headline in ERROR_HEADLINE.findall(plain)
+        if SUMMARY_ERROR.fullmatch(headline) is None
+    ]
+    return bool(causes) and all(
+        UNSAFE_CODE_ERROR.fullmatch(cause) is not None for cause in causes
+    )
 
 
 @contextlib.contextmanager
