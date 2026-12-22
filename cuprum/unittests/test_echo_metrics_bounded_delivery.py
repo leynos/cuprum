@@ -10,7 +10,7 @@ from cuprum.adapters.echo_metrics import (
     EchoMetricsHook,
 )
 from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 
 
 @pytest.mark.parametrize(

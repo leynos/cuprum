@@ -27,10 +27,8 @@ from cuprum._backend import (
     get_stream_backend,
     set_rust_availability_for_testing,
 )
-from cuprum._testing import (
-    configure_pump_stream_dispatch_for_testing,
-    reset_pump_stream_dispatch_for_testing,
-)
+from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchDependencies
+from cuprum._testing import install_pump_dispatch_overrides
 from cuprum.unittests._native_pump_lifecycle_test_helpers import (
     _SYNC_PIPELINE_CLEANUP_GRACE_S,
     _SYNC_PIPELINE_TIMEOUT_S,
@@ -43,11 +41,12 @@ from cuprum.unittests._native_pump_lifecycle_test_helpers import (
     _SyncPipelineRun,
     _wait_for_deferred_cleanup,
 )
-from cuprum.unittests._rust_pump_test_helpers import install_fake_pump
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
     from cuprum.program import Program
     from cuprum.sh import Pipeline
 
@@ -71,7 +70,7 @@ def test_sync_cancellation_returns_before_late_native_worker_settles(
         os.close(writer_fd)
         return 0
 
-    _install_blocking_pump(monkeypatch, blocking_pump)
+    backend = _install_blocking_pump(blocking_pump)
     reader_fd, writer_fd = os.pipe()
     state = _pipeline_stream_native_cleanup._RustPumpState(
         reader_fd=reader_fd,
@@ -87,7 +86,10 @@ def test_sync_cancellation_returns_before_late_native_worker_settles(
     async def cancel_native_pump() -> None:
         """Cancel one native pump after its worker has begun blocking."""
         task = asyncio.create_task(
-            _pipeline_streams._run_rust_pump_with_blocking_fds(state=state)
+            _pipeline_streams._run_rust_pump_with_blocking_fds(
+                state=state,
+                pipeline_backend=backend,
+            )
         )
         started = await asyncio.to_thread(lifecycle.worker_started.wait, 5.0)
         assert started, "the native worker must begin before cancellation"
@@ -125,7 +127,7 @@ def test_sync_cancellation_returns_before_late_native_worker_settles(
 def _install_sync_pipeline_worker(
     monkeypatch: pytest.MonkeyPatch,
     lifecycle: _ExecutorLifecycle,
-) -> tuple[mock.Mock, mock.Mock]:
+) -> tuple[mock.Mock, mock.Mock, PipelinePumpBackend]:
     """Install a held worker and record the completion callback's cleanup."""
     native_reader_close = mock.Mock(
         wraps=_pipeline_stream_native_completion._close_rust_reader_fd
@@ -170,14 +172,30 @@ def _install_sync_pipeline_worker(
     monkeypatch.setattr(
         _pipeline_stream_fds._BlockingModeGuard, "restore", record_restore
     )
-    _install_blocking_pump(monkeypatch, blocking_pump)
-    return native_reader_close, state_fd_close
+    backend = _install_blocking_pump(blocking_pump)
+    return native_reader_close, state_fd_close, backend
 
 
-def _enable_rust_raw_fd_path(sync_run: _SyncPipelineRun) -> None:
-    """Configure and clear the test seam for the real stream descriptors."""
-    configure_pump_stream_dispatch_for_testing(
-        on_rust_fd_path_attempt=lambda: sync_run.rust_attempts.append(None),
+def _enable_rust_raw_fd_path(
+    monkeypatch: pytest.MonkeyPatch,
+    sync_run: _SyncPipelineRun,
+    backend: PipelinePumpBackend,
+) -> None:
+    """Inject the Rust-path extractor and enable backend selection."""
+
+    def extract_raw_fd(
+        stream: asyncio.StreamReader | asyncio.StreamWriter | None,
+    ) -> int | None:
+        """Record descriptor extraction and delegate to the production path."""
+        sync_run.rust_attempts.append(None)
+        return _pipeline_stream_fds._extract_stream_fd(stream)
+
+    install_pump_dispatch_overrides(
+        monkeypatch,
+        pipeline_backend=backend,
+        dependencies=_PumpStreamDispatchDependencies(
+            raw_fd_extractor=extract_raw_fd,
+        ),
     )
     set_rust_availability_for_testing(is_available=True)
     _check_rust_available.cache_clear()
@@ -186,7 +204,6 @@ def _enable_rust_raw_fd_path(sync_run: _SyncPipelineRun) -> None:
 
 def _reset_rust_raw_fd_path() -> None:
     """Restore backend selection after a synchronous lifecycle regression test."""
-    reset_pump_stream_dispatch_for_testing()
     set_rust_availability_for_testing(is_available=None)
     _check_rust_available.cache_clear()
     get_stream_backend.cache_clear()
@@ -259,14 +276,14 @@ def test_sync_pipeline_timeout_returns_before_late_native_worker_settles(
     lifecycle = _ExecutorLifecycle()
     sync_run = _SyncPipelineRun()
     pipeline, allowlist = _make_sync_timeout_pipeline()
-    native_reader_close, state_fd_close = _install_sync_pipeline_worker(
+    native_reader_close, state_fd_close, backend = _install_sync_pipeline_worker(
         monkeypatch,
         lifecycle,
     )
+    _enable_rust_raw_fd_path(monkeypatch, sync_run, backend)
     create_pipe_tasks = mock.Mock(wraps=_pipeline_collect._create_pipe_tasks)
     monkeypatch.setattr(_pipeline_collect, "_create_pipe_tasks", create_pipe_tasks)
     monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
-    _enable_rust_raw_fd_path(sync_run)
     _delay_pump_dispatch(monkeypatch, startup_delay_s)
     _arm_timeout_after_worker_starts(monkeypatch, lifecycle.worker_started)
     caller = threading.Thread(
@@ -280,8 +297,8 @@ def test_sync_pipeline_timeout_returns_before_late_native_worker_settles(
             "the two-stage pipeline must start the Rust raw-FD pump"
         )
         _assert_sync_timeout_returned(caller, sync_run, started_at)
-        assert sync_run.rust_attempts == [None], (
-            "the pipeline must take the Rust raw-FD path"
+        assert len(sync_run.rust_attempts) == 2, (
+            "the pipeline must extract both raw descriptors for the Rust path"
         )
         assert create_pipe_tasks.call_args is not None, (
             "the pipeline must create its inter-stage pump tasks"
@@ -321,11 +338,14 @@ def test_deferred_grace_releases_paused_reader_before_loop_closes(
     lifecycle = _ExecutorLifecycle()
     sync_run = _SyncPipelineRun()
     pipeline, allowlist = _make_sync_timeout_pipeline()
-    _install_sync_pipeline_worker(monkeypatch, lifecycle)
+    _native_reader_close, _state_fd_close, backend = _install_sync_pipeline_worker(
+        monkeypatch,
+        lifecycle,
+    )
+    _enable_rust_raw_fd_path(monkeypatch, sync_run, backend)
     create_pipe_tasks = mock.Mock(wraps=_pipeline_collect._create_pipe_tasks)
     monkeypatch.setattr(_pipeline_collect, "_create_pipe_tasks", create_pipe_tasks)
     monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
-    _enable_rust_raw_fd_path(sync_run)
     _delay_pump_dispatch(monkeypatch, startup_delay_s)
     _arm_timeout_after_worker_starts(monkeypatch, lifecycle.worker_started)
     caller = threading.Thread(
@@ -382,8 +402,7 @@ def _assert_caller_reader_transport_released(
 
 
 def _install_blocking_pump(
-    monkeypatch: pytest.MonkeyPatch,
     pump: cabc.Callable[[int, int], int],
-) -> None:
-    """Install the native worker double without leaking module setup details."""
-    install_fake_pump(monkeypatch, pump)
+) -> PipelinePumpBackend:
+    """Build the native worker backend without leaking module setup details."""
+    return fake_pump_backend(pump)

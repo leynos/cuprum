@@ -79,21 +79,40 @@ def build_python_catalogue_env() -> PythonCatalogue:
 
 
 # A producer that never stops on its own: the pipeline can settle only once the
-# pump is finished with its stdout. BrokenPipeError is deliberately left
-# uncaught, so a released pipe ends the stage instead of hiding the release.
+# pump is finished with its stdout. A released pipe exits with 42 through
+# os._exit so interpreter shutdown cannot replace the status with a flush
+# failure. Windows reports a closed pipe as OSError(EINVAL) from the CRT
+# rather than BrokenPipeError, so both errnos are accepted and other failures
+# keep their ordinary status.
 _CONTINUING_PRODUCER_CODE = """
+import errno
+import os
 import sys
 
 chunk = b'x' * 4096
-while True:
-    sys.stdout.buffer.write(chunk)
-    sys.stdout.buffer.flush()
+try:
+    while True:
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+except OSError as error:
+    if error.errno not in (errno.EINVAL, errno.EPIPE):
+        raise
+    os._exit(42)
 """.strip()
 
-# Reads one byte and exits successfully, closing the hop while the producer is
-# still writing.
+# The consumer reads more than the pump's buffered prefix can hold before it
+# exits. The native hand-off drains that prefix before submitting a worker, so
+# reading past it guarantees the consumer closes only after a native worker is
+# running; otherwise a close during the prefix drain legitimately takes the
+# prefix-close path and emits no SUBMITTED hand-off event.
+_EARLY_CLOSE_CONSUMER_READ_BYTES = 512 * 1024
+
+# Reads the prefix-exceeding payload and exits successfully, closing the hop
+# while the producer is still writing.
 _EARLY_EXITING_CONSUMER_CODE = (
-    "import sys; sys.stdin.buffer.read(1); sys.stdout.write('done')"
+    "import sys; "
+    f"sys.stdin.buffer.read({_EARLY_CLOSE_CONSUMER_READ_BYTES}); "
+    "sys.stdout.write('done')"
 )
 
 

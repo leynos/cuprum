@@ -14,7 +14,7 @@ from cuprum import _streams_rs
 from cuprum.adapters.pump_metrics import RUST_PUMP_HANDOFF_TOTAL, PumpMetricsHook
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 
 
 class _NativeLoadError(ImportError):

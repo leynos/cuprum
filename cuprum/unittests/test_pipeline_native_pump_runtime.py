@@ -25,12 +25,12 @@ def test_submission_never_waits_behind_a_busy_worker() -> None:
     release = threading.Event()
     submitted = 8
 
-    def block(reader_fd: int, _writer_fd: int) -> int:
+    def block(reader_fd: int, _writer_fd: int) -> tuple[int, bool]:
         """Occupy a worker until the test releases every blocked pump."""
         with started_lock:
             started.append(reader_fd)
         release.wait()
-        return 0
+        return 0, False
 
     futures = [executor.submit(block, token, token) for token in range(submitted)]
     deadline = time.monotonic() + 5.0
@@ -50,7 +50,12 @@ def test_submission_never_waits_behind_a_busy_worker() -> None:
         f"but only {started_count} of {submitted} started while all workers "
         f"were busy"
     )
-    assert [future.result(timeout=5.0) for future in futures] == [0] * submitted
+    assert [future.result(timeout=5.0) for future in futures] == [
+        (0, False)
+    ] * submitted, (
+        "every worker must report the pipeline entry point's zero-byte, "
+        "clean-transfer summary"
+    )
 
 
 def test_idle_workers_are_reused_within_the_retention_limit() -> None:
@@ -58,9 +63,9 @@ def test_idle_workers_are_reused_within_the_retention_limit() -> None:
     executor = _PooledNativePumpExecutor(idle_limit=2)
     baseline = threading.active_count()
 
-    def quick(_reader_fd: int, _writer_fd: int) -> int:
+    def quick(_reader_fd: int, _writer_fd: int) -> tuple[int, bool]:
         """Complete immediately so the worker returns to the idle pool."""
-        return 0
+        return 0, False
 
     for _ in range(12):
         executor.submit(quick, 0, 0).result(timeout=5.0)
@@ -90,10 +95,10 @@ def test_pooled_native_pump_executor_does_not_join_at_exit() -> None:
         started = threading.Event()
         release = threading.Event()
 
-        def block(_reader_fd: int, _writer_fd: int) -> int:
+        def block(_reader_fd: int, _writer_fd: int) -> tuple[int, bool]:
             started.set()
             release.wait()
-            return 0
+            return 0, False
 
         _PooledNativePumpExecutor().submit(block, 0, 0)
         if not started.wait(timeout=1.0):

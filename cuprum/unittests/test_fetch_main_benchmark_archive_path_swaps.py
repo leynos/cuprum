@@ -16,7 +16,7 @@ import pytest
 
 import benchmarks._archive_fs as archive_fs
 import benchmarks._archive_publication as publication
-import benchmarks._archive_walk as archive_walk
+from benchmarks._archive_recovery import RollbackIncompleteError
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -228,11 +228,11 @@ def test_moved_output_root_between_creations_is_rejected(
     moved = tmp_path / "moved"
     sentinel = tmp_path / "outside-sentinel"
     sentinel.write_text("untouched", encoding="utf-8")
-    real_recheck = publication._Publisher._recheck_root
+    real_recheck = publication.Publisher._recheck_root
     triggered = False
 
     def move_root_before_recheck(
-        self: publication._Publisher,
+        self: publication.Publisher,
         prefix: cabc.Sequence[str],
         identities: cabc.Sequence[tuple[int, int]],
     ) -> None:
@@ -245,7 +245,7 @@ def test_moved_output_root_between_creations_is_rejected(
         real_recheck(self, prefix, identities)
 
     monkeypatch.setattr(
-        publication._Publisher,
+        publication.Publisher,
         "_recheck_root",
         move_root_before_recheck,
     )
@@ -331,7 +331,7 @@ def test_replacing_an_already_opened_nested_parent_aborts_publication(
     moved = tmp_path / "moved"
     nested = output_dir / "nested"
     real_preflight = publication._preflight_targets
-    real_recheck = publication._Publisher._recheck_root
+    real_recheck = publication.Publisher._recheck_root
 
     def prepare_nested() -> None:
         """Create the nested parent so the recheck has an opened chain."""
@@ -351,7 +351,7 @@ def test_replacing_an_already_opened_nested_parent_aborts_publication(
     nested_replaced = False
 
     def replace_nested_before_recheck(
-        self: publication._Publisher,
+        self: publication.Publisher,
         prefix: cabc.Sequence[str],
         identities: cabc.Sequence[tuple[int, int]],
     ) -> None:
@@ -368,7 +368,7 @@ def test_replacing_an_already_opened_nested_parent_aborts_publication(
 
     monkeypatch.setattr(publication, "_preflight_targets", preflight_then_open)
     monkeypatch.setattr(
-        publication._Publisher,
+        publication.Publisher,
         "_recheck_root",
         replace_nested_before_recheck,
     )
@@ -459,16 +459,14 @@ def test_moving_the_member_parent_after_it_is_opened_aborts_the_rename(
         output_fd: int,
         parts: cabc.Sequence[str],
         *,
-        destination: pth.Path,
-        recheck: archive_walk.ChainRecheck,
+        request: publication._ParentRequest,
     ) -> cabc.Iterator[int]:
         """Open and verify the parent, then move it out of the root."""
         nonlocal triggered
         with real_parent(
             output_fd,
             parts,
-            destination=destination,
-            recheck=recheck,
+            request=request,
         ) as parent_fd:
             if not triggered and parts:
                 triggered = True
@@ -482,13 +480,19 @@ def test_moving_the_member_parent_after_it_is_opened_aborts_the_rename(
         parent_moved_after_opening,
     )
 
-    with pytest.raises(ValueError, match=r"output directory|destination directory"):
+    with pytest.raises(
+        RollbackIncompleteError, match="created directory changed before removal"
+    ) as caught:
         extract_artefact_archive(
             archive_bytes=_zip_bytes({"nested/baseline.json": b"{}"}),
             output_dir=output_dir,
             limits=_limits(),
         )
 
+    cause = caught.value.__cause__
+    assert isinstance(cause, ValueError), "the original rejection must survive"
+    assert "destination directory" in str(cause), "the moved parent must be rejected"
+    assert nested.is_dir(), "rollback must preserve the replacement directory"
     assert triggered, "the parent move must have run"
     assert not (nested / "baseline.json").exists(), (
         "the replacement parent must not receive the published file"

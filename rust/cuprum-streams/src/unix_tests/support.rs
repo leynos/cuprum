@@ -14,7 +14,7 @@ use std::{
 
 use rstest_bdd::{Slot, StepResult};
 
-use crate::{BufferSize, PumpError};
+use crate::{BufferSize, PumpError, PumpSummary};
 
 /// How long a scenario waits for a pipe to reach end of input.
 ///
@@ -113,8 +113,11 @@ pub(super) fn sink_expectation(
 /// The public pump's return value, reduced to what a scenario asserts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ObservedPump {
-    /// The pump returned the number of bytes it transferred.
+    /// The pump reached end of input, transferring this many bytes.
     Transferred(u64),
+    /// The pump stopped because the downstream reader was gone, after
+    /// transferring this many bytes.
+    DownstreamClosed(u64),
     /// The pump returned the semantic I/O failure variant.
     IoFailure,
     /// The pump failed in a way no scenario expects; the rendering names it.
@@ -128,9 +131,12 @@ pub(super) enum ObservedPump {
 /// Steps record this and the `Then` steps assert it, so a scenario whose steps
 /// ran out of order fails with the slot that was missing rather than with a
 /// bare unwrap.
-pub(super) fn observe_pump(result: Result<u64, PumpError>) -> ObservedPump {
+pub(super) fn observe_pump(result: Result<PumpSummary, PumpError>) -> ObservedPump {
     match result {
-        Ok(bytes) => ObservedPump::Transferred(bytes),
+        Ok(summary) if summary.downstream_closed => {
+            ObservedPump::DownstreamClosed(summary.bytes_written)
+        }
+        Ok(summary) => ObservedPump::Transferred(summary.bytes_written),
         Err(PumpError::Io(_)) => ObservedPump::IoFailure,
         Err(other) => ObservedPump::OtherFailure(format!("{other:?}")),
     }

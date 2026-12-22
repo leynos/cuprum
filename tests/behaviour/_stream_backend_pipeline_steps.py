@@ -12,6 +12,7 @@ for the work rather than a second place for it.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import typing as typ
 
@@ -24,18 +25,25 @@ from cuprum._testing import (
     force_python_pump_fallback,
     set_rust_availability_for_testing,
 )
+from cuprum.pump_observation import observe_pump
 from tests.behaviour._native_pipeline_hand_off import _make_echo_python_pipeline
 from tests.helpers.catalogue import early_close_pipeline
 
 if typ.TYPE_CHECKING:
     from cuprum import sh
     from cuprum.program import Program
-    from cuprum.sh import PipelineResult
+    from cuprum.pump_events import PumpEvent
+    from cuprum.sh import Pipeline, PipelineResult
 
 # The deadline the released-producer scenario allows. A released stage settles
 # in well under a second, so half of this bound still fails a fallback that
 # waits for the producer instead of releasing its reader.
 _EARLY_CLOSE_DEADLINE_S = 10.0
+
+# The outer watchdog wraps a pipeline run that has no deadline of its own, so a
+# stalled release fails the test instead of hanging the suite. Its expiry
+# cancels the run and waits for its shielded cleanup to finish.
+_EARLY_CLOSE_WATCHDOG_S = 10.0
 
 # The downstream stage each named mode runs, so one step serves both pipelines.
 _DOWNSTREAM_MODES = {
@@ -49,12 +57,14 @@ class _PipelineRun(typ.NamedTuple):
 
     The deadline travels with the result so an assertion can judge the elapsed
     time without importing this module's constant into the test module, which
-    would pre-import the step plugin.
+    would pre-import the step plugin. ``events`` carries any pump observations
+    recorded by the run, empty when the scenario does not observe them.
     """
 
     result: PipelineResult
     elapsed_s: float
     deadline_s: float
+    events: tuple[PumpEvent, ...] = ()
 
 
 # -- Given steps --------------------------------------------------------------
@@ -106,15 +116,22 @@ def given_rust_unavailable() -> None:
     "inter-stage file descriptor extraction fails",
     target_fixture="python_pump_fallback_counter",
 )
-def given_fd_extraction_fails() -> dict[str, int]:
+def given_fd_extraction_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, int]:
     """Force FD extraction to fail so dispatch falls back to Python pumping.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Patch manager that scopes the dispatch override to the scenario.
 
     Returns
     -------
     dict[str, int]
         Mutable call counter updated when the Python fallback pump executes.
     """
-    return force_python_pump_fallback()
+    return force_python_pump_fallback(monkeypatch)
 
 
 @given(
@@ -205,6 +222,45 @@ def when_run_sync_with_deadline(
     with scoped(ScopeConfig(allowlist=allowlist)):
         result = pipeline.run_sync(timeout=_EARLY_CLOSE_DEADLINE_S)
     return _PipelineRun(result, time.monotonic() - started, _EARLY_CLOSE_DEADLINE_S)
+
+
+async def _run_pipeline_under_watchdog(pipeline: Pipeline) -> PipelineResult:
+    """Run ``pipeline`` without its own deadline under a cancellation watchdog."""
+    async with asyncio.timeout(_EARLY_CLOSE_WATCHDOG_S):
+        return await pipeline.run()
+
+
+@when(
+    "I run the pipeline asynchronously under a watchdog without a timeout",
+    target_fixture="pipeline_run",
+)
+def when_run_under_watchdog(
+    pipeline_under_test: tuple[sh.Pipeline, frozenset[Program]],
+) -> _PipelineRun:
+    """Execute the pipeline without a deadline, bounded only by the watchdog.
+
+    Parameters
+    ----------
+    pipeline_under_test : tuple[sh.Pipeline, frozenset[Program]]
+        The pipeline and the allowlist of programs required.
+
+    Returns
+    -------
+    _PipelineRun
+        The result, the elapsed seconds, the watchdog bound, and any pump
+        observations recorded during the run.
+    """
+    pipeline, allowlist = pipeline_under_test
+    events: list[PumpEvent] = []
+    started = time.monotonic()
+    with scoped(ScopeConfig(allowlist=allowlist)), observe_pump(events.append):
+        result = asyncio.run(_run_pipeline_under_watchdog(pipeline))
+    return _PipelineRun(
+        result,
+        time.monotonic() - started,
+        _EARLY_CLOSE_WATCHDOG_S,
+        tuple(events),
+    )
 
 
 @when(

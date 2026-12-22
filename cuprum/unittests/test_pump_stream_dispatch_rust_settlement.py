@@ -17,7 +17,13 @@ from cuprum import (
     _pipeline_stream_native_completion,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _nonblocking_pipe_pair,
     _run_with_inline_executor_returning,
     clear_backend_caches,
@@ -36,7 +42,7 @@ class _HeldNativePump:
 
     def __init__(self) -> None:
         """Create a pending future controlled by the test."""
-        self.future: cf.Future[int] = cf.Future()
+        self.future: cf.Future[tuple[int, bool]] = cf.Future()
         self.submitted = asyncio.Event()
         self.received_fds: list[int] = []
 
@@ -54,7 +60,7 @@ class _HeldNativePump:
         self,
         function: object,
         *args: object,
-    ) -> cf.Future[int]:
+    ) -> cf.Future[tuple[int, bool]]:
         """Start native work and defer publication of its completion."""
         typ.cast("cabc.Callable[..., object]", function)(*args)
         self.submitted.set()
@@ -120,7 +126,7 @@ class _CancelledPumpSettlement:
     close_native_reader: mock.Mock
     close_state_fd: mock.Mock
     write_fd: int
-    task: asyncio.Task[bool]
+    task: asyncio.Task[_pipeline_streams._RustHopResult]
 
 
 class TestRustPumpSettlement:
@@ -146,9 +152,8 @@ class TestRustPumpSettlement:
             os.close(writer_fd)
             return 0
 
-        import cuprum._streams_rs as streams_rs
-
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", close_duplicate)
+        backend = pipeline_pump_backend(close_duplicate)
+        dependencies = _PumpStreamDispatchDependencies()
         monkeypatch.setattr(_pipeline_streams, "_close_stream_writer", close_writer)
 
         with _nonblocking_pipe_pair() as (
@@ -161,18 +166,23 @@ class TestRustPumpSettlement:
             result = asyncio.run(
                 _run_with_inline_executor_returning(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=_pipeline_streams._RustPumpHandoff(
                             reader_fd=read_fd,
                             writer_fd=write_fd,
                             cleanup_grace_s=0.5,
                         ),
+                        dispatch=make_pump_dispatch_plan(
+                            pipeline_backend=backend, dependencies=dependencies
+                        ),
                     )
                 )
             )
 
-        assert result is True, "expected successful native pumping to report handled"
+        assert result is _pipeline_streams._RustHopResult.TRANSFERRED, (
+            "expected a clean native pump to report a completed transfer"
+        )
         close_writer.assert_awaited_once_with(None)
 
 
@@ -187,7 +197,7 @@ async def _settle_cancelled_native_pump_and_verify_descriptor_ownership(
         assert reused_writer_fd == settlement.native_pump.received_fds[0], (
             "the native duplicate's numeric slot should be available for reuse"
         )
-        settlement.native_pump.future.set_result(0)
+        settlement.native_pump.future.set_result((0, False))
         await asyncio.wait_for(settlement.cleanup.finished.wait(), timeout=0.5)
 
         assert settlement.cleanup.order == ["pause", "drain", "restore", "resume"], (
@@ -214,7 +224,7 @@ async def _cancel_native_pump_and_verify_deferred_cleanup(
     *,
     native_pump: _HeldNativePump,
     cleanup: _CleanupOrder,
-    task: asyncio.Task[bool],
+    task: asyncio.Task[_pipeline_streams._RustHopResult],
 ) -> None:
     """Cancel native pumping and verify cleanup waits for worker settlement."""
     await asyncio.wait_for(native_pump.submitted.wait(), timeout=0.5)
@@ -234,22 +244,17 @@ async def _cancel_native_pump_and_verify_deferred_cleanup(
     os.fstat(native_pump.received_fds[0])
 
 
-async def _cancel_before_native_worker_settles(
+def _patch_settlement_cleanup_seams(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Cancel a pump task and verify completion-owned cleanup ordering."""
-    native_pump = _HeldNativePump()
-    cleanup = _CleanupOrder()
+    cleanup: _CleanupOrder,
+) -> tuple[mock.Mock, mock.Mock]:
+    """Install cleanup spies and record the hand-off ordering."""
     close_native_reader = mock.Mock(
         wraps=_pipeline_stream_native_completion._close_rust_reader_fd
     )
     close_state_fd = mock.Mock(
         wraps=_pipeline_stream_native_completion._close_rust_state_fd
     )
-
-    import cuprum._streams_rs as streams_rs
-
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", native_pump.retain_writer)
     monkeypatch.setattr(_pipeline_streams, "_pause_reader_transport", cleanup.pause)
     monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", cleanup.drain)
     monkeypatch.setattr(
@@ -265,6 +270,20 @@ async def _cancel_before_native_worker_settles(
     monkeypatch.setattr(
         _pipeline_stream_fds, "_restore_stream_fd_blocking", cleanup.restore
     )
+    return close_native_reader, close_state_fd
+
+
+async def _cancel_before_native_worker_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancel a pump task and verify completion-owned cleanup ordering."""
+    native_pump = _HeldNativePump()
+    cleanup = _CleanupOrder()
+    close_native_reader, close_state_fd = _patch_settlement_cleanup_seams(
+        monkeypatch, cleanup
+    )
+    backend = pipeline_pump_backend(native_pump.retain_writer)
+    dependencies = _PumpStreamDispatchDependencies()
 
     with _nonblocking_pipe_pair() as (
         read_fd,
@@ -280,12 +299,15 @@ async def _cancel_before_native_worker_settles(
         ):
             task = asyncio.create_task(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=_pipeline_streams._RustPumpHandoff(
                         reader_fd=read_fd,
                         writer_fd=write_fd,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
                     ),
                 )
             )

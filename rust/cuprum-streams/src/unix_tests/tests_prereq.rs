@@ -55,6 +55,19 @@ fn drain_step_names_the_missing_reader() {
 }
 
 #[test]
+fn stopped_pump_step_names_the_missing_payload() {
+    let context = StreamContext::default();
+
+    let error = steps::the_pump_stopped_before_draining_the_source(&context)
+        .expect_err("the stop step needs a payload label");
+
+    assert!(
+        error.contains("no payload label was recorded"),
+        "the failure must name the missing payload, found {error}",
+    );
+}
+
+#[test]
 fn writer_step_names_the_missing_sink_reader() {
     let context = StreamContext::default();
 

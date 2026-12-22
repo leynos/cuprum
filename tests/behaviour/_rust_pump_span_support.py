@@ -25,7 +25,7 @@ from cuprum._backend import (
 )
 from cuprum.pump_observation import observe_pump
 from cuprum.pump_span_observation import observe_pump_span
-from cuprum.unittests._rust_pump_test_helpers import install_fake_pump
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
 from tests.behaviour._synthetic_native_pump_support import (
     force_synthetic_native_pump_path,
 )
@@ -34,6 +34,7 @@ from tests.helpers.catalogue import combine_programs_into_catalogue, python_cata
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
     from cuprum.adapters.tracing_memory import InMemorySpan, InMemoryTracer
     from cuprum.program import Program
     from cuprum.pump_events import PumpEvent
@@ -162,9 +163,9 @@ def run_cancelled_hop(
         pytest.skip("Rust extension is not installed")
 
     scenario = _make_cancelled_hop_scenario()
-    _install_blocked_native_worker(monkeypatch, scenario)
+    backend = _install_blocked_native_worker(monkeypatch, scenario)
     with (
-        force_synthetic_native_pump_path(monkeypatch),
+        force_synthetic_native_pump_path(monkeypatch, pipeline_backend=backend),
         observe_pump_span(_SpanEndRecordingTracer(tracer, scenario.events)),
         observe_pump(_record_cleanup_start(scenario)),
         scoped(ScopeConfig(allowlist=scenario.allowlist)),
@@ -231,8 +232,8 @@ async def _cancel_public_pipeline(scenario: _CancelledHopScenario) -> None:
 def _install_blocked_native_worker(
     monkeypatch: pytest.MonkeyPatch,
     scenario: _CancelledHopScenario,
-) -> None:
-    """Install the controlled native-worker and restoration seams."""
+) -> PipelinePumpBackend:
+    """Install the controlled worker seams and return their backend."""
     original_restore = _pipeline_stream_fds._BlockingModeGuard.restore
 
     def blocked_native_worker(reader_fd: int, writer_fd: int) -> int:
@@ -261,4 +262,4 @@ def _install_blocked_native_worker(
         "restore",
         record_restore,
     )
-    install_fake_pump(monkeypatch, blocked_native_worker)
+    return fake_pump_backend(blocked_native_worker)

@@ -13,7 +13,7 @@ import typing as typ
 
 import pytest
 
-from cuprum import observe
+from cuprum import _pipeline_streams, observe
 from cuprum.adapters.metrics_adapter import InMemoryMetrics, MetricsHook
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_CLEANUP_TOTAL,
@@ -33,14 +33,14 @@ from cuprum.pump_events import (
     RustPumpHandoffOutcome,
 )
 from cuprum.pump_observation import current_pump_hooks, observe_pump
-from cuprum.unittests._rust_pump_test_helpers import (
-    DECLINE_PATHS,
-    RecordingCollector,
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_execution_support import (
     cancel_mid_transfer,
-    hand_off_successfully,
-    install_fake_pump,
     run_failing_pump_on_a_cancelled_hop,
 )
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
+from cuprum.unittests._rust_pump_decline_test_helpers import DECLINE_PATHS
+from cuprum.unittests._rust_pump_path_test_helpers import hand_off_successfully
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -168,7 +168,9 @@ def test_a_successful_hand_off_records_submitted_outcome(
     with observe_pump(PumpMetricsHook(collector)):
         handled = hand_off_successfully(monkeypatch)
 
-    assert handled is True, "the fixture must drive a hop the Rust pump handles"
+    assert handled is not _pipeline_streams._RustHopResult.DECLINED, (
+        "the fixture must drive a hop the Rust pump handles"
+    )
     assert collector.counters == [
         (
             RUST_PUMP_HANDOFF_TOTAL,
@@ -181,13 +183,11 @@ def test_a_successful_hand_off_records_submitted_outcome(
     )
 
 
-def test_a_failure_recovered_after_cancellation_records_failure_and_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_failure_recovered_after_cancellation_records_failure_and_cleanup() -> None:
     """A cancellation-masked failure records its failure and cleanup once."""
     collector = RecordingCollector()
     with observe_pump(PumpMetricsHook(collector)):
-        run_failing_pump_on_a_cancelled_hop(monkeypatch)
+        run_failing_pump_on_a_cancelled_hop()
 
     assert len(collector.counters) == 3, (
         "a submitted pump failure recovered after cancellation must record its "
@@ -230,9 +230,7 @@ def test_a_failure_recovered_after_cancellation_records_failure_and_cleanup(
     )
 
 
-def test_a_cancelled_hop_whose_pump_succeeds_records_submission_and_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_cancelled_hop_whose_pump_succeeds_records_submission_and_cleanup() -> None:
     """Cancellation records submission and cleanup but not a failed pump.
 
     ``_report_pump_outcome_after_cancel`` runs on every cancelled hop. A
@@ -251,10 +249,16 @@ def test_a_cancelled_hop_whose_pump_succeeds_records_submission_and_cleanup(
         os.close(writer_fd)
         return 0
 
-    install_fake_pump(monkeypatch, succeeding_pump)
+    backend = fake_pump_backend(succeeding_pump)
     collector = RecordingCollector()
     with observe_pump(PumpMetricsHook(collector)):
-        asyncio.run(cancel_mid_transfer(worker_started, release))
+        asyncio.run(
+            cancel_mid_transfer(
+                worker_started,
+                release,
+                pipeline_backend=backend,
+            )
+        )
 
     assert collector.counters == [
         (

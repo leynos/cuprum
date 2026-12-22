@@ -157,10 +157,15 @@ def test_rust_pump_stream_propagates_io_errors(
     )
 
 
-def test_rust_pump_stream_ignores_broken_pipe(
+def test_rust_pump_stream_drains_after_broken_pipe(
     rust_streams: ModuleType,
 ) -> None:
-    """Verify rust_pump_stream drains input even if the writer breaks.
+    """Verify rust_pump_stream drains its source after a broken pipe.
+
+    The standalone pump keeps its established drain-to-end-of-input contract:
+    after the write reports the close it discards the remaining source. A
+    pipeline hop uses the separate pipeline entry point, which stops at the
+    close and leaves the reader for the coordinator to release.
 
     Parameters
     ----------
@@ -170,10 +175,11 @@ def test_rust_pump_stream_ignores_broken_pipe(
     Raises
     ------
     OSError
-        Propagated when the pump encounters an unexpected I/O failure while
-        draining the broken destination.
+        Propagated when the pump encounters an unexpected I/O failure.
     """
-    payload = b"x" * (64 * 1024)
+    # Larger than the host pipe capacity and the default 64 KiB pump buffer,
+    # so a pump that stops at the first failed write leaves unread bytes.
+    payload = b"x" * (256 * 1024)
     with _pipe_pair() as (in_read, in_write, out_read, out_write):
         _safe_close(out_read)  # Break the destination before pumping.
         # Feed the source concurrently so the write cannot deadlock when the
@@ -188,9 +194,10 @@ def test_rust_pump_stream_ignores_broken_pipe(
                         "reset"
                     )
                 raise
-
-            remaining = os.read(in_read, 4096)
-            assert remaining == b"", "expected input pipe to be fully drained"
+            assert os.read(in_read, 1) == b"", (
+                "the standalone pump must consume the source to end of input "
+                "after a downstream close"
+            )
 
     assert isinstance(transferred, int), "expected transfer count to be integer"
     assert transferred <= len(payload), "expected transfer count to be bounded"

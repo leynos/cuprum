@@ -38,13 +38,14 @@ _Table 1: Production actors and model linearization points._
 
 _Table 2: Production resources and model ownership transitions._
 
-The model invokes `pump_machine::advance` for normal and downstream-close
-outcomes, and invokes the same `model_pump_stream` helper that mirrors
-`with_borrowed_reader` and its `ManuallyDrop` discipline. The remaining Python
-callbacks, descriptor duplication, and transport operations are environment
-actions because Loom cannot schedule them directly. The audited native
-ownership bridge returns per-path reader and worker-writer close counts. The
-lifecycle record uses the worker-writer count for its native ownership
+The model invokes the production `pump_machine::advance_with` policy with
+`TransferMode::StopAtClose` through its Loom support wrapper for normal and
+downstream-close outcomes, and invokes the same `model_pump_stream` helper that
+mirrors `with_borrowed_reader` and its `ManuallyDrop` discipline. The remaining
+Python callbacks, descriptor duplication, and transport operations are
+environment actions because Loom cannot schedule them directly. The audited
+native ownership bridge returns per-path reader and worker-writer close counts.
+The lifecycle record uses the worker-writer count for its native ownership
 assertion, while the callback/state writer remains separately tracked and
 asserted.
 

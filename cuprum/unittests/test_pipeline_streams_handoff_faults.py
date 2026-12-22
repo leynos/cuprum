@@ -21,6 +21,14 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_HELD_PAIRS,
     HeldPairCounterRegistry,
@@ -28,8 +36,12 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector, owned_fds
+from cuprum.unittests._pump_fd_test_support import owned_fds
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
+from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
+    clear_backend_caches,
+)
 
 __all__ = ["clear_backend_caches"]
 
@@ -138,7 +150,7 @@ class _GuardConstructionFailure:
         self.close_calls[writer_fd] = self.close_calls.get(writer_fd, 0) + 1
         self._original_close_writer(writer_fd)
 
-    def run(self) -> bool:
+    def run(self) -> _pipeline_streams._RustHopResult:
         """Run the hand-off, asserting the modes settle before any fault travels."""
         with owned_fds() as (reader_fd, writer_fd):
             os.set_blocking(reader_fd, False)
@@ -154,9 +166,15 @@ class _GuardConstructionFailure:
                 ):
                     return asyncio.run(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=SETTLED_READER,
                             writer=None,
                             handoff=handoff,
+                            dispatch=make_pump_dispatch_plan(
+                                pipeline_backend=PipelinePumpBackend(
+                                    PipelinePumpAvailability.ABSENT
+                                ),
+                                dependencies=_PumpStreamDispatchDependencies(),
+                            ),
                         )
                     )
             finally:
@@ -229,7 +247,7 @@ def test_a_guard_construction_refusal_falls_back(
 
     handled = harness.run()
 
-    assert handled is False, (
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
         "a blocking-mode refusal must let the Python pump carry the hop"
     )
     _assert_failed_activation_settled(harness)
@@ -340,9 +358,15 @@ class _FailedSettleSignalHarness:
             ):
                 asyncio.run(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=handoff,
+                        dispatch=make_pump_dispatch_plan(
+                            pipeline_backend=PipelinePumpBackend(
+                                PipelinePumpAvailability.ABSENT
+                            ),
+                            dependencies=_PumpStreamDispatchDependencies(),
+                        ),
                     )
                 )
             os.fstat(reader_fd)
@@ -405,7 +429,9 @@ def test_a_mixed_sequence_of_failed_handoffs_settles_one_shared_gauge() -> None:
             )
             guard.install(patch)
             if is_refusal:
-                assert guard.run() is False, "a refusal must fall back to Python"
+                assert guard.run() is _pipeline_streams._RustHopResult.DECLINED, (
+                    "a refusal must fall back to Python"
+                )
             else:
                 with pytest.raises(type(failure)):
                     guard.run()

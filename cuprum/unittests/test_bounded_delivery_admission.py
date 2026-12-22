@@ -21,7 +21,7 @@ from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
 from cuprum.echo_observation import observe_echo
 from cuprum.sh import ExecutionContext, RunOutputOptions
 from cuprum.sinks import GitHubActionsSink
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests._sink_test_support import BlockedSink
 from tests.helpers.catalogue import python_builder
 

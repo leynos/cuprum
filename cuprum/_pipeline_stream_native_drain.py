@@ -55,8 +55,8 @@ def _release_unactivated_pair(
 async def _drain_before_rust_pump_submission(
     worker_fds: _NativePumpWorkerFds,
     reader_pause: _ReaderPause,
-    drain: cabc.Callable[[], cabc.Awaitable[None]],
-) -> None:
+    drain: cabc.Callable[[], cabc.Awaitable[bool]],
+) -> bool:
     """Drain the buffered prefix while holding the acquired pair.
 
     A failed or cancelled drain never falls back: the pair closes, the reader
@@ -71,6 +71,13 @@ async def _drain_before_rust_pump_submission(
     published, before the drain began. Publishing that acquisition is a
     separate guarded step: the observer's signal is not a drain failure, and
     reporting it as one would hide the drain never having started.
+
+    Returns
+    -------
+    bool
+        Whether the drained prefix found the downstream already gone. The
+        caller must not submit a worker then: the close is already known, and
+        the bounded settle is the only thing left to run.
 
     Raises
     ------
@@ -89,7 +96,7 @@ async def _drain_before_rust_pump_submission(
         )
         raise
     try:
-        await drain()
+        downstream_closed = await drain()
     except asyncio.CancelledError:
         _release_unactivated_pair(
             worker_fds,
@@ -104,3 +111,53 @@ async def _drain_before_rust_pump_submission(
             RustPumpHandoffOutcome.DRAIN_FAILED,
         )
         raise
+    return downstream_closed
+
+
+def _complete_settled_future(settled: asyncio.Future[None]) -> None:
+    """Complete a paused-reader settlement unless cancellation already did."""
+    if not settled.done():
+        settled.set_result(None)
+
+
+async def _settle_paused_reader_callbacks() -> None:
+    """Let callbacks queued before a transport pause finish filling its buffer."""
+    loop = asyncio.get_running_loop()
+    settled: asyncio.Future[None] = loop.create_future()
+    loop.call_soon(_complete_settled_future, settled)
+    await settled
+
+
+async def _drain_reader_buffer(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter | None,
+) -> bool:
+    """Deliver asyncio-buffered bytes before handing its descriptor to Rust.
+
+    Returns
+    -------
+    bool
+        Whether the write found the downstream already gone. A pipeline hop
+        must not submit a worker then: the worker's next read is the
+        unbounded one this whole path exists to avoid, so the close has to be
+        settled from here instead.
+    """
+    await _settle_paused_reader_callbacks()
+    # The raw descriptor cannot replay bytes the StreamReader already owns.
+    # ``getattr`` leaves the native path available on compatible reader types
+    # without this CPython implementation detail.
+    buffered: bytearray | None = getattr(reader, "_buffer", None)
+    if not buffered:
+        return False
+    downstream_closed = False
+    try:
+        if writer is not None:
+            writer.write(bytes(buffered))
+            await writer.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        # The close is reported, not swallowed: on the pipeline contract the
+        # worker would otherwise block on a read nothing will ever satisfy.
+        downstream_closed = True
+    finally:
+        buffered.clear()
+    return downstream_closed

@@ -21,13 +21,25 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum.pump_events import (
     PumpEvent,
     RustPumpDeclineReason,
     RustPumpHandoffOutcome,
 )
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
+from cuprum.unittests._pump_backend_test_helpers import (
+    close_writer_and_succeed,
+    fake_pump_backend,
+)
+from cuprum.unittests._pump_fd_test_support import owned_fds
 
 
 class _DeclineRecorder:
@@ -72,7 +84,7 @@ class _DeclineRecorder:
             lambda **_kwargs: None,
         )
 
-    def run(self) -> bool:
+    def run(self) -> _pipeline_streams._RustHopResult:
         """Run the hand-off against a private pipe and return its handled flag."""
         reader = typ.cast("asyncio.StreamReader", object())
         with owned_fds() as (reader_fd, writer_fd), observe_pump(self.events.append):
@@ -84,6 +96,12 @@ class _DeclineRecorder:
                         reader_fd=reader_fd,
                         writer_fd=writer_fd,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
                     ),
                 )
             )
@@ -116,7 +134,7 @@ def test_worker_duplication_failure_declines_instead_of_raising(
 
     handle = recorder.run()
 
-    assert handle is False, (
+    assert handle is _pipeline_streams._RustHopResult.DECLINED, (
         "a failed worker-descriptor re-open must decline the fast path so the "
         f"Python pump carries the hop, found handled={handle!r}"
     )
@@ -170,6 +188,7 @@ def test_fatal_handoff_failure_closes_the_writer_transport(
         "_duplicate_native_pump_fds",
         fail_duplication,
     )
+    backend = fake_pump_backend(close_writer_and_succeed)
 
     writer = typ.cast("asyncio.StreamWriter", object())
     reader = typ.cast("asyncio.StreamReader", object())
@@ -183,6 +202,10 @@ def test_fatal_handoff_failure_closes_the_writer_transport(
                         reader_fd=reader_fd,
                         writer_fd=writer_fd,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend,
+                        dependencies=_PumpStreamDispatchDependencies(),
                     ),
                 )
             )

@@ -22,6 +22,7 @@ if typ.TYPE_CHECKING:
 
     from cuprum._pipeline_collect import _PipelineDeadline
     from cuprum._pipeline_config import _PipelineRunConfig
+    from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchPlan
     from cuprum._pipeline_records import _PipelineSpawnResult
     from cuprum._pipeline_wait import _PipelineWaitResult
     from cuprum.program import Program
@@ -145,17 +146,11 @@ def _delay_pump_dispatch(
         reader: asyncio.StreamReader | None,
         writer: asyncio.StreamWriter | None,
         *,
-        cleanup_grace_s: float,
-        read_size: int | None,
+        dispatch: _PumpStreamDispatchPlan,
     ) -> None:
-        """Delay the handoff while preserving every original dispatch argument."""
+        """Delay the handoff while preserving the original dispatch plan."""
         await asyncio.sleep(startup_delay_s)
-        await original_dispatch(
-            reader,
-            writer,
-            cleanup_grace_s=cleanup_grace_s,
-            read_size=read_size,
-        )
+        await original_dispatch(reader, writer, dispatch=dispatch)
 
     monkeypatch.setattr(_pipeline_streams, "_pump_stream_dispatch", delayed_dispatch)
 

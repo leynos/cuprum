@@ -21,7 +21,7 @@ from cuprum.unittests._hook_disposal_test_helpers import (
     _started_coroutine_raising,
     hook_returning,
 )
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests.strategies import PROPERTY_SETTINGS
 
 

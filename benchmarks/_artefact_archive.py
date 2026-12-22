@@ -7,11 +7,21 @@ bounded preflight counts records before ``ZipFile`` allocates them.
 Central-directory parsing lives in :mod:`benchmarks._archive_preflight`, and
 raw-name policy in :mod:`benchmarks._archive_layout`. An exclusive lock pins the
 output root, and every staging and destination operation is descriptor-relative.
+
+Staging, publication, and rollback form one transaction for failures during
+publication: every member is staged under the pinned descriptors first, every
+replaced destination is backed up before the first rename, and a failure while
+publishing restores what this run replaced. A failure while removing the
+staging tree after publication succeeds raises ``OSError`` with the new outputs
+installed and does not roll back publication; backup removal is best-effort,
+so a retained backup may remain on disk. Recovery manifests are best-effort:
+either may be absent or stale when writing it fails.
+:mod:`benchmarks._archive_rollback` owns that recovery and
+:mod:`benchmarks._archive_publication` owns the containment each rename needs.
 """
 
 from __future__ import annotations
 
-import dataclasses as dc
 import io
 import secrets
 import sys
@@ -19,37 +29,33 @@ import typing as typ
 import zipfile
 from contextlib import contextmanager
 
+from benchmarks._archive_commit import Publication, commit_outputs
 from benchmarks._archive_destination import require_directory_records_resolvable
-from benchmarks._archive_fs import (
-    closing_descriptor,
-    identity,
-    open_file_descriptor,
-    open_payload_file,
-    require_operations,
-)
+from benchmarks._archive_fs import identity, require_operations
 from benchmarks._archive_layout import (
-    MemberPath,
     OutputTarget,
     plan_member_paths,
     require_lexical_reservation_clear,
     require_reserved_paths_clear,
 )
-from benchmarks._archive_limits import ArchiveLimits, ExpansionBudget
-from benchmarks._archive_members import member_data, require_supported_compression
-from benchmarks._archive_preflight import ArchiveLayout, preflight_archive
-from benchmarks._archive_publication import (
-    PublicationTarget,
-    StagedOutput,
-    publish_staged_outputs,
-)
+from benchmarks._archive_limits import ArchiveLimits
+from benchmarks._archive_members import require_supported_compression
+from benchmarks._archive_preflight import preflight_archive
+from benchmarks._archive_publication import PublicationTarget, StagedOutput
+from benchmarks._archive_rollback import RollbackIncompleteError
 from benchmarks._archive_root import create_output_root
-from benchmarks._archive_stream import stream_member_to_disk
+from benchmarks._archive_state import _PublishRecord
 from benchmarks._archive_verify import verify_path_chain
 from benchmarks._artefact_lock import LOCK_FILENAME, LockReservation
 from benchmarks._artefact_lock_handle import LockedOutput, output_directory_lock_handle
-from benchmarks._artefact_ranges import _member_data_end, _parser_archive_bytes
+from benchmarks._artefact_member_staging import (
+    StagingContents,
+    StagingContext,
+    record_staged_signatures,
+    stage_contents,
+)
+from benchmarks._artefact_ranges import _parser_archive_bytes
 from benchmarks._artefact_staging import (
-    StagingArea,
     require_staging_namespace_clear,
     staging_area,
 )
@@ -58,7 +64,10 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
-type TokenFactory = cabc.Callable[[int], str]  # basename source, n hex chars
+    from benchmarks._archive_naming import TokenFactory
+
+
+__all__ = ["RollbackIncompleteError", "extract_artefact_archive"]
 
 _DEFAULT_ARCHIVE_LIMITS = ArchiveLimits()
 
@@ -111,17 +120,6 @@ def _require_declared_expanded_size(
         raise ValueError(msg)
 
 
-@dc.dataclass(frozen=True, slots=True)
-class _ArchiveContents:
-    """Validated archive bytes, members, planned layout, and preflight bounds."""
-
-    archive_bytes: bytes
-    members: cabc.Sequence[zipfile.ZipInfo]
-    planned: cabc.Sequence[MemberPath]
-    layout: ArchiveLayout
-    limits: ArchiveLimits
-
-
 def _resolve_output_directory(output_dir: pth.Path) -> pth.Path:
     """Resolve a caller-supplied destination to the directory it names."""
     # A symlink at the destination is the caller's own choice, not a concurrent
@@ -135,21 +133,6 @@ def _resolve_output_directory(output_dir: pth.Path) -> pth.Path:
         # detail.
         msg = f"output directory is a symlink loop: {output_dir}"
         raise ValueError(msg) from exc
-
-
-def _close_noting(sink: typ.IO[bytes], primary: BaseException) -> None:
-    """Close *sink*, noting a failure on *primary* rather than raising it."""
-    try:
-        sink.close()
-    except OSError as exc:
-        primary.add_note(f"staged stream close failed: {exc}")
-
-
-def _require_single_component(value: str, *, source: str) -> None:
-    """Reject an injected basename that is not one path component."""
-    if value in {"", ".", ".."} or "/" in value:
-        msg = f"{source} returned a non-component basename: {value!r}"
-        raise ValueError(msg)
 
 
 def _resolved_output_root(output_dir: pth.Path) -> pth.Path:
@@ -171,80 +154,32 @@ def _prepared_output_root(
         yield prepared
 
 
-class _DiscardingSink:
-    """Accept and discard streamed bytes after they are validated."""
-
-    @staticmethod
-    def write(chunk: bytes, /) -> int:
-        """Discard *chunk* and report it as written."""
-        return len(chunk)
-
-
-@dc.dataclass(slots=True)
-class _MemberStager:
-    """Stream one archive member into the pinned staging payload directory."""
-
-    contents: _ArchiveContents
-    payload_fd: int
-    target: OutputTarget
-    budget: ExpansionBudget
-    staging: StagingArea
-    tokens: TokenFactory
-
-    def stage(
-        self, member: zipfile.ZipInfo, member_path: MemberPath
-    ) -> StagedOutput | None:
-        """Stage a file member, or return ``None`` for a directory record."""
-        compressed = member_data(
-            self.contents.archive_bytes,
-            member,
-            data_end=_member_data_end(
-                self.contents.members,
-                member,
-                directory_start=self.contents.layout.directory_start,
-            ),
-        )
-        if member_path.is_directory:
-            # Stream a directory record's payload through the same bounded
-            # reader, discarding it, so a corrupt directory entry rejects the
-            # archive before any sibling file is published.
-            stream_member_to_disk(compressed, member, _DiscardingSink(), self.budget)
-            return None
-        destination = self.target.root.joinpath(*member_path.parts)
-        payload_name = self.tokens(16)
-        _require_single_component(payload_name, source="token_factory")
-        descriptor = open_payload_file(self.payload_fd, payload_name)
-        self.staging.owned.append(payload_name)  # after exclusive creation
-        # Borrowed `closefd=False` keeps a failed flush from replacing the error.
-        with closing_descriptor(descriptor):
-            sink = open_file_descriptor(descriptor, mode="wb")
-            try:
-                stream_member_to_disk(compressed, member, sink, self.budget)
-            except BaseException as stream_error:
-                _close_noting(sink, stream_error)
-                raise
-            sink.close()
-        return StagedOutput(
-            destination=destination,
-            payload_parts=(payload_name,),
-        )
-
-    def stage_all(self) -> tuple[StagedOutput, ...]:
-        """Stage every file member in archive order."""
-        outputs: list[StagedOutput] = []
-        for member, member_path in zip(
-            self.contents.members,
-            self.contents.planned,
-            strict=True,
-        ):
-            staged = self.stage(member, member_path)
-            if staged is not None:
-                outputs.append(staged)
-        return tuple(outputs)
+def _extract_locked(
+    contents: StagingContents,
+    *,
+    output_root: pth.Path,
+    token_factory: TokenFactory,
+) -> tuple[pth.Path, ...]:
+    """Lock the output directory and publish validated *contents*."""
+    # The prepared root descriptor is held across the lock acquisition, so no
+    # path lookup can substitute a different directory in between. The lock
+    # then spans the reservation checks, staging, every publication move, and
+    # staging cleanup so cooperating extractors cannot interleave.
+    prepared_root = _prepared_output_root(output_root)
+    with prepared_root as prepared:
+        lock_handle = output_directory_lock_handle(output_root, prepared=prepared)
+        with lock_handle as locked:
+            outputs = _publish_archive(
+                contents,
+                output_root=output_root,
+                locked=locked,
+                token_factory=token_factory,
+            )
+    return tuple(output.destination for output in outputs)
 
 
 def _publish_archive(
-    contents: _ArchiveContents,
+    contents: StagingContents,
     *,
     output_root: pth.Path,
     locked: LockedOutput,
@@ -257,24 +192,40 @@ def _publish_archive(
         reservation=locked.reservation,
     )
     require_reserved_paths_clear(target=target, members=contents.planned)
-    with staging_area(locked.descriptor, token_factory=token_factory) as staging:
-        stager = _MemberStager(
-            contents=contents,
-            payload_fd=staging.payload_fd,
-            target=target,
-            budget=ExpansionBudget(limits=contents.limits),
-            staging=staging,
-            tokens=token_factory,
-        )
-        outputs = stager.stage_all()
-        publish_staged_outputs(
-            outputs,
-            target=PublicationTarget(
-                output_root=output_root,
-                output_fd=locked.descriptor,
+    record = _PublishRecord()
+    with staging_area(
+        locked.descriptor,
+        token_factory=token_factory,
+    ) as staging:
+        outputs = stage_contents(
+            contents,
+            context=StagingContext(
                 payload_fd=staging.payload_fd,
+                target=target,
+                staging=staging,
+                tokens=token_factory,
             ),
-            on_retired=staging.retire,
+        )
+        record_staged_signatures(
+            outputs,
+            payload_fd=staging.payload_fd,
+            record=record,
+        )
+        commit_outputs(
+            outputs,
+            publication=Publication(
+                target=PublicationTarget(
+                    output_root=output_root,
+                    output_fd=locked.descriptor,
+                    payload_fd=staging.payload_fd,
+                ),
+                record=record,
+                staging_dir=output_root / staging.name,
+                staging_fd=staging.staging_fd,
+                token_factory=token_factory,
+                on_retired=staging.retire,
+                on_manifest_created=staging.claim_manifest,
+            ),
         )
     return outputs
 
@@ -282,7 +233,7 @@ def _publish_archive(
 @contextmanager
 def _validated_contents(
     archive_bytes: bytes, limits: ArchiveLimits
-) -> cabc.Iterator[_ArchiveContents]:
+) -> cabc.Iterator[StagingContents]:
     """Yield validated contents after every archive-side check."""
     layout = preflight_archive(archive_bytes, max_members=limits.max_members)
     try:
@@ -294,7 +245,7 @@ def _validated_contents(
         members = archive.infolist()
         _require_archive_member_count(members, limits=limits)
         _require_declared_expanded_size(members, limits=limits)
-        yield _ArchiveContents(
+        yield StagingContents(
             archive_bytes=archive_bytes,
             members=members,
             planned=plan_member_paths(member.orig_filename for member in members),
@@ -304,7 +255,7 @@ def _validated_contents(
 
 
 def _require_contents_containable(
-    contents: _ArchiveContents,
+    contents: StagingContents,
     *,
     output_root: pth.Path,
 ) -> None:
@@ -349,9 +300,10 @@ def extract_artefact_archive(
     limits : ArchiveLimits
         Expanded-size and member-count ceilings enforced during extraction.
     token_factory : collections.abc.Callable[[int], str]
-        Source of the generated staging and payload basenames. The default at
-        the composition root is ``secrets.token_hex``; inject a deterministic
-        source in tests instead of reading randomness a second way.
+        Shared source for generated staging, payload, backup, restore, and
+        manifest basenames. The default at the composition root is
+        ``secrets.token_hex``; inject a deterministic source in tests instead
+        of reading randomness a second way.
 
     Returns
     -------
@@ -374,7 +326,19 @@ def extract_artefact_archive(
     zipfile.BadZipFile
         If *archive_bytes* is not a valid ZIP archive. Nothing is published.
     OSError
-        If the output-directory lock cannot be acquired or publication fails.
+        If the output-directory lock cannot be acquired, publication fails, or
+        removing the staging tree fails after publication succeeds. A
+        publication failure rolls back every destination this run replaced; a
+        staging-cleanup failure leaves the new outputs installed and does not
+        roll back publication. Backup removal is best-effort, so a retained
+        backup may remain on disk.
+    RollbackIncompleteError
+        If rollback cannot restore an original destination, remove a newly
+        published file, establish ownership because another writer intervened,
+        or finish after an interruption or a failed directory sync. The
+        staging directory and its recovery manifests are retained; a manifest
+        may be absent or stale when recovery cannot write it, and lists only
+        the backups that remain.
     """  # ruff: ignore[docstring-extraneous-exception] - helpers raise these for the public contract.
     require_operations()
     # Lexical, count, and declared-size checks run before the output directory
@@ -383,18 +347,8 @@ def extract_artefact_archive(
         # Resolve once, so the record check and publication agree on the root.
         output_root = _resolved_output_root(output_dir)
         _require_contents_containable(contents, output_root=output_root)
-        # The prepared root descriptor is held across the lock acquisition, so
-        # no path lookup can substitute a different directory in between. The
-        # lock then spans the reservation checks, staging, every publication
-        # move, and staging cleanup so cooperating extractors cannot interleave.
-        prepared_root = _prepared_output_root(output_root)
-        with prepared_root as prepared:
-            lock_handle = output_directory_lock_handle(output_root, prepared=prepared)
-            with lock_handle as locked:
-                outputs = _publish_archive(
-                    contents,
-                    output_root=output_root,
-                    locked=locked,
-                    token_factory=token_factory,
-                )
-    return tuple(output.destination for output in outputs)
+        return _extract_locked(
+            contents,
+            output_root=output_root,
+            token_factory=token_factory,
+        )

@@ -18,11 +18,20 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
+from cuprum.unittests._pump_fd_test_support import owned_fds
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _run_with_inline_executor,
     clear_backend_caches,
 )
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
+
+if typ.TYPE_CHECKING:
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
 
 __all__ = ["clear_backend_caches"]
 
@@ -38,6 +47,7 @@ class _OrderingRecorder:
         self._open_worker_fds = (
             _pipeline_stream_native_cleanup._open_native_pump_worker_fds
         )
+        self.backend: PipelinePumpBackend | None = None
 
     def pause_reader(
         self,
@@ -88,8 +98,6 @@ class _OrderingRecorder:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Install every double that records one step of the hand-off."""
-        import cuprum._streams_rs as streams_rs
-
         monkeypatch.setattr(
             _pipeline_streams,
             "_pause_reader_transport",
@@ -111,20 +119,28 @@ class _OrderingRecorder:
             "_restore_stream_fd_blocking",
             self.restore,
         )
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", self.submit)
+        self.backend = pipeline_pump_backend(self.submit)
 
 
-def _run_pump(reader_fd: int, writer_fd: int) -> None:
+def _run_pump(
+    reader_fd: int,
+    writer_fd: int,
+    backend: PipelinePumpBackend,
+) -> None:
     """Run the native pump against a private pipe's descriptors."""
     asyncio.run(
         _run_with_inline_executor(
             _pipeline_streams._run_rust_pump(
-                reader=typ.cast("asyncio.StreamReader", object()),
+                reader=SETTLED_READER,
                 writer=None,
                 handoff=_pipeline_streams._RustPumpHandoff(
                     reader_fd=reader_fd,
                     writer_fd=writer_fd,
                     cleanup_grace_s=0.5,
+                ),
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=backend,
+                    dependencies=_PumpStreamDispatchDependencies(),
                 ),
             )
         )
@@ -143,7 +159,8 @@ class TestAcquisitionOrder:
         recorder.install(monkeypatch)
 
         with owned_fds() as (reader_fd, writer_fd):
-            _run_pump(reader_fd, writer_fd)
+            assert recorder.backend is not None, "install must supply the pump backend"
+            _run_pump(reader_fd, writer_fd, recorder.backend)
 
         assert recorder.call_order == [
             "pause",
@@ -185,21 +202,23 @@ class TestAcquisitionOrder:
 
         monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", held_drain)
 
-        import cuprum._streams_rs as streams_rs
-
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", record_submission)
+        backend = pipeline_pump_backend(record_submission)
 
         async def exercise(reader_fd: int, writer_fd: int) -> None:
             """Start the pump, observe the held drain, then release it."""
             task = asyncio.create_task(
                 _run_with_inline_executor(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=_pipeline_streams._RustPumpHandoff(
                             reader_fd=reader_fd,
                             writer_fd=writer_fd,
                             cleanup_grace_s=0.5,
+                        ),
+                        dispatch=make_pump_dispatch_plan(
+                            pipeline_backend=backend,
+                            dependencies=_PumpStreamDispatchDependencies(),
                         ),
                     )
                 )

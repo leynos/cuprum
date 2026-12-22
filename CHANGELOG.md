@@ -154,6 +154,29 @@ _Applications upgrading from 0.2.0-beta3 should follow
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
+- **Benchmark artefact publication is now transactional:** extraction could
+  replace some archived baseline files and then fail, leaving a mixed set of
+  old and new baselines with no copy of the overwritten ones. Publication now
+  stages every member first, backs up each existing destination beside itself,
+  and replaces each destination atomically. If any later step fails, every
+  destination the run replaced is restored from its backup (or removed when it
+  had none), provided the run still owns it; ownership is decided from an
+  inode, size, modification-time, and permission-mode signature, so a file
+  another writer has taken, a mode change, or a symlink is left untouched and
+  reported instead. The final ownership check narrows the race with a foreign
+  writer but cannot guarantee that every foreign file remains untouched: a
+  writer that acts after the check and before the rename or unlink can still
+  lose its file. An incomplete rollback retains the staging directory and writes
+  `backup/manifest.json`, mapping each backup to its destination, and
+  `backup/unresolved.json`, naming the outputs left pending; both are
+  best-effort and either may be absent or stale if writing it fails. It then
+  raises `RollbackIncompleteError` chained to the original failure. Staging
+  cleanup runs after publication returns: a failure there raises `OSError` with
+  the new outputs still installed and does not roll back publication, and
+  backup removal is best-effort, so a backup whose removal fails may remain on
+  disk. A refresh also keeps a destination's original permission bits
+  ([#785](https://github.com/leynos/cuprum/issues/785)).
+
 - **A configured timeout is one budget from the spawn onwards, not one per
   wait:** the exit wait used to start a fresh relative `timeout` after the
   spawn, while the post-exit boundaries subtracted elapsed time from the run's
@@ -185,6 +208,27 @@ _Applications upgrading from 0.2.0-beta3 should follow
   relied on `"./name"` falling back to `PATH` must opt into an intentional
   bare-name lookup by binding `"name"` instead; see
   [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3).
+- **A Rust-backend hop now releases an early-closed producer:** a pipeline whose
+  later stage exits before an earlier one finishes writing can settle under the
+  Rust stream backend instead of running until its own `timeout=`. The native
+  pipeline transfer stops at the downstream close and the dispatcher runs the
+  same bounded post-close window the pure-Python pump runs, so when that window
+  expires Cuprum attempts to close the reader transport and a still-writing
+  producer meets a broken pipe under either backend when the close succeeds.
+  The release remains best-effort, so a pipeline whose completion must be
+  bounded whatever its producer does still needs its own `timeout=`. The
+  standalone `rust_pump_stream` entry point still drains its source to end of
+  input and returns the byte count, and an ordinary downstream close remains a
+  success rather than an error
+  ([#822](https://github.com/leynos/cuprum/issues/822)).
+- **A forced reader release is visible without debug logging:** the release
+  that can make a pipeline stage fail now logs `stream_reader_released` or
+  `stream_reader_release_skipped` at `WARNING` on `cuprum._streams_pump`,
+  carrying the operation, the window length, and the discarded byte count.
+  `observe_stream_operation` also gains the `native_hop_settle` operation, so a
+  native Rust hop's post-close window is observed like the pure-Python pump's
+  rather than being reported as a transfer the coordinator did not perform
+  ([#822](https://github.com/leynos/cuprum/issues/822)).
 
 - **Public docstrings no longer promise behaviour the code does not have:**
   two claims were wrong, and both were reproduced verbatim by Sphinx-generated

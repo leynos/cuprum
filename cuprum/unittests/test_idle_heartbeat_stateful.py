@@ -37,7 +37,7 @@ from cuprum._idle_heartbeat import (
     _IdleSchedule,
     _IdleSinkConfig,
 )
-from cuprum.unittests._rust_pump_test_helpers import ControllableMonotonicClock
+from cuprum.unittests._pump_clock_test_helpers import ControllableMonotonicClock
 
 _INTERVAL = st.floats(
     min_value=0.5, max_value=60.0, allow_nan=False, allow_infinity=False

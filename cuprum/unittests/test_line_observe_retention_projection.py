@@ -21,7 +21,7 @@ from cuprum.adapters.metrics_adapter import MetricsHook
 from cuprum.adapters.tracing_adapter import TracingHook
 from cuprum.adapters.tracing_memory import InMemoryTracer
 from cuprum.context import ScopeConfig, scoped
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests.test_line_observe_support import (
     _chatty_command,
     _GatedHook,

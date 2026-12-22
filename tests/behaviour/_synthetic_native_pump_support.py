@@ -8,9 +8,10 @@ import os
 import typing as typ
 
 from cuprum import _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchDependencies
+from cuprum._pipeline_stream_fds import _ReaderPause
 from cuprum._testing import (
-    configure_pump_stream_dispatch_for_testing,
-    reset_pump_stream_dispatch_for_testing,
+    install_pump_dispatch_overrides,
     set_rust_availability_for_testing,
 )
 
@@ -19,22 +20,53 @@ if typ.TYPE_CHECKING:
 
     import pytest
 
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
+
+
+def _permit_synthetic_pause(scoped_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Permit test-owned descriptors even after the reader transport closes."""
+    original_pause_reader = _pipeline_streams._pause_reader_transport
+
+    def pause_reader_for_synthetic(
+        reader: asyncio.StreamReader,
+    ) -> _ReaderPause:
+        """Permit a closing-reader decline for test-owned descriptors."""
+        pause = original_pause_reader(reader)
+        if pause.closing_transport:
+            return _ReaderPause()
+        return pause
+
+    scoped_monkeypatch.setattr(
+        _pipeline_streams,
+        "_pause_reader_transport",
+        pause_reader_for_synthetic,
+    )
+
 
 @contextlib.contextmanager
 def force_synthetic_native_pump_path(
     monkeypatch: pytest.MonkeyPatch,
-) -> cabc.Iterator[None]:
+    *,
+    pipeline_backend: PipelinePumpBackend | None = None,
+) -> cabc.Iterator[_PumpStreamDispatchDependencies]:
     """Route a test-owned pipe pair through the otherwise unsupported native path.
+
+    The synthetic descriptors do not come from the reader transport, so a
+    reader whose transport has already closed is still permitted here; a real
+    hand-off keeps its closing-reader decline.
 
     Parameters
     ----------
     monkeypatch
         Pytest patch manager used to scope synthetic platform and dispatch hooks.
+    pipeline_backend
+        Optional explicit native backend; ``None`` probes the installed
+        extension.
 
     Yields
     ------
-    None
-        The active synthetic native-pump path.
+    _PumpStreamDispatchDependencies
+        Dispatch dependencies carrying the synthetic descriptor extractor.
     """
     reader_pipe_fd, writer_pipe_fd = os.pipe()
     extracted_fds: list[int] = []
@@ -65,14 +97,19 @@ def force_synthetic_native_pump_path(
                 "_native_pump_supported_on_platform",
                 lambda: True,
             )
+            _permit_synthetic_pause(scoped_monkeypatch)
             try:
-                configure_pump_stream_dispatch_for_testing(
-                    raw_fd_extractor=extract_raw_fd
+                dependencies = _PumpStreamDispatchDependencies(
+                    raw_fd_extractor=extract_raw_fd,
+                )
+                install_pump_dispatch_overrides(
+                    scoped_monkeypatch,
+                    pipeline_backend=pipeline_backend,
+                    dependencies=dependencies,
                 )
                 set_rust_availability_for_testing(is_available=True)
-                yield
+                yield dependencies
             finally:
-                reset_pump_stream_dispatch_for_testing()
                 set_rust_availability_for_testing(is_available=None)
     finally:
         for fd in (*extracted_fds, reader_pipe_fd, writer_pipe_fd):

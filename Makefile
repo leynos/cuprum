@@ -305,7 +305,8 @@ EXTENSION_TEST_TARGETS ?= cuprum/unittests/test_live_byte_streams.py \
   tests/behaviour/test_rust_streams_errors_behaviour.py \
   tests/behaviour/test_streams_rs_adapter_contract_behaviour.py \
   tests/behaviour/test_rust_extension_behaviour.py \
-  tests/behaviour/test_stream_backend_pipeline.py
+  tests/behaviour/test_stream_backend_pipeline.py \
+  cuprum/unittests/test_native_pump_early_close_release_extension.py
 shell_quote = '$(subst ','"'"',$(1))'
 # Standard `make` idioms for emitting a literal space, needed to join and split
 # selector lists into the layout's `|`- and `+`-separated form.

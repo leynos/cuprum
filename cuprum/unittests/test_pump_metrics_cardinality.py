@@ -9,7 +9,7 @@ from cuprum.adapters.pump_metrics import (
     PumpMetricsHook,
 )
 from cuprum.pump_events import PumpEvent
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 
 
 class _ChattyReason:

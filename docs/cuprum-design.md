@@ -4455,6 +4455,7 @@ flowchart TD
     subgraph Rust Pathway
         H[cuprum._streams_rs]
         I[rust_pump_stream]
+        I2[rust_pump_pipeline_stream]
         J[rust_consume_stream implemented, not integrated]
     end
 
@@ -4466,6 +4467,7 @@ flowchart TD
     E --> F
     E --> G
     H --> I
+    H --> I2
     H -. exposes .-> J
     J -. Phase 2 candidate .-> G
 ```
@@ -4605,18 +4607,30 @@ per-line events to the published `CommandResult` and `StopAsyncIteration`.*
 
 ### 13.3 API Boundary
 
-The Rust extension exposes three functions via PyO3. As of 4.2.2,
-`rust_pump_stream`, `rust_consume_stream`, and `is_available` are implemented.
-Only `rust_pump_stream` is currently routed by production dispatch.
-`rust_consume_stream` is implemented, tested, and exported for direct internal
-experimentation, but stdout and stderr consumption still uses the Python
-implementation until ADR-002 Phase 2 lands. The Python helper supports native
-consume on Windows by duplicating the caller's CRT descriptor, setting only
-that duplicate to binary mode, and closing it after the synchronous native
-call. The Windows consume boundary uses CRT `_read`; it does not reinterpret a
-descriptor as a Win32 handle or relax the pump's synchronous-handle checks. The
-platform-specific helpers live in `cuprum/_streams_windows.py`; production use
-is limited to the extension shim's Windows setup and cleanup boundary.
+The Rust extension exposes four functions via PyO3: `rust_pump_stream`,
+`rust_pump_pipeline_stream`, `rust_consume_stream`, and `is_available`.
+`rust_pump_stream` preserves the standalone drain-to-EOF contract that existing
+callers rely on. `rust_pump_pipeline_stream` is the private pipeline entry
+point: it stops at a downstream close and returns
+`(bytes_written, downstream_closed)`, and pipeline hops route through it when
+the deferred `resolve_pipeline_pump_backend()` check reports `AVAILABLE` after
+raw descriptor extraction. The dispatch plan carries an optional explicit
+backend and otherwise resolves it only when a Rust hop reaches that check, so a
+hop selected for the Python backend never imports the native extension. A wheel
+that predates that entry point resolves as `ABSENT` and declines each hop with
+`pipeline_pump_unavailable`; a native installation that cannot be loaded
+resolves as `LOAD_FAILED` and declines with `native_load_failed`, so a broken
+installation is not disguised as an old wheel. Both declines fall back to the
+Python pump. `rust_consume_stream` is implemented, tested, and exported for
+direct internal experimentation, but stdout and stderr consumption still uses
+the Python implementation until ADR-002 Phase 2 lands. The Python helper
+supports native consume on Windows by duplicating the caller's CRT descriptor,
+setting only that duplicate to binary mode, and closing it after the
+synchronous native call. The Windows consume boundary uses CRT `_read`; it does
+not reinterpret a descriptor as a Win32 handle or relax the pump's
+synchronous-handle checks. The platform-specific helpers live in
+`cuprum/_streams_windows.py`; production use is limited to the extension shim's
+Windows setup and cleanup boundary.
 
 #### Python adapter argument policy
 
@@ -4724,6 +4738,22 @@ def rust_pump_stream(
         When an I/O error occurs during transfer. Expected broken-pipe
         conditions are swallowed while the reader continues draining.
 
+    """
+    ...
+
+
+def rust_pump_pipeline_stream(
+    reader_fd: int,
+    writer_fd: int,
+    *,
+    buffer_size: int = 65536,
+) -> tuple[int, bool]:
+    """Pump one pipeline hop, stopping at a downstream close.
+
+    The private pipeline entry point shares ``rust_pump_stream``'s argument
+    policy and writer hand-off. Unlike the standalone pump, it stops when the
+    downstream closes and reports that outcome so the coordinator can run the
+    bounded settle and release the upstream reader.
     """
     ...
 
@@ -4973,9 +5003,11 @@ including the upstream-reader release after a post-close drain timeout
 described in [section 13.6](#136-thread-safety-and-asyncio-integration). The
 `python` backend, an `auto` resolution that falls back, and every declined or
 unprepared native hand-off all reach the same `_pump_stream` entry point, so
-every path that selects it shares that rule. A successful native hand-off does
-not, for the reason given in that section: its transfer loop has no bounded
-drain window to expire.
+every path that selects it shares that rule. A successful native hop settles
+through the same bounded window, but after its worker has settled: the native
+transfer stops at the downstream close, and the dispatcher runs the window once
+the worker's reader duplicates are gone, so the reader release happens on both
+backends by the same rule.
 
 Final stdout and stderr consumption currently bypasses this Rust dispatch
 pathway. `rust_consume_stream()` remains a Phase 2 candidate behind the ADR-002
@@ -5064,7 +5096,7 @@ flowchart TD
     D --> H["Use cuprum._streams
 (_pump_stream / _consume_stream)"]
     F --> I["Use cuprum._streams_rs
-(rust_pump_stream for pipeline pump)"]
+(rust_pump_pipeline_stream for pipeline hops)"]
 
     H --> J["Return result to caller"]
     I --> J
@@ -5191,11 +5223,11 @@ which drives `_pump_over_raw_fds` under the pause and blocking-mode lifecycle
 described below and closes the writer only once the pump has returned.
 
 The layering matters, and this example used to get it wrong. Awaiting
-`_try_rust_pump` and *then* calling `rust_pump_stream` would run the native
-pump twice, and extracting the descriptors in the dispatcher would restore
-their state before `_run_rust_pump_with_blocking_fds` had let the worker thread
-finish with them — which is the exact hazard that its completion callback
-exists to prevent.
+`_try_rust_pump` and *then* calling the native pump entry point would run the
+native pump twice, and extracting the descriptors in the dispatcher would
+restore their state before `_run_rust_pump_with_blocking_fds` had let the
+worker thread finish with them — which is the exact hazard that its completion
+callback exists to prevent.
 
 Error propagation from Rust to Python uses standard exception mechanisms. The
 Rust extension raises `OSError` for I/O failures, matching the behaviour of
@@ -5258,10 +5290,11 @@ failure, so fail-fast may terminate stages still running, including a
 downstream stage that had stopped reading but not yet exited; the recorded
 status and captured output of every stage remain in `PipelineResult.stages`.
 Nothing is released when the transport is absent, and a `RuntimeError` or
-`OSError` from `close()` is logged at `DEBUG` and suppressed so teardown still
-completes; an already-closing transport may finish the closure itself. Only the
-timeout path releases: EOF, `DOWNSTREAM_CLOSED`, the writerless drain and
-cancellation are unchanged.
+`OSError` from `close()` is logged at `WARNING` with `reason=close_failed` and
+suppressed so teardown still completes; an already-closing transport may finish
+the closure itself. The release runs when the bounded window times out or when
+cancellation interrupts that window; EOF, `DOWNSTREAM_CLOSED`, and the
+writerless drain are unchanged.
 
 The release is best-effort, so it makes the hang unlikely rather than
 impossible. A finite burst can outlast the 0.25 s window before the producer
@@ -5271,13 +5304,46 @@ running. A run that must settle whatever the producer does needs its own
 pipeline timeout; the release shortens the common case, it does not replace
 that deadline.
 
-Every hop that falls back to the Python pump inherits this rule, since all of
-them reach `_pump_stream` (see [section 13.4](#134-fallback-strategy)). The
-native Rust transfer loop does not: it drains the reader for the whole
-transfer, so an early downstream close has no bounded window to expire and no
-timeout branch from which to release. A producer that never stops writing
-therefore keeps a native hop busy for as long as it writes; that path is
-outside this change's scope.
+Every hop inherits this rule, whichever backend carries it. A hop that falls
+back to the Python pump reaches `_pump_stream` (see
+[section 13.4](#134-fallback-strategy)); a successful native Rust hand-off
+reaches the same window once its worker has settled. The two differ in *when*
+the window runs, not in what it does. The native transfer loop stops at the
+first downstream close and reports the bytes it delivered, rather than draining
+the reader to end of input: draining would keep the upstream read end open for
+as long as the producer writes. Once the worker settles, the completion
+callback closes the worker's reader duplicates and resumes the transport, and
+`_pump_stream_dispatch` runs `_settle_downstream_close` against that transport
+only when the worker reports a downstream close. A clean transfer already
+reached end of input, so the dispatcher skips settlement entirely: no
+`native_hop_settle` event is emitted and nothing is released. A hop the worker
+stopped short of spends the 0.25 s window and then releases the reader, so a
+still-writing producer meets a broken pipe exactly as it does after a Python
+hop. The release is best-effort on both paths, and a pipeline `timeout` remains
+the bound of last resort.
+
+The window cannot run earlier, and the ordering is a correctness requirement
+rather than a simplification. Before the hop's cleanup grace expires, nothing
+outside the worker may close the transport while the worker holds its
+duplicates: the producer's next write fails only when *every* read end of its
+stdout pipe is closed, and the worker's worker-owned duplicate and the `os.dup`
+it lends to Rust keep the pipe readable regardless of what happens to the
+transport's descriptor. Closing the transport mid-transfer would therefore
+release nothing and race a live descriptor. If the grace expires first, the
+caller does close the paused reader transport so it cannot outlive its loop,
+but that close leaves the worker's duplicates open, so the pipe stays readable
+and the release still waits on settlement. The window runs after settlement,
+when the duplicates are provably gone.
+
+Observability follows the same split. The native hop runs its window through
+`_settle_native_hop`, which measures it as a `native_hop_settle` stream
+operation, separate from the pure-Python `pipeline_transfer` because the worker
+wrote the hop's bytes and the coordinator must not report a transfer it did not
+perform. The release itself — the forced close that can make a producer fail
+and, through fail-fast, stop other stages — is reported at `WARNING`, so an
+operator can attribute a broken-pipe pipeline failure without raising the log
+level. Its records carry only bounded fields: the operation, the window length,
+and the discarded byte count.
 
 #### Raw descriptor lifecycle
 
@@ -5400,7 +5466,10 @@ The implementation uses the following splice flags:
 The splice implementation handles errors as follows:
 
 - `EINVAL`: FD type not supported; fall back to read/write
-- `EPIPE` / `ECONNRESET`: Broken pipe; drain reader and return bytes written
+- `EPIPE` / `ECONNRESET`: Broken pipe; end the write phase. The pipeline
+  transfer stops and reports the bytes written with `downstream_closed` set,
+  leaving the reader for the caller; the standalone pump drains the reader to
+  end of input and reports `downstream_closed` false
 - `EBADF` / `ESPIPE` / other errors: Propagate to caller as `OSError`
 
 #### Stream instrumentation
@@ -5428,35 +5497,47 @@ outcome moves the running byte total and the latched writer state — in a pure,
 `io::Error`-free state machine in `rust/cuprum-streams/src/pump_machine.rs`,
 separate from the descriptor I/O that feeds it.
 
-`advance` is the whole public surface. It takes a `PumpState`, the length just
-read, and a closure that performs one write, and it returns a `Flow`
-(`Continue` /`Stop`):
+`advance_with` is the shared transition policy. It takes a `PumpState`, the
+length just read, a `TransferMode`, and a closure that performs one write, and
+it returns a `Flow` (`Continue` / `Stop` / `DownstreamClosed`):
 
 ```rust,ignore
-pub(crate) fn advance<E>(
+pub(crate) fn advance_with<E>(
     state: &mut PumpState,
     read_len: usize,
+    mode: TransferMode,
     write_once: impl FnOnce() -> Result<WriteEvent, E>,
 ) -> Result<Flow, E>;
 ```
 
-Taking the *raw read length* rather than a pre-built read event is what puts
-the loop's write precondition inside the machine: `advance` calls `write_once`
-only for a non-zero read while the writer is still open, and otherwise drains
-or stops without calling it at all. So `pump_stream_files_readwrite` and the
-property tests cannot disagree about that rule — neither one gets to decide it.
+`TransferMode` carries the one policy difference between the two pump contracts:
+`DrainToEof` keeps reading after a downstream close for the standalone pump,
+while `StopAtClose` stops the pipeline hop so its caller can release the
+reader. The read/write loop (`pump_stream_with_io` in `transfer.rs`) calls
+`advance_with` with the mode chosen by the public entry point. The test-only
+`advance` wrapper remains as an `advance_with` call fixed to `DrainToEof`;
+production code does not call it directly.
 
-The precondition is then encoded in the type system rather than re-checked. A
-private `Transition` (`Wrote`/`Drained`/`Eof`) is constructed only by
-`advance`, so "wrote a chunk after the writer latched closed" is not a
-representable state and the internal `step` needs no defensive `writer_open`
-check — a second check would only mask a caller that got it wrong. Because that
-argument rests on `Transition` and `step` remaining module-private, a
-compile-fail doctest for each, on the `mod pump_machine` declaration in
-`cuprum-streams/src/lib.rs`, holds the boundary: each fails if its item is
-widened, even to `pub(crate)`. Compile-time contracts are doctests and ordinary
-test code rather than `trybuild` cases, so that none is compiled by a nested
-build inside a timed test
+Taking the *raw read length* rather than a pre-built read event is what puts
+the loop's write precondition inside the machine: `advance_with` calls
+`write_once` only for a non-zero read while the writer is still open, and
+otherwise drains or stops without calling it at all. So
+`pump_stream_files_readwrite` and the property tests cannot disagree about that
+rule — neither one gets to decide it.
+
+The precondition is then enforced by the guard in `advance_with` rather than
+re-checked in `step`. That function constructs the private `Transition`
+(`Wrote`/`Eof`) and never builds `Transition::Wrote` for a zero-length read or
+a writer that has already latched closed, so the internal `step` needs no
+defensive `writer_open` check — a second check would only mask a caller that
+got it wrong. Keeping `Transition` and `step` module-private prevents external
+code from bypassing that guard; a compile-fail doctest for each, on the
+`mod pump_machine` declaration in `cuprum-streams/src/lib.rs`, pins that
+external boundary and fails if its item is widened, even to `pub(crate)`. The
+doctests do not constrain code inside the module, so the guarantee is the guard
+in `advance_with`, not type-level impossibility. Compile-time contracts are
+doctests and ordinary test code rather than `trybuild` cases, so that none is
+compiled by a nested build inside a timed test
 ([ADR-027](adrs/adr-0027-compile-contracts-in-the-build-graph.md)).
 
 `io_utils::classify_write` is the adapter between the two halves. It collapses
@@ -5464,15 +5545,36 @@ build inside a timed test
 `WriteEvent` (`Complete { bytes }` / `Closed { bytes }`), so a broken pipe or
 connection reset latches the writer closed carrying the bytes accepted before
 the failure, while genuinely fatal failures propagate as `PumpError` and never
-reach the machine at all.
+reach the machine at all. Byte accounting uses saturating `u64` addition, so
+the running total is monotonic even at the integer bound.
 
-Keeping the decision `io::Error`-free is what makes it verifiable: proptests
-fold random event scripts through `advance`, and Kani proves the same
-invariants — the total is monotonic, the writer never reopens once latched, a
-closed writer drains without accruing bytes, and the loop stops exactly on a
-zero-length read — over unbounded byte counts and arbitrary starting states.
-That is deliberately unlike the splice path, whose `io::Error` values are not
-Kani-tractable; the developers' guide records the commands and the bounds.
+Keeping the decision `io::Error`-free is what makes it verifiable. Proptests
+fold random event scripts through `drive`, a `#[cfg(any(test, kani))]` helper
+that calls `advance_with`, under `StopAtClose`; Kani proves the
+pure-state-machine invariants over symbolic read lengths, symbolic write byte
+counts, and arbitrary starting states: the total is monotonic across steps, the
+writer never reopens once latched, a closed writer accrues no further bytes and
+invokes no write, the loop stops exactly on end of input or a downstream close
+in `StopAtClose` mode, and `DrainToEof` continues without writing while the
+writer stays latched closed. The byte total uses saturating `u64` arithmetic,
+so the assertions establish monotonicity, not an exact mathematical total beyond
+`u64::MAX`, and write counts are not related to the read length. The draining
+harness assumes a non-zero read where it asserts `Continue`, because a
+zero-length read is end of input and is covered by the separate EOF harness.
+The compile-fail doctests pin external visibility of the transition boundary,
+not the transfer behaviour itself. These are bounded results: they do not prove
+unbounded iteration, eventual EOF while draining, descriptor cleanup, error
+classification, scheduling, or producer termination.
+
+Kani's scope stops at that pure state machine. The Linux `splice` path in
+`splice/mod.rs` shares the `TransferMode` and `PumpSummary` contract but has
+its own `accumulate_splices` and `finish_after_close` loop rather than calling
+`advance_with`; its behaviour is covered by separate Rust unit tests and Unix
+BDD scenarios, not by these harnesses. Nor do the harnesses prove descriptor
+I/O, error mapping, or the end-to-end pipeline producer-release lifecycle,
+which are covered by the Rust transfer tests, the extension-gated regressions,
+and the pipeline behavioural tests. The developers' guide records the commands
+and the bounds.
 
 ### 13.8 Build and Distribution
 
@@ -6651,3 +6753,42 @@ signal, or the shielded teardown. `cuprum._streams` and
 paths and test seams keep working.
 
 [event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes
+
+## 14. Benchmark artefact publication
+
+### 14.1 Platform boundary
+
+Artefact extraction requires POSIX descriptor-relative filesystem operations,
+including `dir_fd`, `O_DIRECTORY`, and `O_NOFOLLOW`. It fails before creating
+the output directory when those operations are unavailable. The Windows
+`LockFileEx` support remains available to direct lock users, but extraction
+itself is POSIX-only.
+
+### 14.2 Publication and rollback ownership
+
+Publication stages every validated archive member before changing destinations.
+It backs up existing destinations, then replaces each destination atomically in
+turn. The set of outputs is not atomically visible as a whole. Rollback uses
+recorded inode, size, modification-time, and permission-mode signatures to
+classify whether a destination still belongs to the transaction. It leaves
+entries that fail the ownership checks unresolved. A writer can still act
+between an ownership check and the filesystem operation it guards, and an
+in-place writer can change the contents of a hard-linked backup. The latter
+limitation is tracked in issue #855. The copy fallback validates size,
+modification time, and mode rather than comparing file contents, so an in-place
+write during copying that preserves those values can pass validation and the
+altered copy can later be restored.
+
+Rollback is best effort. If it cannot restore or remove every changed output,
+it retains the staging directory and reports the unresolved destinations and
+failures through `RollbackIncompleteError`. Recovery manifests in the retained
+staging directory are diagnostic records for maintainers. Cuprum provides no
+command that consumes those manifests to resume or perform recovery.
+
+### 14.3 Durability boundary
+
+The transaction syncs staged files, backups, manifests, and affected
+directories where the platform supports directory syncing. Windows skips
+directory syncing, and macOS `fsync` does not flush the drive cache. The
+transaction therefore provides the strongest durability available through the
+platform file APIs it uses, without promising an absolute power-loss guarantee.

@@ -27,7 +27,7 @@ from cuprum.control_observation import (
 )
 from cuprum.events import new_exec_id
 from cuprum.unittests._adapter_test_support import capturing_logger
-from cuprum.unittests._rust_pump_test_helpers import ControllableMonotonicClock
+from cuprum.unittests._pump_clock_test_helpers import ControllableMonotonicClock
 
 if typ.TYPE_CHECKING:
     from cuprum.control_events import ControlEvent, ControlHook
