@@ -6650,17 +6650,21 @@ itself is POSIX-only.
 ### 14.2 Publication and rollback ownership
 
 Publication stages every validated archive member before changing destinations.
-It backs up existing destinations, then replaces each destination atomically in
-turn. The set of outputs is not atomically visible as a whole. Rollback uses
-recorded inode, size, modification-time, and permission-mode signatures to
-classify whether a destination still belongs to the transaction. It leaves
-entries that fail the ownership checks unresolved. A writer can still act
-between an ownership check and the filesystem operation it guards, and an
-in-place writer can change the contents of a hard-linked backup. The latter
-limitation is tracked in issue #855. The copy fallback validates size,
-modification time, and mode rather than comparing file contents, so an in-place
-write during copying that preserves those values can pass validation and the
-altered copy can later be restored.
+It snapshots each existing destination into an independent sibling copy, then
+replaces each destination atomically in turn. The set of outputs is not
+atomically visible as a whole. Rollback uses recorded inode, size,
+modification-time, and permission-mode signatures to classify whether a
+destination still belongs to the transaction. It leaves entries that fail the
+ownership checks unresolved. A writer can still act between an ownership check
+and the filesystem operation it guards. Each snapshot records its length and
+SHA-256 digest, and rollback hashes the exact bytes copied into the restore
+temporary and refuses to install a snapshot whose evidence no longer matches,
+leaving the destination unresolved. Snapshot capture validates length and
+detected metadata changes but is not a point-in-time snapshot under concurrent
+writes, and snapshot logical bytes are bounded by the extraction's
+`ArchiveLimits`. Independent snapshots trade extra copy I/O and disk use for
+immunity from writes through descriptors opened on the destination before
+publication, which the former hard-link strategy did not provide.
 
 Rollback is best effort. If it cannot restore or remove every changed output,
 it retains the staging directory and reports the unresolved destinations and

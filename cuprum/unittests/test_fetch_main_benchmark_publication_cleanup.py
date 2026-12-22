@@ -101,19 +101,13 @@ def test_backup_copy_failure_cleans_up_prepared_state(
     existing.parent.mkdir()
     existing.write_text("keep", encoding="utf-8")
 
-    def fail_link(*_args: object, **_kwargs: object) -> None:
-        """Force the copy fallback for the backup."""
-        msg = "hard links unsupported"
-        raise OSError(msg)
-
     def fail_copy(*_args: object, **_kwargs: object) -> None:
-        """Fail the backup copy."""
+        """Fail the snapshot copy."""
         msg = "copy failed"
         raise OSError(msg)
 
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
     monkeypatch.setattr(
-        "benchmarks._archive_backup_copy.shutil.copyfileobj",
+        "benchmarks._archive_backup_copy._copy_exact_bytes",
         fail_copy,
     )
 
@@ -165,13 +159,7 @@ def test_read_only_backup_copy_is_cleared_before_removal(
                 raise PermissionError(msg)
         real_unlink(parent_fd, name)
 
-    def fail_link(*_args: object, **_kwargs: object) -> None:
-        """Force the copied-backup fallback."""
-        msg = "hard links unsupported"
-        raise OSError(msg)
-
     monkeypatch.setattr(cleanup_module, "_unlink_backup_entry", windows_unlink)
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
 
     extract_artefact_archive(
         archive_bytes=_zip_bytes({"a.json": b'{"new": true}'}),
@@ -391,13 +379,7 @@ def test_backup_copy_is_created_exclusively_with_owner_only_permissions(
         calls.append((str(path), flags, mode))
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
-    def fail_link(*_args: object, **_kwargs: object) -> None:
-        """Force the copied-backup fallback."""
-        msg = "hard links unsupported"
-        raise OSError(msg)
-
-    monkeypatch.setattr("benchmarks._archive_preparation.os.open", record_open)
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
+    monkeypatch.setattr("benchmarks._archive_backup_copy.os.open", record_open)
 
     extract_artefact_archive(
         archive_bytes=_zip_bytes({"a.json": b'{"new": true}'}),
@@ -431,16 +413,10 @@ def test_occupied_backup_candidate_is_not_claimed(
         del request
         return occupied.name
 
-    def fail_link(*_args: object, **_kwargs: object) -> None:
-        """Force the exclusive-copy fallback."""
-        msg = "hard links unsupported"
-        raise OSError(msg)
-
     monkeypatch.setattr(
         "benchmarks._archive_preparation._vacant_sibling_name",
         occupied_candidate,
     )
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
 
     with pytest.raises(ValueError, match="cannot preserve existing destination"):
         extract_artefact_archive(

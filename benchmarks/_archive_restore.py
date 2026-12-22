@@ -11,11 +11,9 @@ from __future__ import annotations
 import dataclasses as dc
 import errno
 import os
-import shutil
 import typing as typ
 from contextlib import contextmanager
 
-from benchmarks._archive_backup_copy import _COPY_CHUNK_BYTES
 from benchmarks._archive_exclusive import apply_source_metadata
 from benchmarks._archive_fs import (
     closing_descriptor,
@@ -25,6 +23,11 @@ from benchmarks._archive_fs import (
 )
 from benchmarks._archive_leaf import open_regular_at
 from benchmarks._archive_naming import random_sibling_name
+from benchmarks._archive_snapshot import (
+    _copy_exact_bytes,
+    _require_file_unchanged,
+    _SnapshotVerificationError,
+)
 from benchmarks._archive_state import _signature_of
 from benchmarks._archive_walk import open_existing_parent
 
@@ -34,6 +37,7 @@ if typ.TYPE_CHECKING:
 
     from benchmarks._archive_naming import TokenFactory
     from benchmarks._archive_rollback import _RollbackPass
+    from benchmarks._archive_snapshot import _SnapshotEvidence
     from benchmarks._archive_state import _FileSignature
 
 
@@ -123,12 +127,17 @@ class _BackupRead:
         Backup path used in diagnostics.
     expected : _FileSignature or None
         Signature recorded when the backup was prepared.
+    evidence : _SnapshotEvidence or None
+        Recorded length, SHA-256 digest, and metadata of the snapshot bytes.
+        ``None`` means the snapshot cannot be verified and must not be
+        installed.
     """
 
     parent_fd: int
     name: str
     path: pth.Path
     expected: _FileSignature | None
+    evidence: _SnapshotEvidence | None = None
 
 
 def _vacant_restore_name(
@@ -163,18 +172,64 @@ def _require_restore_name(
     return temporary
 
 
+def _verify_and_copy_snapshot(
+    source: _BackupRead,
+    stream: typ.IO[bytes],
+    sink: typ.IO[bytes],
+    opened: tuple[int, os.stat_result],
+) -> None:
+    """Copy recorded snapshot bytes into *sink* and verify the exact digest."""
+    descriptor, source_stat = opened
+    if source.expected is None:
+        msg = f"backup signature unavailable for restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    if _signature_of(source_stat) != source.expected:
+        msg = f"backup changed before restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    evidence = source.evidence
+    if evidence is None:
+        msg = f"backup snapshot evidence unavailable for restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    if source_stat.st_size != evidence.length:
+        msg = f"backup length does not match its snapshot: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    try:
+        digest = _copy_exact_bytes(
+            stream,
+            sink,
+            length=evidence.length,
+            subject=f"backup {source.path}",
+        )
+    except ValueError as exc:
+        raise _SnapshotVerificationError(str(exc)) from exc
+    sink.flush()
+    if digest != evidence.sha256:
+        msg = f"backup bytes changed before restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    try:
+        _require_file_unchanged(
+            source_stat,
+            os.fstat(descriptor),
+            path=source.path,
+            message="backup changed during restore copy: {path}",
+        )
+    except ValueError as exc:
+        raise _SnapshotVerificationError(str(exc)) from exc
+
+
 def _copy_with_metadata(
     source: _BackupRead,
     sink: typ.IO[bytes],
     *,
     temporary: pth.Path,
 ) -> None:
-    """Copy *source* into *sink*, then apply and flush the source's metadata.
+    """Copy a verified snapshot into *sink*, then apply and flush metadata.
 
     Parameters
     ----------
     source : _BackupRead
-        Verified backup descriptor anchor, name, and recorded signature.
+        Verified backup descriptor anchor, name, recorded signature, and
+        snapshot evidence.
     sink : typing.IO[bytes]
         Open restore temporary stream that borrows the caller's descriptor.
     temporary : pathlib.Path
@@ -182,27 +237,30 @@ def _copy_with_metadata(
 
     Raises
     ------
-    ValueError
-        If *expected* is unavailable or does not match the opened backup's
-        signature.
+    _SnapshotVerificationError
+        If the backup cannot be opened, is not a regular file, lacks recorded
+        evidence, or its length, digest, signature, or metadata no longer
+        match the snapshot.
     """
-    descriptor, source_stat = open_regular_at(
-        source.parent_fd,
-        source.name,
-        destination=source.path,
-    )
+    try:
+        descriptor, source_stat = open_regular_at(
+            source.parent_fd,
+            source.name,
+            destination=source.path,
+        )
+    except (OSError, ValueError) as exc:
+        msg = f"cannot open backup for verification: {source.path}"
+        raise _SnapshotVerificationError(msg) from exc
     with (
         closing_descriptor(descriptor),
         open_file_descriptor(descriptor, mode="rb") as stream,
     ):
-        if source.expected is None:
-            msg = f"backup signature unavailable for restore: {source.path}"
-            raise ValueError(msg)
-        if _signature_of(source_stat) != source.expected:
-            msg = f"backup changed before restore: {source.path}"
-            raise ValueError(msg)
-        shutil.copyfileobj(stream, sink, length=_COPY_CHUNK_BYTES)
-        sink.flush()
+        _verify_and_copy_snapshot(
+            source,
+            stream,
+            sink,
+            (descriptor, source_stat),
+        )
         apply_source_metadata(temporary, sink.fileno(), source_stat)
         os.fsync(sink.fileno())
 

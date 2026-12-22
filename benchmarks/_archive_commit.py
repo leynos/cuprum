@@ -112,6 +112,7 @@ def _record_and_back_up(
                     record=record,
                     reserved=reserved.get(output.destination.parent, frozenset()),
                     token_factory=publication.token_factory,
+                    budget=publication.snapshot_budget,
                 )
             )
     _sync_backup_parents(target, record)

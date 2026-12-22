@@ -288,53 +288,20 @@ def test_partial_restore_syncs_the_completed_restore(
 
 
 @_ANCHORED_ONLY
-@pytest.mark.skipif(
-    os.name == "nt",
-    reason="Windows skips the backup inode fsync in _sync_file",
-)
-def test_hard_linked_backup_is_synced_before_replacement(
+def test_snapshot_backup_is_synced_before_replacement(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A hard-link backup's shared inode is synced before replacement."""
+    """An independent snapshot is fsynced before any destination is replaced."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    probe_source = output_dir / ".link-probe-source"
-    probe_source.write_text("probe", encoding="utf-8")
-    probe_link = output_dir / ".link-probe"
-    try:
-        os.link(probe_source, probe_link)
-    except OSError:
-        pytest.skip("hard links are unavailable on this filesystem")
-    probe_link.unlink()
-    probe_source.unlink()
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
-    destination_inode = existing.stat().st_ino
     events: list[tuple[str, int | str | None]] = []
-    real_link = os.link
     real_fsync = os.fsync
 
-    def record_link(
-        source: os.PathLike[str] | str,
-        target: os.PathLike[str] | str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-        follow_symlinks: bool = True,
-    ) -> None:
-        """Record the hard link and delegate to the real implementation."""
-        events.append(("link", None))
-        real_link(
-            source,
-            target,
-            src_dir_fd=src_dir_fd,
-            dst_dir_fd=dst_dir_fd,
-            follow_symlinks=follow_symlinks,
-        )
-
     def record_fsync(descriptor: int) -> None:
-        """Record the synced inode and delegate to the real implementation."""
+        """Record the synced snapshot inode and delegate to the real fsync."""
         events.append(("fsync", os.fstat(descriptor).st_ino))
         real_fsync(descriptor)
 
@@ -347,8 +314,7 @@ def test_hard_linked_backup_is_synced_before_replacement(
         events.append(("replace", request.destination.name))
         real_install(request, source_fd, destination_fd)
 
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", record_link)
-    monkeypatch.setattr("benchmarks._archive_preparation.os.fsync", record_fsync)
+    monkeypatch.setattr("benchmarks._archive_backup_copy.os.fsync", record_fsync)
     patch_install(monkeypatch, record_install)
 
     extract_artefact_archive(
@@ -360,8 +326,8 @@ def test_hard_linked_backup_is_synced_before_replacement(
     first_replace = next(
         index for index, event in enumerate(events) if event[0] == "replace"
     )
-    assert ("fsync", destination_inode) in events[:first_replace], (
-        "the hard-linked destination inode must be synced before replacement"
+    assert any(event[0] == "fsync" for event in events[:first_replace]), (
+        "the snapshot inode must be synced before replacement"
     )
 
 

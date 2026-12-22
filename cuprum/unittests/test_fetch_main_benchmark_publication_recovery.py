@@ -45,7 +45,6 @@ from cuprum.unittests._benchmark_publication_test_support import ANCHORED_ONLY
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import os
 
     from benchmarks._archive_state import _FileSignature
 
@@ -415,20 +414,18 @@ def test_inaccessible_backup_is_retained(
     existing.write_text("keep", encoding="utf-8")
     state: dict[str, bool] = {}
     prepared: list[pth.Path] = []
-    real_link = backup_copy_module._link_destination
+    real_copy = backup_copy_module._copy_destination
 
     def record_backup(
         attempt: backup_copy_module._BackupAttempt,
-        *,
-        source_stat: os.stat_result,
     ) -> object:
         """Record the prepared backup path and delegate creation."""
-        created = real_link(attempt, source_stat=source_stat)
+        created = real_copy(attempt)
         prepared.append(attempt.backup)
         return created
 
     monkeypatch.setattr(
-        "benchmarks._archive_preparation._link_destination",
+        "benchmarks._archive_preparation._copy_destination",
         record_backup,
     )
     patch_install(

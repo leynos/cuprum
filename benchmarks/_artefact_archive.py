@@ -225,6 +225,7 @@ def _publish_archive(
                 token_factory=token_factory,
                 on_retired=staging.retire,
                 on_manifest_created=staging.claim_manifest,
+                limits=contents.limits,
             ),
         )
     return outputs

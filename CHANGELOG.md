@@ -145,6 +145,19 @@ _Applications upgrading from 0.2.0-beta3 should follow
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
+- **Hard-linked backups are replaced by verified independent snapshots:**
+  benchmark artefact publication now copies each pre-existing destination into
+  an independent snapshot bounded by the extraction's `ArchiveLimits`, instead
+  of hard-linking it. A writer holding a descriptor opened before publication
+  can no longer mutate the saved backup through the old destination inode. Each
+  snapshot records its length and SHA-256 digest, and rollback hashes the exact
+  bytes copied into the restore temporary and refuses to install a snapshot
+  whose length, digest, signature, or metadata no longer matches. Unverifiable
+  snapshots leave the destination untouched and reported unresolved, and other
+  owned destinations still roll back. Snapshot capture is not point-in-time
+  atomic under concurrent writes and adds copy I/O and disk use proportional to
+  existing destinations ([#855](https://github.com/leynos/cuprum/issues/855)).
+
 - **Benchmark artefact publication is now transactional:** extraction could
   replace some archived baseline files and then fail, leaving a mixed set of
   old and new baselines with no copy of the overwritten ones. Publication now

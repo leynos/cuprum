@@ -11,6 +11,7 @@ Extraction-level guards live in
 from __future__ import annotations
 
 import os
+import stat
 import typing as typ
 
 import pytest
@@ -26,6 +27,7 @@ from benchmarks._archive_rollback import (
     _RollbackPass,
     _UndoTarget,
 )
+from benchmarks._archive_snapshot import _SnapshotEvidence
 from benchmarks._archive_state import (
     _file_signature,
     _FileSignature,
@@ -47,12 +49,28 @@ if typ.TYPE_CHECKING:
     from benchmarks._archive_restore import _BackupRead
 
 
+def _snapshot_evidence(backup: pth.Path) -> _SnapshotEvidence:
+    """Build snapshot evidence for the fixture backup's current bytes."""
+    import hashlib
+
+    content = backup.read_bytes()
+    status = backup.stat()
+    return _SnapshotEvidence(
+        length=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+        mode=stat.S_IMODE(status.st_mode),
+        atime_ns=status.st_atime_ns,
+        mtime_ns=status.st_mtime_ns,
+    )
+
+
 def _restore_pass(
     state: _RollbackState,
     parent_fd: int,
     *,
     destination: pth.Path,
     backup_signatures: dict[pth.Path, _FileSignature] | None = None,
+    snapshot_evidence: dict[pth.Path, _SnapshotEvidence] | None = None,
 ) -> _RollbackPass:
     """Build a rollback pass for a direct restore test."""
     return _RollbackPass(
@@ -64,6 +82,7 @@ def _restore_pass(
         output_fd=parent_fd,
         token_factory=lambda _length: "rollback-token",
         backup_signatures=backup_signatures or {},
+        snapshot_evidence=snapshot_evidence or {},
         published_parents={destination.parent: identity(parent_fd)},
         backup_parents={destination: identity(parent_fd)},
     )
@@ -111,6 +130,7 @@ def test_restore_abandons_when_final_revalidation_fails(
                 parent_fd,
                 destination=destination,
                 backup_signatures={destination: backup_signature},
+                snapshot_evidence={destination: _snapshot_evidence(backup)},
             ),
         )
 
@@ -248,6 +268,7 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
                 parent_fd,
                 destination=destination,
                 backup_signatures={destination: backup_signature},
+                snapshot_evidence={destination: _snapshot_evidence(backup)},
             ),
         )
 
@@ -297,6 +318,9 @@ def _run_rollback_with_racing_writer(
                 token_factory=lambda _length: "rollback-token",
                 backup_signatures=(
                     {destination: backup_signature} if with_backup else {}
+                ),
+                snapshot_evidence=(
+                    {destination: _snapshot_evidence(backup)} if with_backup else {}
                 ),
                 published_parents={tmp_path: identity(output_fd)},
                 backup_parents=(
@@ -381,6 +405,7 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
                 parent_fd,
                 destination=destination,
                 backup_signatures={destination: backup_signature},
+                snapshot_evidence={destination: _snapshot_evidence(backup)},
             ),
         )
 
@@ -429,6 +454,7 @@ def test_replaced_restore_temporary_is_not_renamed(
                 parent_fd,
                 destination=destination,
                 backup_signatures={destination: backup_signature},
+                snapshot_evidence={destination: _snapshot_evidence(backup)},
             ),
         )
 
