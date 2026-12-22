@@ -95,8 +95,8 @@ def test_omission_is_independent_of_capture_and_echo() -> None:
     assert RunOutputOptions(delivery=None).delivery is None, "retain inline escape"
 
 
-@pytest.mark.parametrize("binary", [True, False])
-def test_binary_buffer_property_runs_on_worker(*, binary: bool) -> None:
+@pytest.mark.parametrize("binary", [True, False, None])
+def test_binary_buffer_property_runs_on_worker(*, binary: bool | None) -> None:
     """Routing a byte mirror must not invoke a sink descriptor on the event loop."""
     accesses: list[threading.Thread] = []
     output = io.BytesIO()
@@ -108,6 +108,8 @@ def test_binary_buffer_property_runs_on_worker(*, binary: bool) -> None:
         def buffer(self) -> io.BytesIO | None:
             """Record every descriptor invocation."""
             accesses.append(threading.current_thread())
+            if binary is None:
+                raise AttributeError
             return output if binary else None
 
     sink = BinarySink()

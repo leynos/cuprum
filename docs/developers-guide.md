@@ -11479,16 +11479,8 @@ alongside the `cuprum/_pipeline_types.py` dataclasses. `_enforce_allowlist` and
 lets `cuprum._command_internals` reuse both on the single-command path without
 inheriting the pipeline's event traffic.
 
-`cuprum/_sink_lifecycle.py` defines `_SinkBracket`, which transfers one run's
-session to its closer at most once. `_command_session_start` frames a single
-command. `_outcome_for_result` and `_outcome_for_error` select the terminal
-`SessionOutcome`. For pipelines, `_pipeline_result_outcome` in
-`cuprum/_pipeline_sink.py` reports the first failing stage's exit code.
-
-`cuprum/_sink_session_operations.py` defines the inline opener
-`_open_sink_session` and the shared closer `_close_sink_session`. Bounded runs
-instead open on the admitted worker and use `_ScheduledClose` to finalize an
-adopted session on that same worker.
+See [bounded delivery modules](repository-layout.md#bounded-delivery-modules)
+for session ownership, outcome selection and closing.
 
 ### CommandResult timing and child-resource accounting
 

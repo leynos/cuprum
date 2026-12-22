@@ -1021,8 +1021,10 @@ remaining wait and collection budget. Explicit
 `RunOutputOptions(delivery=None)` keeps the inline pipeline timeout starting at
 collection after spawn. Inline sink operations can block deadline handling.
 Bounded drain and close share a separate settlement allowance (50 ms by
-default). With `timeout=None`, there is no execution deadline. The direct run's
-stdin writer still uses its shared settlement window.
+default). With `timeout=None`, the example inherits the one-second timeout from
+`ScopeConfig(timeout=1)`. There is no execution deadline only when the
+argument, execution context and enclosing scope all supply no timeout. The
+direct run's stdin writer still uses its shared settlement window.
 
 ### Single-project catalogue construction
 

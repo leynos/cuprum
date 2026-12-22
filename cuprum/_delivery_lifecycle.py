@@ -90,7 +90,7 @@ def _report_refusal(
     offer: _DeliveryOffer,
     diagnostics: _RelayDiagnostics,
 ) -> None:
-    """Leave losses already recorded by the worker for settlement."""
+    """Record the refusal category and any bytes lost on a rejected offer."""
     if offer.category is not None and offer.lost_bytes:
         _record_delivery_event(
             stream,

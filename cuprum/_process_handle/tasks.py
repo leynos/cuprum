@@ -207,6 +207,24 @@ async def _announce_and_attach(
         raise
 
 
+async def _prepare_handle_start(
+    execution: _SubprocessExecution, default_timeout: float | None
+) -> _HandleStart:
+    """Budget pending opening while preserving the handle's wait deadline."""
+    from cuprum._bounded_opening import _prepare_execution_presentation
+
+    start = _sample_handle_start(execution)
+    presentation = start.execution.presentation
+    opening = presentation is not None and presentation.opening is not None
+    initialized = await _prepare_execution_presentation(
+        dc.replace(start.execution, timeout=default_timeout if opening else None),
+        start.started_at,
+    )
+    return dc.replace(
+        start, execution=dc.replace(initialized, timeout=execution.timeout)
+    )
+
+
 async def _start_handle_run(
     execution: _SubprocessExecution,
     tracking: _ExecutionTracking,
@@ -260,16 +278,7 @@ async def _start_handle_run(
         Whatever the ``start`` emission or the task attachment raised, once the
         child has been terminated and reaped.
     """  # ruff: ignore[docstring-extraneous-exception] - the guard re-raises whatever the emission or the attachment raised
-    from cuprum._bounded_opening import _prepare_execution_presentation
-
-    start = _sample_handle_start(execution)
-    initialized = await _prepare_execution_presentation(
-        dc.replace(start.execution, timeout=default_timeout),
-        start.started_at,
-    )
-    start = dc.replace(
-        start, execution=dc.replace(initialized, timeout=execution.timeout)
-    )
+    start = await _prepare_handle_start(execution, default_timeout)
     process = await _spawn_subprocess(start.execution)
     ownership = await _announce_and_attach(process, start.execution, live)
     return _HandleRun(

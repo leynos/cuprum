@@ -148,3 +148,13 @@ def test_benchmark_admission_preserves_start_failure() -> None:
     finally:
         _stop_worker(replacement, sink)
     assert pool.sample() == (0, 0, 0), "the replacement must exit after cleanup"
+
+
+def test_measurement_snapshot_excludes_late_writes() -> None:
+    """A late callback must not change a published benchmark row."""
+    sink = _MeasuredSink()
+    sink.write("a")
+    snapshot = sink.snapshot()
+    sink.write("bc")
+    assert snapshot == [1], "the original row must retain only its first chunk"
+    assert sink.snapshot() == [1, 2], "the next sample must observe both chunks"

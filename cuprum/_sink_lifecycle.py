@@ -22,6 +22,8 @@ from cuprum.events import TerminalOutcome
 from cuprum.sinks import base as sinks
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._bounded_delivery import BoundedDelivery, _DeliveryWorker
     from cuprum._bounded_opening import _OpenedSession
     from cuprum._result_types import _AnyCommandResult
@@ -54,6 +56,11 @@ def _command_session_start(cmd: SafeCmd) -> sinks.SessionStart:
         label=_run_label(cmd),
         argv=cmd.argv_with_program,
     )
+
+
+def _close_inline(bracket: _SinkBracket, outcome: sinks.SessionOutcome) -> None:
+    """Preserve synchronous closure until a worker takes ownership."""
+    _close_sink_session(bracket._take_session(), outcome=outcome)
 
 
 @dc.dataclass(slots=True)
@@ -90,6 +97,10 @@ class _SinkBracket:
         repr=False,
     )
     _opened: bool = dc.field(default=False, init=False, repr=False)
+
+    _closer: cabc.Callable[[_SinkBracket, sinks.SessionOutcome], None] = dc.field(
+        default=_close_inline, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def open(
@@ -157,6 +168,7 @@ class _SinkBracket:
             self.delivery_grace_s = None if delivery is None else delivery.drain_grace_s
         if self.bounded_delivery and sink is not None:
             self.opening = _BoundedOpening(sink, start, stderr=stderr)
+            self._closer = _SinkBracket._abandon_opening
             return
         session = _open_sink_session(sink, start)
         with self._state_lock:
@@ -172,8 +184,10 @@ class _SinkBracket:
         self._worker = worker
         if self.opening is not None:
             self.opening.worker = worker
+        else:
+            self._closer = _SinkBracket.close_bounded
         if self.session is not None:
-            worker.own_session()
+            worker.adopt_session(worker.destinations)
 
     def adopt_opening(
         self,
@@ -183,12 +197,13 @@ class _SinkBracket:
         """Adopt a claimed session and its routing before starting any drain."""
         self.session, destinations = opened
         self.opening = None
+        self._closer = _SinkBracket.close_bounded
         self.routes = tuple(
             (source, typ.cast("typ.IO[str]", destinations[stream]))
             for stream, source in worker.destinations.items()
         )
-        worker.bind_destinations(destinations)
-        self.attach_worker(worker)
+        if self.session is not None:
+            worker.adopt_session(destinations)
 
     def resolve_destination(self, fallback: typ.IO[str]) -> typ.IO[str]:
         """Return the active session's log destination, or *fallback*.
@@ -226,14 +241,12 @@ class _SinkBracket:
         outcome : sinks.SessionOutcome
             The terminal report for the run.
         """
+        self._closer(self, outcome)
+
+    def _abandon_opening(self, _outcome: sinks.SessionOutcome) -> None:
+        """Retire an unclaimed session on its original worker."""
         if self.opening is not None:
             self.opening.abandon()
-            return
-        if self._worker is not None:
-            self.close_bounded(outcome=outcome)
-            return
-        session = self._take_session()
-        _close_sink_session(session, outcome=outcome)
 
     def _take_session(self) -> sinks.OutputSession | None:
         """Transfer the session out of the bracket exactly once."""
@@ -248,18 +261,18 @@ class _SinkBracket:
             return
         close = self._schedule_close(outcome, None)
         if close is not None:
-            await close.await_completion()
+            await close.drain_then_close_async()
 
     def close_bounded(
         self,
-        *,
         outcome: sinks.SessionOutcome,
+        *,
         grace: float | None = None,
     ) -> None:
         """Schedule one serialized daemon close and wait at most *grace*."""
         close = self._schedule_close(outcome, grace)
         if close is not None:
-            close.wait_for_completion()
+            close.drain_then_close()
 
     def _schedule_close(
         self, outcome: sinks.SessionOutcome, grace: float | None

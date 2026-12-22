@@ -281,11 +281,15 @@ class _SettlementMachine(RuleBasedStateMachine):
             )
         if case.worker is not None:
             case.worker.close(0.0)
-            case.worker.require_thread().join(2)
-            assert not case.worker.require_thread().is_alive(), (
-                "the generated owner must retire"
-            )
+            self._await_exit()
         super().teardown()
+
+    def _await_exit(self) -> None:
+        """Observe eventual finalization separately from the public grace."""
+        if self._case.worker is not None:
+            thread = self._case.worker.require_thread()
+            thread.join(2)
+            assert not thread.is_alive(), "the generated owner must retire"
 
     def _build_sink(self, mode: _SinkMode) -> RecordingSink | None:
         """Build the adapter the generated sink mode names."""
@@ -339,6 +343,7 @@ class _SettlementMachine(RuleBasedStateMachine):
                 )
             )
         )
+        self._await_exit()
         case.settled = True
         case.result = child_result
         case.failure = occurrence

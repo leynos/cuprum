@@ -182,6 +182,7 @@ class _EchoLineLimiter:
             finalization=finalization,
             settings=settings,
         )
+        # The retained prefix cannot exceed the source line, so loss is non-negative.
         dropped = finalization.source_bytes - len(retained)
         dropped = _saturating_add(dropped, finalization.omitted_ending_bytes)
         marker = truncation_marker(

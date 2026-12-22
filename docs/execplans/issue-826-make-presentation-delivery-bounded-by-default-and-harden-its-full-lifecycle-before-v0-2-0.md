@@ -407,3 +407,8 @@ Initial draft replaces the earlier documentation-only scope on 2026-12-16.
 [issue-plan]: https://github.com/leynos/cuprum/issues/826#issuecomment-7705430578
 [lading]: https://github.com/leynos/lading/blob/03efff6/lading/runtime/subprocess_runner.py
 [fairness]: https://fizzbee.io/design/tutorials/liveness/
+
+On 2026-12-22, formal review of PR #881 prompted corrections to interrupted
+launch accounting, unavailable binary views and echo-only handle deadlines. The
+worker now delegates FIFO delivery to a writer, and tests inject a recording
+queue. Revalidate the revised candidate before requesting review.

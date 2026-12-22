@@ -19,6 +19,14 @@ if typ.TYPE_CHECKING:
     from cuprum.sh import Pipeline, RunOutputOptions, SafeCmd
 
 
+def _verify_retirement(release: threading.Event, worker: _DeliveryWorker) -> None:
+    """Prove the failed claim signalled abandonment before fallback cleanup."""
+    release.set()
+    thread = worker.require_thread()
+    thread.join(2)
+    assert not thread.is_alive(), "the failed claim must retire its own late result"
+
+
 def test_late_open_is_finalized_on_original_worker() -> None:
     """Expiry cannot transfer a late session to a subsequent run."""
     entered, release = threading.Event(), threading.Event()
@@ -45,12 +53,11 @@ def test_late_open_is_finalized_on_original_worker() -> None:
         assert operations == [("open", worker.require_thread().ident)], (
             "close waits for opening"
         )
+        _verify_retirement(release, worker)
     finally:
+        startup.abandon()
         release.set()
         worker.require_thread().join(2)
-    assert not worker.require_thread().is_alive(), (
-        "late retirement must let the worker exit"
-    )
     assert operations == [
         ("open", worker.require_thread().ident),
         ("owned", worker.require_thread().ident),
@@ -106,14 +113,13 @@ def test_cancelled_open_retires_on_worker() -> None:
         assert entered.wait(2), "the worker must be inside opening"
         asyncio.run(cancel_open())
         assert not finalized, "a session cannot close before opening returns"
+        _verify_retirement(release, worker)
     finally:
+        startup.abandon()
         release.set()
         worker.require_thread().join(2)
     assert finalized == [worker.require_thread().ident], (
         "late close belongs to the opening worker"
-    )
-    assert not worker.require_thread().is_alive(), (
-        "cancelled opening must eventually retire"
     )
 
 

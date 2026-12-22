@@ -54,8 +54,13 @@ class _MeasuredSink(TextBlackhole):
         self.expired = threading.Event()
         self.entered = threading.Event()
         self.release = threading.Event()
-        self.bytes_written = 0
-        self.chunk_sizes: list[int] = []
+        self._lock = threading.Lock()
+        self._chunk_sizes: list[int] = []
+
+    def snapshot(self) -> list[int]:
+        """Freeze one observation independently of any late delivery."""
+        with self._lock:
+            return self._chunk_sizes.copy()
 
     def _block(self, phase: str) -> None:
         """Hold the selected operation under a bounded outer watchdog."""
@@ -82,8 +87,8 @@ class _MeasuredSink(TextBlackhole):
         """
         self._block("write")
         byte_count = len(s.encode("utf-8"))
-        self.chunk_sizes.append(byte_count)
-        self.bytes_written += byte_count
+        with self._lock:
+            self._chunk_sizes.append(byte_count)
         return len(s)
 
     @typ.override
@@ -241,8 +246,7 @@ def _command_trial(
         "capacity": capacity,
         "source_bytes": payload_bytes,
         "captured_bytes": len(result.stdout or ""),
-        "delivered_bytes": sink.bytes_written,
-        "chunk_sizes_bytes": sink.chunk_sizes,
+        **_delivered_sizes(sink.snapshot()),
         "full_run_sync_seconds": elapsed,
     }
 
@@ -255,3 +259,8 @@ def _percentiles(samples: list[float]) -> dict[str, float]:
         "p95": ordered[math.ceil(len(ordered) * 0.95) - 1],
         "max": ordered[-1],
     }
+
+
+def _delivered_sizes(chunks: list[int]) -> dict[str, int | list[int]]:
+    """Derive both row fields from one immutable observation interval."""
+    return {"delivered_bytes": sum(chunks), "chunk_sizes_bytes": chunks}

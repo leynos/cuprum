@@ -250,7 +250,7 @@ def test_close_accounts_for_active_item_left_by_a_stopped_worker() -> None:
     """Close repairs accounting if a worker exits with an active item set."""
     worker = _delivery_worker(io.StringIO())
     with worker._condition:
-        worker._active_item = _DeliveryItem(
+        worker._writer.active = _DeliveryItem(
             stream=EchoStream.STDOUT,
             payload=_payload("stuck", 2),
             flush=True,

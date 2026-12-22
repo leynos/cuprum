@@ -325,7 +325,8 @@ def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:
         result = worker.close(grace=0.01)
         if not result.undelivered_bytes:
             raise RuntimeError("close must report the blocked write")
-        if not worker._thread.daemon or not worker._thread.is_alive():
+        thread = worker.require_thread()
+        if not thread.daemon or not thread.is_alive():
             raise RuntimeError("the blocked writer must remain an abandoned daemon")
         """
     )
@@ -349,13 +350,31 @@ def test_default_run_sync_returns_while_the_destination_is_stuck() -> None:
         from cuprum.unittests._sink_test_support import BlockedSink
         from tests.helpers.catalogue import python_builder
 
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import threading
+
         sink = BlockedSink(wait_timeout_s=30)
-        command = python_builder()("-c", "print('retained', flush=True)")
+        directory = TemporaryDirectory()
+        marker = Path(directory.name) / "entered"
+
+        def signal_entry():
+            if sink.started.wait(5):
+                marker.touch()
+
+        threading.Thread(target=signal_entry, daemon=True).start()
+        child = (
+            "from pathlib import Path; import sys, time; "
+            "print('retained', flush=True)\\n"
+            "while not Path(sys.argv[1]).exists(): time.sleep(0.01)"
+        )
+        command = python_builder()("-c", child, str(marker))
         result = command.run_sync(
             timeout=2,
             output=RunOutputOptions(echo_stdout=True),
             context=ExecutionContext(stdout_sink=sink),
         )
+        directory.cleanup()
         if not sink.started.is_set() or sink.finished.is_set():
             raise RuntimeError("run_sync must return with write still in flight")
         if result.stdout != "retained\\n":

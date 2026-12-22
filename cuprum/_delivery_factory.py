@@ -7,6 +7,7 @@ _DELIVERY_POOL through the default resources at this boundary.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import typing as typ
 
 from cuprum import _bounded_delivery
@@ -28,13 +29,16 @@ def _configure_delivery(
     destinations: tuple[_DeliveryDestination, _DeliveryDestination],
     *,
     bracket: _SinkBracket,
-    resources: _bounded_delivery._DeliveryResources = _DEFAULT_RESOURCES,
+    resources: _bounded_delivery._DeliveryResources | None = None,
 ) -> _DeliveryWorker | None:
     """Attach one lazy owner only for runs that can present output."""
     if output.delivery is None or not _has_presentation(output):
         return None
     return _attach_delivery_worker(
-        output.delivery, destinations, bracket=bracket, resources=resources
+        output.delivery,
+        destinations,
+        bracket=bracket,
+        resources=resources or _DEFAULT_RESOURCES,
     )
 
 
@@ -74,9 +78,8 @@ def _attach_delivery_worker(
     worker = _bounded_delivery._DeliveryWorker(
         destinations=routes,
         max_queued_bytes=delivery.max_queued_bytes,
-        resources=resources,
+        resources=dc.replace(resources, operation_lock=bracket.writer_lock),
         startup=None if opening is None else opening.bind_destinations(routes),
     )
-    worker.bind_operation_lock(bracket.writer_lock)
     bracket.attach_worker(worker)
     return worker

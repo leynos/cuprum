@@ -2,8 +2,9 @@
 
 ## Status
 
-Amended by [ADR-0013 (2026-12-21)](#amendment-on-2026-12-21) to retain worker
-capacity until deferred annotations settle.
+Amended by
+[ADR-0040 (2026-12-21)](adr-0040-default-bounded-presentation-delivery.md) to
+retain worker capacity until deferred annotations settle.
 
 Accepted on 2026-09-07. Cuprum frames a run's parent-facing output in GitHub
 Actions workflow-command groups and annotates failures through an opt-in

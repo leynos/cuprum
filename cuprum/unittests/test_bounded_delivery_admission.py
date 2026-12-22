@@ -219,7 +219,7 @@ def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
         with observe_echo(events.append), pytest.raises(RuntimeError, match="capacity"):
             python_builder()("-c", "pass").run_sync(
                 output=RunOutputOptions(
-                    sink=GitHubActionsSink(io.StringIO()), group=True
+                    sink=GitHubActionsSink(io.StringIO(), force=True), group=True
                 )
             )
         assert [event.error_category for event in events] == [
@@ -302,3 +302,37 @@ def test_status_reads_leave_admission_and_delivery_unchanged() -> None:
         worker.close()
         worker.require_thread().join(2)
     assert sink.getvalue() == "a", "only the already entered operation can complete"
+
+
+def test_interrupted_launch_holds_credit_until_exit() -> None:
+    """A failed launcher can leave a live target behind."""
+    entered = threading.Event()
+    release = threading.Event()
+    launched: list[threading.Thread] = []
+
+    def hold() -> None:
+        """Stay alive until the competing admission has been tried."""
+        entered.set()
+        release.wait(5)
+
+    def interrupt_once(thread: threading.Thread) -> None:
+        """Fail the first launch after its target has entered."""
+        thread.start()
+        if not launched:
+            launched.append(thread)
+            assert entered.wait(2), "the interrupted target must be alive"
+            raise InterruptedError
+
+    pool = _WorkerPool(1, start_thread=interrupt_once)
+    try:
+        with pytest.raises(InterruptedError):
+            pool.start(hold)
+        with pytest.raises(RuntimeError, match="capacity"):
+            pool.start(lambda: None)
+    finally:
+        release.set()
+        for thread in launched:
+            thread.join(2)
+    replacement = pool.start(lambda: None)
+    replacement.join(2)
+    assert not replacement.is_alive(), "exit must restore the sole permit"

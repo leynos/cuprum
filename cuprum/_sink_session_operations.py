@@ -87,12 +87,12 @@ class _ScheduledClose:
         """Transfer finalization before a cancellable wait can begin."""
         self._settlement.request(self._finalize, self._grace)
 
-    async def await_completion(self) -> None:
+    async def drain_then_close_async(self) -> None:
         """Observe the original settlement without holding the writer lock."""
         await _drain_delivery(self._worker, self._grace)
         await self._settlement.await_close(self._grace)
 
-    def wait_for_completion(self) -> None:
+    def drain_then_close(self) -> None:
         """Observe the same deadline from a synchronous cleanup path."""
         self._worker.close(self._grace)
         self._settlement.wait_close(self._grace)

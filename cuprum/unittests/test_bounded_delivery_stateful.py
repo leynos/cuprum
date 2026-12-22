@@ -191,9 +191,9 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         worker = self._current_worker()
         deadline = time.monotonic() + 1.0
         with worker._condition:
-            while worker._active_item is not None and time.monotonic() < deadline:
+            while worker._writer.active is not None and time.monotonic() < deadline:
                 worker._condition.wait(timeout=0.01)
-            assert worker._active_item is None, (
+            assert worker._writer.active is None, (
                 "a released final write must leave the worker idle"
             )
 
@@ -311,10 +311,7 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         assert active is not None, "the rule precondition requires an active item"
         self._current_sink().release(self._active_index, fail=True)
         worker = self._current_worker()
-        deadline = time.monotonic() + 1.0
-        with worker._condition:
-            while not worker._report.failures and time.monotonic() < deadline:
-                worker._condition.wait(timeout=0.01)
+        worker.require_thread().join(1.0)
         assert worker.failures, "the selected sink error must disable the worker"
         self._failures.append(active[0])
         for queued_item in self._queued:

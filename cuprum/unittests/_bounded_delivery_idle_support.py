@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
+import dataclasses as dc
 import typing as typ
 
-from cuprum._bounded_delivery import _DeliveryWorker
+from cuprum import _delivery_factory
+from cuprum._delivery_payload import _DeliveryQueue
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     import pytest
 
-    from cuprum._bounded_delivery import _DeliveryPayload
-    from cuprum._delivery_payload import _DeliveryOffer
-    from cuprum._stream_drain_state import _RelayDiagnostics
-    from cuprum.echo_events import EchoStream
+    from cuprum._delivery_payload import _DeliveryItem
     from cuprum.sh import (
         CommandResult,
         ExecutionContext,
@@ -59,27 +58,31 @@ async def _run_target(
 def _record_accepted_idle_bytes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Observe accepted idle payload sizes without changing worker results."""
     accepted_bytes: list[int] = []
-    original_enqueue = _DeliveryWorker.admit_and_enqueue
-
-    def record_enqueue(
-        worker: _DeliveryWorker,
-        stream: EchoStream,
-        payload: _DeliveryPayload,
-        *,
-        flush: bool,
-        diagnostics: _RelayDiagnostics | None = None,
-    ) -> _DeliveryOffer:
-        """Record source bytes for idle payloads accepted into the queue."""
-        rejected_bytes = original_enqueue(
-            worker,
-            stream,
-            payload,
-            flush=flush,
-            diagnostics=diagnostics,
-        )
-        if diagnostics is not None and rejected_bytes.category is None:
-            accepted_bytes.append(payload.source_bytes)
-        return rejected_bytes
-
-    monkeypatch.setattr(_DeliveryWorker, "admit_and_enqueue", record_enqueue)
+    _observe_queue(
+        monkeypatch,
+        lambda item: (
+            accepted_bytes.append(item.payload.source_bytes)
+            if item.diagnostics is not None
+            else None
+        ),
+    )
     return accepted_bytes
+
+
+def _observe_queue(
+    monkeypatch: pytest.MonkeyPatch, observe: cabc.Callable[[_DeliveryItem], None]
+) -> None:
+    """Inject a recording FIFO at the shared run composition boundary."""
+
+    class RecordingQueue(_DeliveryQueue):
+        """Observe only successful admissions under the production condition."""
+
+        def enqueue(self, item: _DeliveryItem) -> int | None:
+            """Preserve the exact admission decision and order."""
+            refused = super().enqueue(item)
+            if refused is None:
+                observe(item)
+            return refused
+
+    resources = dc.replace(_delivery_factory._DEFAULT_RESOURCES, queue=RecordingQueue)
+    monkeypatch.setattr(_delivery_factory, "_DEFAULT_RESOURCES", resources)

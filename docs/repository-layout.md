@@ -141,6 +141,23 @@ the session and coordinates closing.
 [`_delivery_lifecycle.py`](../cuprum/_delivery_lifecycle.py) publishes
 categorical outcomes back to the run.
 
+`cuprum/_sink_lifecycle.py` defines `_SinkBracket`, which transfers one run's
+session to its closer at most once. `_command_session_start` frames a single
+command. `_outcome_for_result` and `_outcome_for_error` select the terminal
+`SessionOutcome`. For pipelines, `_pipeline_result_outcome` in
+`cuprum/_pipeline_sink.py` reports the first failing stage's exit code.
+
+`cuprum/_sink_session_operations.py` defines the inline opener
+`_open_sink_session` and the shared closer `_close_sink_session`. Bounded runs
+instead open on the admitted worker and use `_ScheduledClose` to finalize an
+adopted session on that same worker.
+
+The run factory injects the bracket's writer lock into
+[`_delivery_writer.py`](../cuprum/_delivery_writer.py). Only the admitted
+worker runs its FIFO loop. The condition guards admission and abandonment, and
+the writer releases it before calling application code. Session adoption
+transfers resolved routes and finalization together after opening.
+
 The [delivery design](cuprum-design.md#74-tee-and-output-observation) maps to
 these modules.
 

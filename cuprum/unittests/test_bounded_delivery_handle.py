@@ -200,3 +200,19 @@ def test_handle_spawn_failure_closes_prepared_delivery_worker(
     assert sink.opened == 0, (
         "spawn failure before initialization must leave the sink unopened"
     )
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_echo_only_handle_defers_zero_timeout_to_wait(*, binary: bool) -> None:
+    """Starting without session preparation must preserve the handle deadline."""
+    program, command = _python_command("import time; time.sleep(30)")
+
+    async def exercise() -> None:
+        """Require startup to succeed before observing the wait deadline."""
+        with scoped(ScopeConfig(allowlist=frozenset([program]))):
+            start = command.start_bytes if binary else command.start
+            handle = await start(timeout=0, output=RunOutputOptions(echo_stdout=True))
+            with pytest.raises(sh.TimeoutExpired):
+                await handle.wait()
+
+    asyncio.run(exercise())

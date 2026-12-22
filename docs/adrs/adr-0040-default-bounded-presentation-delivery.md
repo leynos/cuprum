@@ -5,7 +5,9 @@
 Accepted on 2026-12-21. Supersedes
 [ADR-0025](adr-0025-bounded-output-delivery.md) for the delivery default and
 whole sink lifecycle. Its historical rationale for bounded queueing remains
-useful.
+useful. This decision also amends
+[ADR-0013](adr-0013-opt-in-github-actions-presentation-sink.md) to retain the
+worker permit until deferred annotations settle.
 
 ## Date
 
@@ -117,8 +119,7 @@ longest blocked drain measured with 50 ms grace took 50.49 ms rounded up. The
 allowance bounds waiting, subject to scheduling and bookkeeping.
 
 Lading at `03efff6` passed the local saturated-prefix check recorded in the
-[execution plan](../execplans/issue-826-make-presentation-delivery-bounded-by-default-and-harden-its-full-lifecycle-before-v0-2-0.md).
-Retest the packaged prerelease before final release.
+[execution plan][plan]. Retest the packaged prerelease before final release.
 
 The original design is amended because session opening and finalization must
 share the same worker owner as writes. The default changes migration behaviour.
@@ -126,3 +127,5 @@ Callers that need every echo callback on the initiating thread and immediate
 sink exceptions must set `delivery=None`. `#836` receives the final timeout,
 cancellation, loss, worker-thread and destination-lifetime guidance after
 coordination with `#821`, `#825` and this issue.
+
+[plan]: ../execplans/issue-826-make-presentation-delivery-bounded-by-default-and-harden-its-full-lifecycle-before-v0-2-0.md

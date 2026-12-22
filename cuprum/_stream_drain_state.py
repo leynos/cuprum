@@ -28,7 +28,8 @@ class _RelayDiagnostics:
 
     One collector belongs to one command stream. A synchronous handled sink
     failure disables that drain. Bounded presentation records one result entry
-    per stream/category pair and counts repeated losses separately.
+    per stream/category pair and counts repeated losses separately. The
+    dropped-byte totals are internal diagnostics read only by saturation tests.
     """
 
     fallbacks: list[RelayFallback] = dc.field(default_factory=list)

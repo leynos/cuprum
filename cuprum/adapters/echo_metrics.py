@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import typing as typ
 
-from cuprum._delivery_admission import _DELIVERY_POOL
+from cuprum import _delivery_admission
 from cuprum.adapters.gauge_metrics import GaugeMetricsCollector
 from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
 
@@ -222,13 +222,15 @@ class EchoMetricsHook:
         self,
         collector: MetricsCollector,
         *,
-        delivery_sampler: cabc.Callable[
-            [], tuple[int, int, int]
-        ] = _DELIVERY_POOL.sample,
+        delivery_sampler: cabc.Callable[[], tuple[int, int, int]] | None = None,
     ) -> None:
         """Bind the metrics collector and occupancy sampler for this hook."""
         self._collector = collector
-        self._delivery_sampler = delivery_sampler
+        self._delivery_sampler = (
+            _delivery_admission._DELIVERY_POOL.sample
+            if delivery_sampler is None
+            else delivery_sampler
+        )
 
     def sample_delivery(self) -> None:
         """Publish current presentation occupancy to a gauge-capable collector.

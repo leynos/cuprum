@@ -68,20 +68,21 @@ class _WorkerPool:
         if not self._reclaim_and_reserve():
             msg = "bounded presentation worker capacity exhausted"
             raise _DeliveryCapacityError(msg)
+        thread = None
         try:
             thread = self._thread_factory(target)
             self._start_thread(thread)
-        except BaseException:
+        finally:
+            # A launcher can raise after start. Even an exited thread retains
+            # its ident, so only a failed construction or launch rolls back.
             with self._lock:
                 self._starting -= 1
-                self._permits.release()
-            raise
-        # Starting threads hold a permit but cannot be mistaken for dead ones.
-        with self._lock:
-            self._starting -= 1
-            self._started.add(thread)
-            if usage is not None:
-                self._usage[thread] = usage
+                if thread is None or thread.ident is None:
+                    self._permits.release()
+                else:
+                    self._started.add(thread)
+                    if usage is not None:
+                        self._usage[thread] = usage
         return thread
 
     def sample(self) -> tuple[int, int, int]:

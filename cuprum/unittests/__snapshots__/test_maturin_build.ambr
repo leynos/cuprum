@@ -50,6 +50,7 @@
       'cuprum/_delivery_payload.py',
       'cuprum/_delivery_settlement.py',
       'cuprum/_delivery_startup.py',
+      'cuprum/_delivery_writer.py',
       'cuprum/_detached_launch.py',
       'cuprum/_detached_spawn.py',
       'cuprum/_echo_truncation.py',

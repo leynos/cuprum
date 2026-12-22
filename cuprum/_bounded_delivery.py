@@ -23,7 +23,6 @@ from cuprum._delivery_admission import (
 from cuprum._delivery_options import BoundedDelivery
 from cuprum._delivery_payload import (
     _ACCEPTED,
-    _bind_write,
     _DeliveryCloseResult,
     _DeliveryFailure,
     _DeliveryItem,
@@ -31,10 +30,10 @@ from cuprum._delivery_payload import (
     _DeliveryPayload,
     _DeliveryQueue,
     _DeliveryReport,
-    _resolve_payload,
     _UndeliveredBytes,
 )
 from cuprum._delivery_settlement import _DeliverySettlement
+from cuprum._delivery_writer import _DeliveryWriter
 from cuprum.echo_events import EchoErrorCategory
 
 if typ.TYPE_CHECKING:
@@ -57,6 +56,7 @@ class _DeliveryResources:
     """Share only admission capacity and create fresh run state per worker."""
 
     pool: _WorkerPool
+    operation_lock: threading.Lock | None = None
     queue: cabc.Callable[[int, _DeliveryReport], _DeliveryQueue] = _DeliveryQueue
     settlement: cabc.Callable[[], _DeliverySettlement] = _DeliverySettlement
 
@@ -74,15 +74,13 @@ class _DeliveryWorker:
     operation lock serializes sink entry without holding that condition.
     """
 
-    destinations: dict[EchoStream, _DeliveryDestination]
     max_queued_bytes: int
     _queue: _DeliveryQueue
     _report: _DeliveryReport
     _condition: threading.Condition
     _thread: threading.Thread | None
     _pool: _WorkerPool
-    _operation_lock: threading.Lock
-    _active_item: _DeliveryItem | None
+    _writer: _DeliveryWriter
     _budget: _DeliverySettlement
     _settlement: _DeliverySettlement | None
     _startup: cabc.Callable[[], bool] | None
@@ -96,32 +94,32 @@ class _DeliveryWorker:
         startup: cabc.Callable[[], bool] | None = None,
     ) -> None:
         """Prepare the routes without reserving or starting a thread."""
-        self.destinations = dict(destinations)
         self.max_queued_bytes = max_queued_bytes
         self._report = _DeliveryReport()
         self._queue = resources.queue(max_queued_bytes, self._report)
         self._condition = threading.Condition(threading.Lock())
-        self._operation_lock = threading.Lock()
-        self._active_item = None
+        self._writer = _DeliveryWriter(
+            dict(destinations),
+            self._queue,
+            self._condition,
+            resources.operation_lock or threading.Lock(),
+        )
         self._budget = resources.settlement()
         self._settlement = None
         self._startup = startup
         self._pool = resources.pool
         self._thread = None
 
-    def bind_operation_lock(self, lock: threading.Lock) -> None:
-        """Share the bracket's serialization lock before worker startup."""
-        self._operation_lock = lock
+    @property
+    def destinations(self) -> dict[EchoStream, _DeliveryDestination]:
+        """The routes selected for this run."""
+        return self._writer.destinations
 
-    def bind_destinations(
-        self, destinations: dict[EchoStream, _DeliveryDestination]
-    ) -> None:
-        """Install the worker-resolved routes before the first enqueue."""
-        self.destinations = destinations
-
-    def own_session(self) -> None:
-        """Reserve this worker for finalization after drain."""
-        self._settlement = self._budget
+    def adopt_session(self, routes: dict[EchoStream, _DeliveryDestination]) -> None:
+        """Transfer resolved session routes and finalization as one decision."""
+        with self._condition:
+            self._writer.destinations = routes
+            self._settlement = self._budget
 
     def begin_drain(self, grace: float) -> tuple[futures.Future[None] | None, float]:
         """Stop admission and hand the asynchronous waiter its remaining time."""
@@ -211,15 +209,15 @@ class _DeliveryWorker:
             self._wait_drain(grace)
         with self._condition:
             pending = self._thread is not None and not self._budget.completion.done()
-            if pending or self._active_item is not None:
+            if pending or self._writer.active is not None:
                 self._queue.usage.abandoned = True
-                if self._active_item is not None:
+                if self._writer.active is not None:
                     self._report.record_loss(
-                        self._active_item.stream,
-                        self._active_item.payload.loss_bytes,
-                        self._active_item.diagnostics,
+                        self._writer.active.stream,
+                        self._writer.active.payload.loss_bytes,
+                        self._writer.active.diagnostics,
                     )
-                    self._active_item = None
+                    self._writer.active = None
             self._queue.discard()
             self._condition.notify_all()
             return self._report.freeze()
@@ -241,74 +239,16 @@ class _DeliveryWorker:
 
     def _run(self) -> None:
         """Write queued items in FIFO order until close or permanent failure."""
+        # start holds the condition through publication. A launcher that raised
+        # after launch must leave neither an orphan nor a second startup owner.
+        with self._condition:
+            if self._thread is not threading.current_thread():
+                return
         try:
             if self._startup is None or self._startup():
                 self._startup = None
-                self._drain()
+                self._writer.run()
         finally:
             self._startup = None
             self._budget.finish_drain(owns_session=self._settlement is not None)
             self._report.warn_on_exit(abandoned=self._queue.usage.abandoned)
-
-    def _drain(self) -> None:
-        """Deliver data until settlement or a sink failure."""
-        while (item := self._next_item()) is not None:
-            try:
-                self._deliver(item)
-            except BaseException:  # ruff: ignore[blind-except] - contain sink exits.
-                with self._condition:
-                    if self._queue.usage.abandoned:
-                        return
-                    self._report.failures.append(
-                        _DeliveryFailure(
-                            stream=item.stream,
-                            diagnostics=item.diagnostics,
-                        ),
-                    )
-                    self._queue.disabled = True
-                    self._active_item = None
-                    self._queue.discard()
-                    self._condition.notify_all()
-                return
-            with self._condition:
-                self._active_item = None
-                # An in-flight write may finish after close reports it as UNDELIVERED.
-                if self._queue.usage.abandoned:
-                    return
-                self._condition.notify_all()
-            del item
-
-    def _next_item(self) -> _DeliveryItem | None:
-        """Take the next FIFO item or stop after a drained close."""
-        with self._condition:
-            while not self._queue.items and not self._queue.closing:
-                self._condition.wait()
-            if self._queue.usage.abandoned or not self._queue.items:
-                return None
-            item = self._queue.take()
-            self._active_item = item
-            return item
-
-    def _deliver(self, item: _DeliveryItem) -> None:
-        """Perform one blocking destination write and its optional flush."""
-        destination = self.destinations[item.stream]
-        with self._operation_lock:
-            if not self._admit_operation():
-                return
-            target, value = _resolve_payload(destination, item.payload)
-            if item.payload.final and isinstance(value, bytes):
-                return
-            if value and self._admit_operation():
-                self._invoke(_bind_write(target, value))
-            if item.flush and self._admit_operation():
-                self._invoke(destination.flush)
-
-    def _invoke(self, operation: cabc.Callable[[], object]) -> None:
-        """Check again after arbitrary application code in descriptor lookup."""
-        if self._admit_operation():
-            operation()
-
-    def _admit_operation(self) -> bool:
-        """Linearize one descriptor lookup or bound call against abandonment."""
-        with self._condition:
-            return not self._queue.usage.abandoned

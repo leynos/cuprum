@@ -90,10 +90,12 @@ def _resolve_payload(
     value = payload.value
     if isinstance(value, str):
         return destination, value
-    binary = getattr(destination, "buffer", destination)
+    binary = getattr(
+        destination, "buffer", None if payload.fallback is not None else destination
+    )
     if binary is None and payload.fallback is not None:
         return destination, payload.fallback.decode(value, final=payload.final)
-    return binary, value
+    return destination if binary is None else binary, value
 
 
 def _bind_write(
