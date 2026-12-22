@@ -261,3 +261,46 @@ def test_supervised_cleanup_outcomes_are_published_as_events() -> None:
     assert incomplete.owns_group is False, (
         "supervised cleanup signals direct children, not a group"
     )
+
+
+def test_signal_setup_failure_reaches_host_before_spawn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An exhausted descriptor table must not become an unexplained EOF."""
+    import asyncio
+    import socket
+    from unittest import mock
+
+    from cuprum import _supervisor_runtime as runtime
+    from cuprum._supervisor_channel import _AsyncFrameReader
+    from cuprum._supervisor_protocol import decode_record
+
+    host, child = socket.socketpair()
+    with (
+        host,
+        child,
+        mock.patch.object(runtime, "_prepare_run"),
+        mock.patch.object(
+            runtime,
+            "install_signal_handlers",
+            side_effect=OSError(errno.EMFILE, "wake pipe"),
+        ),
+        mock.patch.object(runtime, "_spawn_command") as spawn,
+    ):
+        host.settimeout(0.0)
+        status = runtime.main([
+            "--descriptor-fd=99",
+            f"--control-fd={child.detach()}",
+        ])
+        spawn.assert_not_called()
+        assert status == 70, f"setup failure must stop the supervisor: {status}"
+        message = asyncio.run(_AsyncFrameReader(host).next_message())
+    assert message is not None, "the host received EOF instead of a setup failure"
+    failure = decode_record(message)
+    assert isinstance(failure, _Failure), f"expected failure: {failure!r}"
+    assert failure.is_pre_command, (
+        f"the record must confirm no command started: {failure!r}"
+    )
+    with pytest.raises(RuntimeError, match="wake pipe"):
+        _raise_failure(failure, ("probe",))
+    assert f"stage=signals errno={errno.EMFILE}" in caplog.text, caplog.text

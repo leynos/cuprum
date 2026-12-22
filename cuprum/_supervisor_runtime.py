@@ -281,7 +281,10 @@ def _run_supervised(
 ) -> dict[str, object]:
     """Collect release diagnostics before publishing the terminal message."""
     flags = {"terminate": False}
-    wake_pipe = install_signal_handlers(flags)
+    try:
+        wake_pipe = install_signal_handlers(flags)
+    except (OSError, ValueError, RuntimeError) as error:
+        return _failure("signals", error)
     errors: list[OSError] = []
     try:
         awaiting = _Awaiting(control, wake_pipe.read_fd, flags)
