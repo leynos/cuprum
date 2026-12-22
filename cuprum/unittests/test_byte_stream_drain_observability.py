@@ -126,11 +126,15 @@ class _RaisingHandler(logging.Handler):
         """Remember the failure to raise from emit."""
         super().__init__()
         self.error = error
+        self.attempts = 0
 
     def emit(self, record: logging.LogRecord) -> None:
         """Fail when the warning reaches this handler."""
-        if record.name != "cuprum.stream":
+        if record.name != "cuprum.stream" or not record.getMessage().startswith(
+            "live_byte_drain_failed"
+        ):
             return
+        self.attempts += 1
         raise self.error
 
 
@@ -142,13 +146,17 @@ class _RaisingHandler(logging.Handler):
     "kind", ["LiveStreamError", "ConsumerCancelledError", "StreamClaimedError"]
 )
 def test_raising_log_handlers_preserve_the_drain_failure(
-    kind: str, handler_error: type[BaseException]
+    caplog: pytest.LogCaptureFixture, kind: str, handler_error: type[BaseException]
 ) -> None:
     """Even process-level exceptions from a handler preserve the drain error."""
     handler = _RaisingHandler(handler_error("logger failed"))
     _LOGGER.addHandler(handler)
     try:
-        asyncio.run(_raise_from_callback(_failure(kind, untrusted=False)))
+        with caplog.at_level(logging.WARNING, logger="cuprum.stream"):
+            asyncio.run(_raise_from_callback(_failure(kind, untrusted=False)))
+        assert handler.attempts == 1, (
+            "the drain warning must reach the raising handler once"
+        )
     finally:
         _LOGGER.removeHandler(handler)
         handler.close()
