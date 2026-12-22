@@ -2451,14 +2451,12 @@ close on every terminal path. The shared mechanics live in
   the original echo destinations while continuing to use `session.log` for its
   own workflow commands; the GitHub Actions adapter does this when only failure
   annotations are enabled.
-- Every terminal path finalizes through the sink bracket, which releases the
-  session and delegates to `_close_sink_session` with a bounded
-  `SessionOutcome`. The close is exactly-once — only the first reaches the
-  adapter — so a later guard cannot overwrite an early, precise outcome. With
-  bounded delivery, it runs on a daemon finalizer serialized with worker
-  writes; the run waits for the delivery grace and terminal framing may remain
-  open if an active destination write never returns. `_outcome_for_result` maps
-  a completed run's exit code and `_outcome_for_error` maps timeout,
+- The bracket transfers the adopted session once, preserving the first
+  terminal outcome. Inline delivery calls `_close_sink_session` directly.
+  Bounded delivery schedules close on the original daemon worker. Drain and
+  close share one settlement allowance. Terminal framing may remain open if an
+  active destination write never returns. `_outcome_for_result` maps a
+  completed run's exit code and `_outcome_for_error` maps timeout,
   cancellation, and earlier failures. A pipeline reports its first failing
   stage's exit code through `_pipeline_result_outcome`
   (`cuprum/_pipeline_sink.py`). Only categorical detail reaches the terminal
@@ -11461,22 +11459,16 @@ alongside the `cuprum/_pipeline_types.py` dataclasses. `_enforce_allowlist` and
 lets `cuprum._command_internals` reuse both on the single-command path without
 inheriting the pipeline's event traffic.
 
-`cuprum/_sink_lifecycle.py` holds the presentation-sink session lifecycle the
-two runners share: the `_SinkBracket` that is the take-once owner of one run's
-session, opening it before the work starts (`_open_sink_session`, with
-`_command_session_start` framing a single command), closing it on every
-terminal path (`_close_sink_session`), and mapping a result or an error onto
-the bounded `SessionOutcome` set (`_outcome_for_result`, `_outcome_for_error`).
-It also holds `_close_sink_and_drain_after_failure`, the pair every failure
-branch that ends a run before finalization owes: close the bracket with the
-error outcome, then drain the observe-hook tasks. The ordering is the whole
-point of the helper — `_SinkBracket.close` clears its session on the first
-call, so an error close issued after some other close would silently do nothing
-— and it is the caller's shape, not the helper's, that decides the finalization
-label passed in. `cuprum/_pipeline_sink.py` keeps only the pipeline's own
-result mapping, `_pipeline_result_outcome`, which reports the first failing
-stage's exit code; the command-versus-pipeline split there is the shape of the
-run, not of the session.
+`cuprum/_sink_lifecycle.py` defines `_SinkBracket`, which transfers one run's
+session to its closer at most once. `_command_session_start` frames a single
+command. `_outcome_for_result` and `_outcome_for_error` select the terminal
+`SessionOutcome`. For pipelines, `_pipeline_result_outcome` in
+`cuprum/_pipeline_sink.py` reports the first failing stage's exit code.
+
+`cuprum/_sink_session_operations.py` defines the inline opener
+`_open_sink_session` and the shared closer `_close_sink_session`. Bounded runs
+instead open on the admitted worker and use `_ScheduledClose` to finalize an
+adopted session on that same worker.
 
 ### CommandResult timing and child-resource accounting
 

@@ -3366,13 +3366,15 @@ actual child `exit` event, the definitive `settled` outcome, and the
 `_pipeline_results` on both the success and timeout paths, so a stage never
 reports a `timeout` and then falls silent.
 
-`cuprum._sink_lifecycle` owns the presentation-sink session lifecycle the two
-runners share: the `_SinkBracket`, the take-once owner of one run's session,
-opening it before the work starts (`_open_sink_session`), closing it on every
-exit path (`_close_sink_session`), and mapping a result or an error onto the
-bounded `SessionOutcome` set (`_outcome_for_result`, `_outcome_for_error`).
-`cuprum._pipeline_sink` keeps only the pipeline-specific part of that mapping,
-`_pipeline_result_outcome`, which reports the first failing stage's exit code.
+`cuprum._sink_lifecycle` defines the shared `_SinkBracket` and maps results and
+errors to `SessionOutcome` through `_outcome_for_result` and
+`_outcome_for_error`. The bracket transfers an adopted session at most once.
+For pipelines, `_pipeline_result_outcome` in `cuprum._pipeline_sink` reports
+the first failing stage's exit code.
+
+`cuprum._sink_session_operations` defines `_open_sink_session` for inline
+opening and `_close_sink_session` for both policies. Bounded delivery keeps
+opening and finalization on the original worker.
 
 `cuprum._command_internals` owns *single-command* orchestration, the
 counterpart of `_pipeline_internals` for one process rather than a graph of

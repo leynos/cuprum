@@ -26,6 +26,7 @@ from cuprum.echo_events import (
 from cuprum.echo_observation import _emit_echo_event
 
 if typ.TYPE_CHECKING:
+    from cuprum._delivery_payload import _DeliveryOffer
     from cuprum._stream_drain_state import _RelayDiagnostics
 
 
@@ -81,9 +82,18 @@ def _queue_idle_diagnostic(
         flush=True,
         diagnostics=diagnostics,
     )
+    _report_refusal(EchoStream.STDERR, offer, diagnostics)
+
+
+def _report_refusal(
+    stream: EchoStream,
+    offer: _DeliveryOffer,
+    diagnostics: _RelayDiagnostics,
+) -> None:
+    """Leave losses already recorded by the worker for settlement."""
     if offer.category is not None and offer.lost_bytes:
         _record_delivery_event(
-            EchoStream.STDERR,
+            stream,
             offer.category,
             dropped_bytes=offer.lost_bytes,
             diagnostics=diagnostics,

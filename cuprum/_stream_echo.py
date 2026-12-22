@@ -26,7 +26,7 @@ import logging
 import typing as typ
 
 from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
-from cuprum._delivery_lifecycle import _record_delivery_event
+from cuprum._delivery_lifecycle import _report_refusal
 from cuprum._delivery_payload import _ACCEPTED, _DeliveryOffer, _TextFallback
 from cuprum._echo_truncation import _split_echo_segments
 from cuprum.echo_events import (
@@ -266,13 +266,8 @@ def _echo_write(
             final=final,
             source_bytes=source_bytes,
         )
-        if offer.category is not None and offer.lost_bytes:
-            _record_delivery_event(
-                state.config.stream,
-                offer.category,
-                dropped_bytes=offer.lost_bytes,
-                diagnostics=state.relay_diagnostics,
-            )
+        if offer.category is not None:
+            _report_refusal(state.config.stream, offer, state.relay_diagnostics)
             return False
         mirror = state.config.mirror
         if mirror is not None:
