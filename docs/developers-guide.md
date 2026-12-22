@@ -2482,39 +2482,51 @@ and framing in coordination across the two modules, and neither moves back to
 shorten a file.
 
 Overlapping grouped sessions coordinate through
-`cuprum/sinks/_github_actions_lease.py`. The registry keys one entry by
-`id(destination)` and verifies it with `is`, holding a strong reference so a
-live entry's key cannot be reused. A short registry lock covers lookup and
-insertion only; each destination's lock covers state transitions and the frame
-writes made through the session's `_write_frames`. That preserves the lock order
-`_SinkBracket.writer_lock` → destination lease lock and never reverses it. The
-first grouped session writes the group and stop command; later sessions join,
-write nothing, and adopt its token. The final close writes the resume token and
-`::endgroup::`, publishes deferred annotations in close order, and retires and
-removes the entry. Lookup retries after acquiring a destination lock that turns
-out to belong to a retired entry, so a waiter never joins a dead lease. A
-synchronous open acquires the destination lock with a one-second bound and
-raises `TimeoutError` rather than waiting indefinitely behind a stalled frame
-write. An annotation-only close uses the same bound but leaves the annotation
-queued when it expires, so the active grouped close or the next idle drain
-publishes it in close order; a grouped close waits for the in-flight
-publication instead, because abandoning its holder share would leave the lease
-permanently open. Bounded delivery runs those waits off the loop. A finalizer
-that outlives its caller's grace can still be a daemon at interpreter exit, so
-queued annotations it has not drained are lost, matching the existing
-bounded-delivery policy. A destination whose synchronous write needs the loop
-to progress already violates the `IO[str]` contract at its first frame. A close
-on a bounded-delivery daemon serializes under the bracket writer lock and then
-the destination lock. A concurrent open therefore either acquires the lock
-first and joins the existing lease, waits past ``acquire_timeout_s`` and raises
-`TimeoutError` without starting a lease, or acquires the retired entry after
-the close finishes within that wait, retries the lookup, and opens a fresh
-lease; it never shares the retired one. A failed opening, release, or
-annotation retires the entry and drops remaining deferred annotations; an
+`cuprum/sinks/_github_actions_lease.py`. Each generation uses a fresh
+`_DestinationLease` from `cuprum/sinks/_github_actions_lease_state.py`. The
+registry keys entries by `id(destination)` and checks identity with `is`. A
+strong reference prevents key reuse. A short registry lock protects lookup and
+insertion. Keep the lock order from `_SinkBracket.writer_lock` to the
+destination lease lock. The first grouped session writes the group and stop
+command. Later sessions adopt its token without writing a frame.
+
+`_StopCommandLeases.release` returns `threading.Event | None`. A holder leaving
+an annotation receives the generation's settlement event. Other holders receive
+`None`. The last holder writes the resume token and `::endgroup::`, then
+publishes deferred annotations in close order. Retirement signals the event
+even on failure. A later generation cannot inherit it.
+
+For bounded delivery, `_close_owned_session` calls `wait_settled` after close
+has released the holder share and locks. An earlier holder can therefore wait
+for publication without preventing the last holder from closing. Its worker
+remains charged even if the caller's settlement deadline expires. See the
+[ADR-0013 amendment][lease-amendment].
+
+[lease-amendment]: adrs/adr-0013-opt-in-github-actions-presentation-sink.md#amendment-on-2026-12-21
+
+Lookup retries after acquiring a destination lock that turns out to belong to a
+retired entry, so a waiter never joins a dead lease. A synchronous open
+acquires the destination lock with a one-second bound and raises `TimeoutError`
+rather than waiting indefinitely behind a stalled frame write. An
+annotation-only close uses the same bound but leaves the annotation queued when
+it expires, so the active grouped close or the next idle drain publishes it in
+close order. A grouped close waits for the in-flight publication instead,
+because abandoning its holder share would leave the lease permanently open.
+Bounded delivery runs those waits off the loop. A finalizer that outlives its
+caller's grace can still be a daemon at interpreter exit, so queued annotations
+it has not drained are lost, matching the existing bounded-delivery policy. A
+destination whose synchronous write needs the loop to progress already violates
+the `IO[str]` contract at its first frame. The worker finishes delivery before
+close takes the destination lock. A concurrent open therefore either acquires
+the lock first and joins the existing lease, waits past ``acquire_timeout_s``
+and raises `TimeoutError` without starting a lease, or acquires the retired
+entry after the close finishes within that wait, retries the lookup, and opens
+a fresh lease. It never shares the retired one. A failed opening, release, or
+annotation retires the entry and drops remaining deferred annotations. An
 unclosed grouped session keeps its lease, which is fail-closed by design. If
 the failed block may have delivered its stop command, the destination can stay
 shielded on that lost token, so later sessions' frames are ignored until a
-valid resume arrives; the adapter never publishes a resume it cannot verify.
+valid resume arrives. The adapter never publishes a resume it cannot verify.
 
 The lease's structured records live in
 `cuprum/sinks/_github_actions_lease_log.py`. That module reports through the
@@ -10908,11 +10920,19 @@ changing the 256 KiB queue or 50 ms settlement default. Use
 `RunOutputOptions(delivery=None)` or `ConcurrentConfig(delivery=None)` to
 exercise the [inline compatibility route](v0-2-0-migration-guide.md).
 
-When testing cancellation, hold the sink across public completion. Check that
-the original worker retires an unclaimed opening, that drain and close consume
-one absolute allowance, and that the pool reclaims a started worker's permit
-only after observing thread exit. Failed starts must return their reservation
-immediately. Exercise exhaustion with all 16 permits held.
+When testing admission, exhaust all 16 permits in `_delivery_admission`. Verify
+that a failed start rolls back immediately and a successful start remains
+charged until observed thread exit. Follow the routes bound by
+`_delivery_factory` before spawn. If cancellation wins during
+`_bounded_opening`, the claim in `_delivery_startup` must fail and the original
+worker must retire the late session without spawning a child.
+
+When changing defaults in `_delivery_options`, check both streams against one
+FIFO. Compare the source and retained charges in `_delivery_payload` with the
+saturating loss totals from `_delivery_counters`. Hold a writer across public
+completion and verify that `_delivery_drain` and `_ScheduledClose` consume one
+absolute deadline from `_delivery_settlement`. Only the original worker may
+finalize an adopted session after delivery settles.
 
 ### Delivery verification tools
 
