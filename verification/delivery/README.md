@@ -26,23 +26,23 @@ wall-clock scheduling. The projections share the invariant that each live
 worker has its own permit. They do not prove a refinement of the complete
 Python program.
 
-| Model action               | Production boundary                                        |
-| -------------------------- | ---------------------------------------------------------- |
-| Reserve and Start          | `_WorkerPool._try_reserve` and `start`                     |
-| FailedStart                | Startup exception returning the reserved permit            |
-| OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization      |
-| AuthorizeSpawn             | Timely session claim and the final pre-spawn budget check  |
-| RetireLateOpening          | Worker retires an unclaimed result without spawning        |
-| BindWrite and BindFlush    | Method lookup on the delivery worker                       |
-| OpenFailure                | Opening error propagated before child creation             |
-| Enqueue                    | `_DeliveryWorker.admit_and_enqueue` atomic queue admission |
-| EnterWrite                 | `_next_item` and `_deliver` operation admission            |
-| WriteReturn and EnterFlush | Writer return and abandonment check                        |
-| Terminal and Tick          | First settlement expiry and advancing monotonic time       |
-| Abandon                    | Drain expiry discards pending presentation                 |
-| EnterClose and CloseReturn | Worker-owned take-once terminal callback                   |
-| ActualExit and Reap        | Thread termination and next admission observing it         |
-| Recycle                    | A new generation after confirmed worker exit               |
+| Model action               | Production boundary                                                           |
+| -------------------------- | ----------------------------------------------------------------------------- |
+| Reserve and Start          | `_WorkerPool.start` calls `_reclaim_and_reserve`, which calls `_claim_permit` |
+| FailedStart                | Startup exception returning the reserved permit                               |
+| OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization                         |
+| AuthorizeSpawn             | Timely session claim and the final pre-spawn budget check                     |
+| RetireLateOpening          | Worker retires an unclaimed result without spawning                           |
+| BindWrite and BindFlush    | Method lookup on the delivery worker                                          |
+| OpenFailure                | Opening error propagated before child creation                                |
+| Enqueue                    | `_DeliveryWorker.admit_and_enqueue` atomic queue admission                    |
+| EnterWrite                 | `_next_item` and `_deliver` operation admission                               |
+| WriteReturn and EnterFlush | Writer return and abandonment check                                           |
+| Terminal and Tick          | First settlement expiry and advancing monotonic time                          |
+| Abandon                    | Drain expiry discards pending presentation                                    |
+| EnterClose and CloseReturn | Worker-owned take-once terminal callback                                      |
+| ActualExit and Reap        | Thread termination and next admission observing it                            |
+| Recycle                    | A new generation after confirmed worker exit                                  |
 
 The seven public opening-expiry cases in `test_delivery_startup.py` trap actual
 spawn attempts through late session close. A separate echo-only test checks the

@@ -99,13 +99,12 @@ and operating-system reaping remain outside hard timing guarantees.
   echo_stderr=False, timeout=10)`.
   A Python child wrote 262,144 repeats of `ABCD` and `dcba` respectively. The
   facade returned exit zero and the exact first 8,193 characters on each
-  stream. Publication and installed prerelease qualification remain with the
-  release owner.
+  stream. The installed wheel check below followed this source test.
 
 - [x] 2026-12-17. Validated shared admission, payload bounds, diagnostics
   and the benchmark. The full suite passed with one Python worker and a
   dedicated scratch directory. Review identified a missing backend error
-  contract. Recheck the corrected benchmark before publication.
+  contract. The corrected benchmark passed in the subsequent gate run.
 
 - [x] `71df5bb29` preserved subclass routing and deferred descriptor access.
   `864d02b4f` integrated the native pump test changes from main. All local
@@ -113,6 +112,28 @@ and operating-system reaping remain outside hard timing guarantees.
 - [x] Typed admission outcomes and opening coordination passed the lifecycle
   traces, 191 focused tests and repository gates. Local review requested that
   module responsibilities stay in the repository layout.
+
+- [x] 2026-12-22. Validated `5e987adce` against `f09b86aac`. Formatting,
+  lint, type checking, Python and Rust tests, documentation checks, benchmark,
+  both model targets, CrossHair, trace and behavioural checks passed. The local
+  CodeRabbit pass returned no findings. Hosted CI, coverage and CodeScene
+  passed with the extended job skipped. A separate local act probe still
+  expects the extension job to save tools. Change #817 removed that step.
+  Neither that workflow nor its probe changed here. Excluding upstream changes,
+  the diff added 4,937 code and test lines, 119 configuration and build lines
+  and 1,116 documentation lines.
+- [x] Built `cuprum-0.2.0b3-py3-none-any.whl` from `5e987adce` with
+  `uv build --wheel`. The SHA-256 digest was
+  `8aa4f1d168c33aae3891d2721d69452f29abf35cbece667b608fe0d00e024f2a`. Installed
+  the wheel into an isolated CPython 3.14.7 environment outside the checkout.
+  Verified the version and site-packages import, then repeated the Lading
+  `03efff6` saturation trial above with exact prefixes and exit zero.
+  Separately ran a command printing `complete` with echo enabled, omitted
+  delivery, a two-second timeout and a writer held until return. The
+  synchronous call took 62 ms, captured the complete line and reported
+  `UNDELIVERED`. This was a local beta build. No version changed and no package
+  was published. The release owner must verify the distributed artefact before
+  final release.
 
 ## Surprises and discoveries
 
@@ -124,15 +145,14 @@ without adding a second admission policy.
 
 The #821 clock now starts ahead of bounded opening and continues through spawn.
 Lading at `03efff6` already selects explicit inline delivery in
-[its facade capture path][lading]. The release owner still needs to test the
-installed prerelease.
+[its facade capture path][lading]. The installed beta check exercised that path.
 
 - 2026-12-21. Adapter audit found bounded partial-line prefixes and at most
   threefold workflow escaping expansion. Added production-adapter measurements
   to the benchmark and three long-line regression cases. Decoder pending input,
   caller-sized metadata and redaction remain upstream of queue admission and
   need separate lifecycle accounting. The new focused benchmark tests passed
-  (19 tests); full gates remain with the supervisor.
+  (19 tests). The subsequent repository gates passed.
 
 - 2026-12-21. Reproduced counter growth and retained UTF-7 shift sequences.
   Saturate source counters and stop a bounded mirror beyond one pending read.
@@ -142,8 +162,8 @@ installed prerelease.
   synchronous opening expiry for commands and pipelines, late retirement,
   cancellation and routing-property failure. Opening and stream routing are
   performed by the original worker. Preparation remains synchronous by
-  recording a pending opening and deferring its admitted start to spawn. Full
-  milestone gates and remaining lifecycle coverage are outstanding.
+  recording a pending opening and deferring its admitted start to spawn. M2
+  subsequently passed the full milestone gates.
 
 ## Decision log
 
@@ -158,11 +178,12 @@ installed prerelease.
   return a permit. An asyncio semaphore lacks that ownership boundary. The same
   worker finalizes, so no additional queue or permit is necessary. Inject a
   small pool for tests. This uses standard-library synchronization with no
-  runtime installation cost. Review #757, Wireframe #987 and #988, and Netsuke
-  #1205 and #1207 against the final accounting rules. No native integration
-  currently justifies bridging bytebudget, qubit-budget or budget-context.
-  Reuse #821 arithmetic. Record versions and features if that assessment
-  changes.
+  runtime installation cost. Reviewed Cuprum #757, Wireframe #987 and #988 and
+  Netsuke #1205 and #1207. Adapt their failure-atomic retained-byte admission
+  to the existing Python condition. A byte collector cannot observe worker exit
+  or enforce the settlement deadline. No native integration currently justifies
+  bridging bytebudget, qubit-budget or budget-context. Reuse #821 arithmetic.
+  No native package was added or auditioned.
 
 - 2026-12-16. Select 16 shared slots, the largest tested concurrency
   keeping traced Python worker allocations under 4 MiB and virtual growth below
@@ -328,10 +349,9 @@ select inline delivery, including through the new keyword-only option on
 `ConcurrentConfig`. PR assessment exposed a second pipeline budget at
 collection. The revised collector debits the first stage timestamp recorded
 before opening. Echo-only commands also reject an expired budget before spawn.
-The worker checks for abandonment after resolving each method descriptor.
-Review repairs require fresh validation. Installed prerelease qualification
-remains with the release owner. The delivery-specific handoff to #836 is
-recorded in ADR-0040.
+The worker checks for abandonment after resolving each method descriptor. The
+post-repair gates and installed wheel check are recorded above. The
+delivery-specific handoff to #836 is recorded in ADR-0040.
 
 The second pre-merge review separated FIFO admission and close reporting from
 worker execution. The spawn adapter owns stage timing. The delivery factory
@@ -343,7 +363,7 @@ After the 5912c50 review, admission and finalizer scheduling are explicit
 operations. Queue admission and settlement hand-off now belong to separate
 collaborators. The status tests cover lazy, blocked and abandoned workers. The
 production and benchmark module documentation names the callers and
-dependencies. Revalidate the candidate before refreshing the PR assessments.
+dependencies. The refreshed PR assessments followed validation of `5e987adce`.
 
 The 7e42451 review isolated the metrics sampler and made opening admission
 explicit. One public integration test still saturates the production pool.
