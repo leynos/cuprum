@@ -110,7 +110,9 @@ class _OutcomeRecordingSink:
 def _open_bracket() -> tuple[_SinkBracket, _OutcomeRecordingSession]:
     """Open a bracket over a recording sink and return it with its session."""
     sink = _OutcomeRecordingSink()
-    bracket = _SinkBracket.open(sink, SessionStart(label="project: program", argv=()))
+    bracket = _SinkBracket.open(
+        sink, SessionStart(label="project: program", argv=()), stderr=io.StringIO()
+    )
     session = sink.session
     assert session is not None, "a recording sink must return an active session"
     return bracket, session

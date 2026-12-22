@@ -8,7 +8,7 @@ import io
 import threading
 import typing as typ
 
-from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum._bounded_delivery import BoundedDelivery, _DeliveryPayload, _DeliveryWorker
 from cuprum._delivery_lifecycle import _close_delivery_worker
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.echo_events import EchoErrorCategory, EchoStream
@@ -73,12 +73,11 @@ def test_sink_session_close_bypasses_a_saturated_default_executor() -> None:
     bracket = _SinkBracket.open(
         sink,
         SessionStart(label="test", argv=()),
-        bounded_delivery=True,
-        delivery_grace_s=0.02,
+        stderr=io.StringIO(),
+        delivery=BoundedDelivery(128, 0.02),
     )
     import time
 
-    from cuprum._bounded_delivery import BoundedDelivery
     from cuprum._bounded_opening import _prepare_presentation
     from cuprum._delivery_factory import _attach_delivery_worker
 

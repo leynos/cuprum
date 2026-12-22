@@ -205,6 +205,7 @@ def test_decoder_tail_survives_full_queue() -> None:
             stream, _DeliveryPayload(b"\xe2", 1, fallback), flush=True
         )
         assert entered.wait(2), "the first byte must be in flight"
+        assert fallback.terminal_reserved, "accepted data reserves the decoder tail"
         worker.admit_and_enqueue(
             stream, _DeliveryPayload(b"\x82", 1, fallback), flush=True
         )
@@ -212,6 +213,7 @@ def test_decoder_tail_survives_full_queue() -> None:
         worker.admit_and_enqueue(
             stream, _DeliveryPayload(b"", 0, fallback, final=True), flush=True
         )
+        assert not fallback.terminal_reserved, "EOF consumes the single reservation"
     finally:
         release.set()
         worker.close(5)

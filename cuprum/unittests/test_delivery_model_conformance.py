@@ -11,6 +11,7 @@ import typing as typ
 import pytest
 
 from cuprum._bounded_delivery import (
+    BoundedDelivery,
     _DeliveryPayload,
     _DeliveryResources,
     _DeliveryWorker,
@@ -81,8 +82,8 @@ def _owner(sink: _TraceSink, pool: _WorkerPool) -> tuple[_SinkBracket, _Delivery
     bracket = _SinkBracket.open(
         sink,
         SessionStart(label="trace", argv=()),
-        bounded_delivery=True,
-        delivery_grace_s=0,
+        stderr=io.StringIO(),
+        delivery=BoundedDelivery(2, 0),
     )
     opening = bracket.opening
     assert opening is not None, "opening must be deferred until admission"

@@ -86,6 +86,18 @@ def test_original_worker_stays_charged_until_finalization_exits(
     assert not replacement.is_alive(), "actual exit must restore capacity"
 
 
+def test_close_wait_cannot_start_settlement() -> None:
+    """A premature waiter cannot spend any of the later drain allowance."""
+    from cuprum._delivery_settlement import _DeliverySettlement
+
+    times = iter((1.0, 4.0))
+    settlement = _DeliverySettlement(clock=times.__next__)
+    with pytest.raises(RuntimeError, match="has not started"):
+        settlement.wait_close(0)
+    assert settlement.start_or_consume(5) == 5, "reserve the whole allowance"
+    assert settlement.start_or_consume(5) == 2, "retain the original expiry"
+
+
 def test_zero_wait_does_not_consume_or_extend_previous_grace() -> None:
     """An event-loop close has zero wait even before the deadline passes."""
     from cuprum._delivery_settlement import _DeliverySettlement

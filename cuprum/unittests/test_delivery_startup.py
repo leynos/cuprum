@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import threading
 import typing as typ
 
 import pytest
 
 from cuprum import ScopeConfig, TimeoutExpired, scoped, sh
-from cuprum._bounded_delivery import _DeliveryWorker
+from cuprum._bounded_delivery import BoundedDelivery, _DeliveryWorker
 from cuprum._delivery_startup import _DeliveryStartup
 from cuprum._line_stream import spawn as line_spawn
 from cuprum._process_handle import tasks as handle_tasks
@@ -225,9 +226,6 @@ def test_public_open_expiry_returns_without_spawning(
 
 def test_session_property_failure_is_closed_by_opening_worker() -> None:
     """A session whose routing accessor raises still has an accountable owner."""
-    import io
-
-    from cuprum._bounded_delivery import BoundedDelivery
     from cuprum._bounded_opening import _prepare_presentation
     from cuprum._delivery_factory import _attach_delivery_worker
     from cuprum._sink_lifecycle import _SinkBracket
@@ -257,7 +255,10 @@ def test_session_property_failure_is_closed_by_opening_worker() -> None:
             return Session()
 
     bracket = _SinkBracket.open(
-        Sink(), SessionStart(label="routing", argv=()), bounded_delivery=True
+        Sink(),
+        SessionStart(label="routing", argv=()),
+        stderr=io.StringIO(),
+        delivery=BoundedDelivery(128),
     )
     destination = io.StringIO()
     worker = _attach_delivery_worker(

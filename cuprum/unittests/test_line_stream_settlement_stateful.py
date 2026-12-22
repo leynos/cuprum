@@ -17,6 +17,7 @@ this machine covers the settlement decisions taken around them.
 from __future__ import annotations
 
 import asyncio
+import io
 import typing as typ
 
 from hypothesis import settings
@@ -30,6 +31,7 @@ from hypothesis.stateful import (
 )
 
 from cuprum import CommandResult, Program, sh
+from cuprum._bounded_delivery import BoundedDelivery
 from cuprum._bounded_opening import _prepare_presentation
 from cuprum._execution_tracking import _ExecutionTracking
 from cuprum._line_stream_finalization import (
@@ -250,8 +252,8 @@ class _SettlementMachine(RuleBasedStateMachine):
         case.bracket = _SinkBracket.open(
             adapter,
             SessionStart(label="settlement", argv=("settlement",)),
-            delivery_grace_s=0.05,
-            bounded_delivery=bounded,
+            stderr=io.StringIO(),
+            delivery=BoundedDelivery(128, 0.05) if bounded else None,
         )
         if started:
             if bounded:

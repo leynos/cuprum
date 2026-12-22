@@ -169,7 +169,7 @@ class _DeliveryWorker:
         diagnostics: _RelayDiagnostics | None = None,
     ) -> _DeliveryOffer:
         """Start lazily and report the exact outcome of this offer."""
-        if not payload.claim_work():
+        if not payload.has_work():
             return _ACCEPTED
         try:
             self.start()
@@ -194,7 +194,7 @@ class _DeliveryWorker:
         return self._settlement
 
     def require_thread(self) -> threading.Thread:
-        """Expose the owned thread for termination checks in controlled trials."""
+        """Require a started thread for the synchronous drain join."""
         if self._thread is None:
             msg = "delivery worker has not started"
             raise RuntimeError(msg)

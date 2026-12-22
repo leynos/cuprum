@@ -76,11 +76,24 @@ class _DeliverySettlement:
             self._finalize = None
             self._finished.set_result(failure)
 
+    def _require_expiry(self) -> float:
+        """Read the fixed deadline, rejecting waits before settlement."""
+        with self._lock:
+            expiry = self._expiry
+        if expiry is None:
+            msg = "delivery settlement has not started"
+            raise RuntimeError(msg)
+        return expiry
+
+    def _remaining(self, grace: float) -> float:
+        """Sample the clock after releasing the settlement lock."""
+        return _settlement_window(self._require_expiry(), self._clock(), grace)[1]
+
     async def await_close(self, grace: float) -> None:
         """Observe completion without cancelling the worker on timeout."""
         done, _ = await asyncio.wait(
             {asyncio.wrap_future(self._finished)},
-            timeout=self.start_or_consume(grace),
+            timeout=self._remaining(grace),
         )
         if done:
             self.wait_close(0.0)
@@ -88,7 +101,7 @@ class _DeliverySettlement:
     def wait_close(self, grace: float) -> None:
         """Propagate a completed close error within the remaining allowance."""
         try:
-            failure = self._finished.result(timeout=self.start_or_consume(grace))
+            failure = self._finished.result(timeout=self._remaining(grace))
         except TimeoutError:
             return
         if failure is not None:

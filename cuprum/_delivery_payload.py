@@ -71,19 +71,11 @@ class _DeliveryPayload:
     fallback: _TextFallback | None = None
     final: bool = False
 
-    def claim_work(self) -> bool:
-        """Consume the drain's reserved EOF slot once or require actual data."""
-        if not self.final:
-            return bool(self.source_bytes or self.value)
-        if self.fallback is None or not self.fallback.terminal_reserved:
-            return False
-        self.fallback.terminal_reserved = False
-        return True
-
-    def reserve_terminal(self) -> None:
-        """Reserve one control record on the first admitted descriptor chunk."""
-        if self.fallback is not None and not self.final:
-            self.fallback.terminal_reserved = True
+    def has_work(self) -> bool:
+        """Require actual data or a previously reserved decoder tail."""
+        if self.final:
+            return self.fallback is not None and self.fallback.terminal_reserved
+        return bool(self.source_bytes or self.value)
 
     @property
     def loss_bytes(self) -> int:
@@ -194,7 +186,10 @@ class _DeliveryQueue:
         )
         if totals is None:
             return False
-        payload.reserve_terminal()
+        # Only admission changes the producer's one EOF credit per decoder.
+        # A refused chunk must neither create nor consume that credit.
+        if payload.fallback is not None:
+            payload.fallback.terminal_reserved = not payload.final
         self.items.append(item)
         self.source_bytes, self.retained = totals
         self.usage.queued_bytes = self.source_bytes

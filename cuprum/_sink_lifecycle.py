@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
-import sys
 import threading
 import typing as typ
 
@@ -23,7 +22,7 @@ from cuprum.events import TerminalOutcome
 from cuprum.sinks import base as sinks
 
 if typ.TYPE_CHECKING:
-    from cuprum._bounded_delivery import _DeliveryWorker
+    from cuprum._bounded_delivery import BoundedDelivery, _DeliveryWorker
     from cuprum._bounded_opening import _OpenedSession
     from cuprum._result_types import _AnyCommandResult
     from cuprum.sh import SafeCmd
@@ -61,6 +60,11 @@ def _command_session_start(cmd: SafeCmd) -> sinks.SessionStart:
 class _SinkBracket:
     """The take-once owner of one run's presentation-sink session.
 
+    Error cleanup can race normal completion. Taking the session under
+    the state lock preserves the first outcome and prevents duplicate frames.
+    The worker and routes belong here because adoption transfers the session,
+    its resolved destinations and its sole finalizer together.
+
     Attributes
     ----------
     session:
@@ -93,8 +97,8 @@ class _SinkBracket:
         sink: sinks.OutputSink | None,
         start: sinks.SessionStart,
         *,
-        delivery_grace_s: float | None = None,
-        bounded_delivery: bool = False,
+        stderr: typ.IO[str],
+        delivery: BoundedDelivery | None = None,
     ) -> _SinkBracket:
         """Open the run's session, if any, under a fresh bracket.
 
@@ -111,8 +115,8 @@ class _SinkBracket:
         bracket.open_session(
             sink,
             start,
-            delivery_grace_s=delivery_grace_s,
-            bounded_delivery=bounded_delivery,
+            stderr=stderr,
+            delivery=delivery,
         )
         return bracket
 
@@ -121,8 +125,8 @@ class _SinkBracket:
         sink: sinks.OutputSink | None,
         start: sinks.SessionStart,
         *,
-        delivery_grace_s: float | None = None,
-        bounded_delivery: bool = False,
+        stderr: typ.IO[str],
+        delivery: BoundedDelivery | None = None,
     ) -> None:
         """Open this bracket's session in place, at most once.
 
@@ -132,12 +136,10 @@ class _SinkBracket:
             The configured adapter, or ``None`` when the run has none.
         start : sinks.SessionStart
             The session start describing this run.
-        delivery_grace_s : float | None, default=None
-            The drain grace for a run that mirrors output through a bounded
-            delivery worker.
-        bounded_delivery : bool, default=False
-            Whether the run uses bounded delivery, which makes closing the
-            session an off-loop, serialized operation.
+        stderr : IO[str]
+            Default framing stream captured by the caller.
+        delivery : BoundedDelivery | None, default=None
+            A policy selects worker ownership even when its grace is omitted.
 
         Raises
         ------
@@ -151,10 +153,10 @@ class _SinkBracket:
                 msg = "a sink bracket opens its session at most once"
                 raise RuntimeError(msg)
             self._opened = True
-            self.bounded_delivery = bounded_delivery
-            self.delivery_grace_s = delivery_grace_s
-        if bounded_delivery and sink is not None:
-            self.opening = _BoundedOpening(sink, start, stderr=sys.stderr)
+            self.bounded_delivery = delivery is not None
+            self.delivery_grace_s = None if delivery is None else delivery.drain_grace_s
+        if self.bounded_delivery and sink is not None:
+            self.opening = _BoundedOpening(sink, start, stderr=stderr)
             return
         session = _open_sink_session(sink, start)
         with self._state_lock:
