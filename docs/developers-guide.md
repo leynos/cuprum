@@ -11078,12 +11078,12 @@ run. The seam is shared; the announcement is not.
 `_start_owned_process` takes the already-sampled `started_at` as an argument
 rather than reading a clock, because *when* that reading is taken is what its
 meaning depends on: a run's published duration must include the time its own
-spawn blocked, so `_execute_subprocess` and `SafeCmd.lines()` both sample
-before their spawn awaits. Passing the value in keeps that per-caller ordering
-where it belongs and stops a clock read here from being reordered against the
-spawn await. Everything between the spawn and the `start` emission is
-synchronous, so no child is ever running without a `started_at`-stamped bundle
-and an announced PID to match it.
+spawn blocked, so `_execute_subprocess` samples before it calls this helper, and
+`SafeCmd.lines()` samples before its own spawn await for the same reason.
+Passing the value in keeps that per-caller ordering where it belongs and stops
+a clock read here from being reordered against the spawn await. Everything
+between the spawn and the `start` emission is synchronous, so no child is ever
+running without a `started_at`-stamped bundle and an announced PID to match it.
 
 `cuprum/_subprocess_execution.py` re-exports `_SubprocessExecution` and the
 stream-wiring names it no longer defines, so `cuprum._subprocess_execution`
@@ -11504,12 +11504,14 @@ than reaping it.
 The execution boundary supplies the wall-clock callable used for
 `CommandResult.started_at`; direct commands, pipeline stages, and
 `SafeCmd.lines()` read it immediately before their respective spawn awaits. The
-monotonic start reading is taken at the same boundary and is paired with the
-exit reading to compute a non-negative `duration`. This keeps spawn-await
-latency inside the measured interval and leaves the clocks replaceable in
-tests. The public dataclass gives both timing fields a `0.0` default so legacy
-six-argument positional construction remains valid; normal execution always
-supplies measurements.
+monotonic start reading is taken at the same boundary. Direct commands and
+pipeline stages pair it with the exit reading to compute a non-negative
+`duration`; a `SafeCmd.lines()` result leaves `duration` at its `0.0` default
+and uses the monotonic reference for its line stamps and deadlines. This keeps
+spawn-await latency inside each measured interval and leaves the clocks
+replaceable in tests. The public dataclass gives both timing fields a `0.0`
+default so legacy six-argument positional construction remains valid; execution
+paths supply the fields they measure.
 
 The subprocess wait path uses caller-owned deadlines: `asyncio.timeout()` was
 adopted in place of `asyncio.wait_for()`, so the deadline is applied by the
