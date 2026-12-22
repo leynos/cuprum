@@ -76,6 +76,9 @@ jobs:
           # stay in .git/config where that code could read it.
           persist-credentials: false
 
+      - name: Start CI telemetry
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+
       # Started before the first cache restore, so the archive downloads and
       # every build below fall inside the measured window. `ubicloud-standard-2`
       # starts with about 31 GB free, and disk, not memory, is what kills a job
@@ -380,6 +383,12 @@ jobs:
             .uv-cache
             .uv-tools
           key: ${{ env.TOOL_CACHE_KEY }}
+
+      - name: Report CI telemetry
+        if: always()
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        with:
+          sccache-status: ${{ steps.sccache.outputs.status }}
 
       # Last, and unconditional, so a job that failed on disk still reports the
       # high-water mark that explains why.
