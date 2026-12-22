@@ -86,7 +86,6 @@ class _WorkerPool:
         self._lock = threading.Lock()
         self._starting = 0
         self._launches: dict[threading.Thread, _Launch] = {}
-        self._started: set[threading.Thread] = set()
 
     def start(
         self, target: cabc.Callable[[], None], *, usage: _WorkerUsage | None = None
@@ -105,31 +104,27 @@ class _WorkerPool:
         return thread
 
     def _launch_reserved(self, thread: threading.Thread, state: _Launch) -> None:
-        """Transfer a constructed thread's reservation even on interruption."""
+        """Register ownership before the launcher can create a native thread."""
+        with self._lock:
+            self._launches[thread] = state
+            self._starting -= 1
         try:
             self._start_thread(thread)
         except BaseException as error:
             if _launch_refused(thread, error):
-                self._rollback()
-            else:
-                self._retain(thread, state)
+                self._rollback(thread)
             raise
         # A normal start confirms bootstrap even if a trace hook prevents run.
         state.bootstrapped.set()
-        self._retain(thread, state)
 
-    def _rollback(self) -> None:
-        """Release one reservation after confirmed refusal."""
+    def _rollback(self, thread: threading.Thread | None = None) -> None:
+        """Release one construction or registered launch after confirmed refusal."""
         with self._lock:
-            self._starting -= 1
+            if thread is None:
+                self._starting -= 1
+            elif self._launches.pop(thread, None) is None:
+                return
             self._permits.release()
-
-    def _retain(self, thread: threading.Thread, launch: _Launch) -> None:
-        """Transfer a reservation to a launched or possibly launched thread."""
-        with self._lock:
-            self._starting -= 1
-            self._started.add(thread)
-            self._launches[thread] = launch
 
     def _exited(self, thread: threading.Thread) -> bool:
         """Require bootstrap confirmation before interpreting a liveness sample."""
@@ -138,7 +133,7 @@ class _WorkerPool:
     def sample(self) -> tuple[int, int, int]:
         """Sample live reservations, abandoned owners and queued source bytes."""
         with self._lock:
-            live = {thread for thread in self._started if not self._exited(thread)}
+            live = {thread for thread in self._launches if not self._exited(thread)}
             samples = [self._launches[thread].usage for thread in live]
             return (
                 self._starting + len(live),
@@ -149,9 +144,9 @@ class _WorkerPool:
     def _reclaim_and_reserve(self) -> bool:
         """Reclaim exited threads and transfer a permit to the next worker."""
         with self._lock:
-            exited = {thread for thread in self._started if self._exited(thread)}
+            exited = {thread for thread in self._launches if self._exited(thread)}
             if exited:
-                self._started, released = _retire_workers(self._started, exited)
+                _, released = _retire_workers(set(self._launches), exited)
                 self._permits.release(released)
                 for thread in exited:
                     self._launches.pop(thread, None)

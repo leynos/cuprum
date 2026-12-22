@@ -1834,17 +1834,18 @@ awaiting drain so cancellation cannot strand an unclaimed terminal operation.
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each
 reservation precedes thread construction. A confirmed refusal returns the
-permit. An interrupted launch retains its reservation through bootstrap. A
-false liveness sample counts as exit after a normal return from start or entry
-into that attempt's target. This lets a worker that exits before calling its
-target return credit when its launcher completed normally. An ambiguous
-interruption with no subsequent target entry can permanently consume one slot.
-CPython registers starting threads before native launch, so ordinary
-synchronous refusals can be distinguished from pending starts. Subsequent
-admissions reclaim successful starts only after observing thread exit, even if
-a run has already abandoned its writer. A blocked worker can consume a permit
-indefinitely. The pool holds no lock across startup, joins, sink calls or
-observer hooks.
+permit. The pool registers its thread before invoking the launcher, so an
+interrupt after launch cannot strand an anonymous permit. An interrupted launch
+retains its reservation through bootstrap. A false liveness sample counts as
+exit after a normal return from start or entry into that attempt's target. This
+lets a worker that exits before calling its target return credit when its
+launcher completed normally. An ambiguous interruption with no subsequent
+target entry can permanently consume one slot. CPython registers starting
+threads before native launch, so ordinary synchronous refusals can be
+distinguished from pending starts. Subsequent admissions reclaim successful
+starts only after observing thread exit, even if a run has already abandoned
+its writer. A blocked worker can consume a permit indefinitely. The pool holds
+no lock across startup, joins, sink calls or observer hooks.
 
 For a source limit of N bytes, the shared queue accepts at most N data entries.
 Count bytes directly and text at four bytes per code point. Together payloads

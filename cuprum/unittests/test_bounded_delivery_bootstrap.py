@@ -138,3 +138,50 @@ def test_normal_start_reclaims_exit_before_target_entry() -> None:
     replacement = pool.start(invoked.set)
     replacement.join(2)
     assert invoked.is_set(), "a replacement must acquire the returned permit"
+
+
+def test_interrupt_after_launcher_returns_preserves_reclamation() -> None:
+    """Interrupt the launcher caller on its first line after successful return."""
+    release = threading.Event()
+    entered = threading.Event()
+    launched: list[threading.Thread] = []
+    caller: types.FrameType | None = None
+
+    def hold() -> None:
+        """Keep the original worker alive through the competing admission."""
+        entered.set()
+        release.wait(5)
+
+    def launch(thread: threading.Thread) -> None:
+        """Capture the thread and return normally."""
+        launched.append(thread)
+        thread.start()
+
+    def trace(frame: types.FrameType, event: str, _arg: object) -> object:
+        """Interrupt outside the launcher, before post-start bookkeeping."""
+        nonlocal caller
+        if event == "return" and frame.f_code is launch.__code__:
+            caller = frame.f_back
+        elif event == "line" and frame is caller:
+            raise KeyboardInterrupt
+        return trace
+
+    pool = _WorkerPool(1, start_thread=launch)
+    previous = sys.gettrace()
+    try:
+        try:
+            sys.settrace(trace)
+            with pytest.raises(KeyboardInterrupt):
+                pool.start(hold)
+        finally:
+            sys.settrace(previous)
+        assert entered.wait(2), "the interrupted launch must have a live target"
+        with pytest.raises(RuntimeError, match="capacity"):
+            pool.start(lambda: None)
+    finally:
+        release.set()
+        for thread in launched:
+            thread.join(2)
+    replacement = pool.start(lambda: None)
+    replacement.join(2)
+    assert not replacement.is_alive(), "exit must restore the interrupted permit"
