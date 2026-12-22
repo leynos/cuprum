@@ -1489,6 +1489,26 @@ The concrete shape is an implementation detail, but the design assumes:
 - Events can be consumed synchronously or asynchronously.
 - Hooks may choose to ignore most phases and only act on `start`/`exit`.
 
+#### Live byte drain failure diagnostics
+
+`RunningBytesCommand.drain()` emits one best-effort `cuprum.stream` warning
+named `live_byte_drain_failed` when it raises `LiveStreamError`,
+`ConsumerCancelledError`, or `StreamClaimedError`. The record carries
+`cuprum_exec_id`, `cuprum_stream`, and `cuprum_error_type`. Refusals
+additionally carry `cuprum_owner`. Stream and owner fields accept only the
+documented labels and otherwise become `unknown`, including when an application
+callback raises a public exception with arbitrary metadata. The error category
+is the fixed public exception name. Messages, causes and payloads are excluded.
+Logging failures, including cancellation raised by a handler, are suppressed,
+and the original drain error propagates unchanged.
+
+This reporting helper belongs only to the live byte handle. It observes a
+failed invocation after its workers have stopped, or an acquisition refusal,
+and performs no process control or settlement. It emits no
+`StreamOperationEvent` because consuming existing live readers does not start a
+backend stream operation. Capture and lifecycle telemetry retain their existing
+owners.
+
 #### Echo fallback diagnostics
 
 Echo disablement has a dedicated projection alongside the command lifecycle

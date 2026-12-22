@@ -4355,11 +4355,19 @@ count; the payload itself is never logged. The warning can also accompany
 drain, may still have live bytes arriving that it will not receive, and the
 count reports those late drops. The closure name remains the one the reader
 published, so only `TRUNCATED_BY_SETTLEMENT` means settlement truncated a
-reader that was still live. A live drain failure that stops a held child writes
-one `cuprum.stream` warning naming the execution, the failed stream, and the
-error category. Neither record replaces the reader contract: the consumer still
-observes `READER_CLOSED`, `TRUNCATED_BY_SETTLEMENT`, or `LiveStreamError` as
-appropriate. No new metric is emitted for either event.
+reader that was still live. A `drain()` failure writes a best-effort
+`cuprum.stream` warning named `live_byte_drain_failed`. Its structured fields
+are `cuprum_exec_id`, `cuprum_stream`, and `cuprum_error_type`. Stream values
+are `stdout`, `stderr`, or `unknown`; error types are the fixed class names
+`LiveStreamError`, `ConsumerCancelledError`, and `StreamClaimedError`. A claim
+refusal also records `cuprum_owner` as `the drain helper`, `another consumer`,
+or `unknown`. The warning contains no exception message or byte payload. A
+logging failure is suppressed, and the original drain error is re-raised. The
+helper emits no `StreamOperationEvent`: it consumes the existing live readers
+and starts no separate stream operation. Neither warning replaces the reader
+contract: the consumer still observes `READER_CLOSED`,
+`TRUNCATED_BY_SETTLEMENT`, or `LiveStreamError` as appropriate. No metric is
+emitted for either event.
 
 A cancellation request on one `wait()` caller cancels only that caller's await.
 The shielded settlement keeps running because the handle still owns the child;
@@ -4848,9 +4856,16 @@ record is the fail-closed signal. A bound that dropped anything sets
 `truncated`, and a failed spill route sets `storage_failed` even when
 `truncated` is false. Require a record for the stream, refuse a truncated one,
 and refuse one whose storage failed. This is stronger than inspecting
-`result.stdout`: text capture returns `None` for a stream that was not
-captured, for one spilled to a file, and for a bounded capture whose retained
-tail is empty, so a missing payload is not by itself proof of a complete one.
+`result.stdout`: text capture returns `None` for a stream that was not captured
+or was spilled to a file. An empty retained bounded tail is `""`, which is
+distinct from `None`. A missing payload is not by itself proof of a complete
+one.
+
+For a checksum or signature, use `run_bytes()` and validate its `stdout`
+payload after checking the capture record. Decoded text is not byte-exact:
+invalid UTF-8 bytes are replaced by the default decoder, even when the capture
+record says that no bytes were dropped. Capture metadata proves byte retention,
+while the text value may have changed during decoding.
 
 The guard below proves those capture-condition fields only; it does not prove
 that a spilled payload is still readable. A file-backed record can report

@@ -178,6 +178,16 @@ needed no budget increase, and the split-module style there is reused here.
   `cuprum/_byte_stream/supervisor.py` when the second review round pushed
   `drain.py` past the 400-line limit, and removed the one genuine duplication
   the gate then reported by inlining the task-outcome read.
+- [x] (2026-12-21) Addressed the CodeRabbit test review: replaced runtime
+  method patching in the claim model with static fault-injection subclasses,
+  preserved pre-existing allocation tracing while measuring retention growth,
+  synchronized deadline tests with consumer readiness, and shared the
+  Windows-safe closed-output child fixture. Added a callback-entry barrier to
+  the settlement race. The full local gate sequence and follow-up review passed.
+- [x] (2026-12-21) Replaced the large command-line payload in the settlement
+  race with child-side generation and added a dedicated Windows CI step. The
+  Windows job confirmed the settlement-race test passed:
+  [job 156515775657](https://github.com/leynos/cuprum/actions/runs/50721875985/job/156515775657).
 - [x] (2026-12-17) CodeRabbit rounds two to five applied: the supervisor was
   corrected twice (initiator record, then shielding and idempotent
   cancellation), the truthiness selection bug fixed and regressed, the module
@@ -716,4 +726,13 @@ every sequential reader fails.
 ## Revision note
 
 - 2026-12-16: initial draft, written after the repository survey and the
-  cancellation probes. No revisions yet.
+  cancellation probes.
+- 2026-12-16: expanded the initial documentation-only request into the
+  approved additive `RunningBytesCommand.drain()` implementation and its
+  verification plan.
+- 2026-12-21: added test repairs for claim fault injection, retained-memory
+  measurement, callback readiness, and cross-platform child cleanup.
+- 2026-12-21: added a focused Windows run for the settlement-race test after
+  replacing its command-line payload with child-side generation.
+- 2026-12-22: documented typed drain failure warnings and corrected the
+  empty-tail and byte-fidelity guidance after formal review.
