@@ -10395,6 +10395,12 @@ without any accompanying test edit (see
 [Workflow pins and Dependabot](#workflow-pins-and-dependabot) above for the
 shape-only rationale).
 
+When a scheduled run fails, the `report-failure` job opens an issue that links
+to the run. Later scheduled failures add a comment to that issue while it stays
+open; once it is closed, the next failure opens a new one. Manual runs do not
+report. Survivors do not fail the run, so an issue means that the run itself
+broke, for example in the unmutated baseline.
+
 ### Workflow contract tests
 
 Because the caller is configuration rather than code,
@@ -10422,8 +10428,6 @@ A full mutmut pass runs it as well, through the same `also_copy` entry that puts
 - the `with:` block carries exactly the flat-layout configuration, the pinned
   mutmut release, the two prerequisite installs (`install-makeutil: true` and
   `prepare-environment: true`), and `preflight: true`;
-- the caller declares no second job, because the shared revision publishes its
-  preflight and failure diagnostics itself;
 - job permissions are least-privilege (`contents: read`, `id-token: write`)
   and the workflow-level default token scope is empty;
 - `concurrency` serializes runs per ref without cancelling one in progress;

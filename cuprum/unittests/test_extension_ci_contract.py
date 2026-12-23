@@ -65,6 +65,7 @@ EXPECTED_SHARED_ACTIONS_TARGETS = {
         ".github/actions/setup-rust",
     },
     "mutation-testing.yml": {
+        ".github/actions/report-scheduled-failure",
         ".github/workflows/mutation-mutmut.yml",
     },
     "release.yml": {
