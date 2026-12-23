@@ -26,7 +26,8 @@ The caller opts into the shared environment preflight. It checks the
 enumerates a mutant, and the pinned shared revision uploads both the
 preflight report and a failing baseline's bounded capture under
 ``always()``. That is why the caller declares no diagnostics job of its
-own.
+own. These tests cover the mutation job only; other jobs, such as the one
+that reports a failed scheduled run, are free to change.
 """
 
 from __future__ import annotations
@@ -165,14 +166,4 @@ def test_with_block_is_exactly_the_documented_configuration() -> None:
         "(flat cuprum/ layout: watch the package, strip no prefix, pin the "
         "mutmut release with the async-generator fix, and enable the shared "
         f"environment preflight), got {with_block!r}"
-    )
-
-
-def test_jobs_are_the_single_shared_mutation_call() -> None:
-    """The caller owns no second job; the shared workflow reports diagnostics."""
-    jobs = _jobs(_load())
-    assert list(jobs) == ["mutation-python"], (
-        "the workflow must declare only the shared mutation call: the pinned "
-        "shared revision publishes preflight and failure diagnostics under "
-        f"always(); found {list(jobs)}"
     )
