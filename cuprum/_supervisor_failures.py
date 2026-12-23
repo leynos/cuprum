@@ -19,6 +19,17 @@ if typ.TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
+def _spawn_error(failure: _Failure, number: int, argv: tuple[str, ...]) -> OSError:
+    """Reconstruct the operating system error without losing release diagnostics."""
+    filename = failure.filename
+    if filename is None and argv:
+        filename = argv[0]
+    error = OSError(number, os.strerror(number), filename)
+    if failure.close_errnos:
+        error.add_note(f"supervisor close_errnos={failure.close_errnos}")
+    return error
+
+
 def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
     """Raise the error a supervisor failure record describes.
 
@@ -41,16 +52,7 @@ def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
     if failure.stage == "spawn_input":
         raise ValueError(failure.diagnostic)
     if failure.stage == "spawn" and failure.errno is not None:
-        filename = failure.filename
-        if filename is None:
-            filename = argv[0] if argv else None
-        error = OSError(
-            failure.errno,
-            os.strerror(failure.errno),
-            filename,
-        )
-        if failure.close_errnos:
-            error.add_note(f"supervisor close_errnos={failure.close_errnos}")
+        error = _spawn_error(failure, failure.errno, argv)
         raise error
     msg = (
         "ProcessGroupPolicy.SUPERVISE_DESCENDANTS could not supervise the "

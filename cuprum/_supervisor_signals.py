@@ -84,6 +84,28 @@ class _WakeUpPipe:
     write_fd: int
 
 
+def _open_wake_pipe() -> _WakeUpPipe:
+    """Open both ends above standard streams, rolling back partial relocation."""
+    raw_read, raw_write = os.pipe()
+    # A host that left one of its standard descriptors closed can make the
+    # request memfd reuse that number; after it is closed the wake-up pipe
+    # would otherwise reuse the same slot and be closed by
+    # ``close_standard_streams``. Keep both ends above the standard streams.
+    # ``above_standard`` takes ownership of its argument in every outcome, so
+    # each relocation is rolled back by closing only what it did not close.
+    try:
+        read_fd = above_standard(raw_read)
+    except BaseException:
+        os.close(raw_write)
+        raise
+    try:
+        write_fd = above_standard(raw_write)
+    except BaseException:
+        os.close(read_fd)
+        raise
+    return _WakeUpPipe(read_fd, write_fd)
+
+
 def install_signal_handlers(flags: dict[str, bool]) -> _WakeUpPipe:
     """Install termination handlers and return the wake-up pipe.
 
@@ -105,24 +127,7 @@ def install_signal_handlers(flags: dict[str, bool]) -> _WakeUpPipe:
     _WakeUpPipe
         Both ends of the wake-up pipe.
     """
-    raw_read, raw_write = os.pipe()
-    # A host that left one of its standard descriptors closed can make the
-    # request memfd reuse that number; after it is closed the wake-up pipe
-    # would otherwise reuse the same slot and be closed by
-    # ``close_standard_streams``. Keep both ends above the standard streams.
-    # ``above_standard`` takes ownership of its argument in every outcome, so
-    # each relocation is rolled back by closing only what it did not close.
-    try:
-        read_fd = above_standard(raw_read)
-    except BaseException:
-        os.close(raw_write)
-        raise
-    try:
-        write_fd = above_standard(raw_write)
-    except BaseException:
-        os.close(read_fd)
-        raise
-    pipe = _WakeUpPipe(read_fd, write_fd)
+    pipe = _open_wake_pipe()
     try:
         os.set_blocking(pipe.write_fd, False)
 
