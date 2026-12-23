@@ -11,14 +11,17 @@ The guide assumes working Python and some experience of running programs from a
 terminal. It does not assume `subprocess` or `asyncio`: everything up to
 [Going further](#going-further) uses the synchronous `run_sync()`.
 
-Every Python example in this guide is executed by the project's test suite, so
-it runs as printed. Copy any of them into a file and run it with `python` to
-experiment. Each example checks its own outcome with `assert`, so most print
-nothing: silence means the example behaved as described, and a failed check
-raises `AssertionError`. Add a `print()` wherever a value is worth seeing. The
-examples that launch a child use the current Python interpreter
-(`sys.executable`), which avoids assuming that an optional executable such as
-git is installed. The [glossary](#glossary) at the end defines recurring terms.
+Every Python fence marked `tested-example` in this guide is executed by the
+project's test suite, so it runs as printed; a fence marked
+`illustrative-example` is published for reading and is not executed, and the
+surrounding prose says why. Copy any tested example into a file and run it with
+`python` to experiment. Each tested example checks its own outcome with
+`assert`, so most print nothing: silence means the example behaved as
+described, and a failed check raises `AssertionError`. Add a `print()` wherever
+a value is worth seeing. The examples that launch a child use the current
+Python interpreter (`sys.executable`), which avoids assuming that an optional
+executable such as git is installed. The [glossary](#glossary) at the end
+defines recurring terms.
 
 ## Choose a path
 
@@ -1985,8 +1988,13 @@ relay fallback, and capture and the child's exit status are unchanged. Explicit
 constructed `BoundedDelivery` without `drain_grace_s` uses the 250 ms library
 default. On beta3, omitting `delivery` still keeps synchronous inline echo.
 This recipe passes `delivery=None` for the inline example so it runs
-identically on beta3 and beta4. See [Capture and echo](#capture-and-echo) and
-[Keep blocking writes off the run loop](#keep-blocking-writes-off-the-run-loop).
+identically on beta3 and beta4. Inline writes and flushes are synchronous on
+the run loop, so a slow destination can delay stream reads, timeouts, and
+cancellation; `BoundedDelivery` moves echoed writes and flushes to a worker, as
+[Keep blocking writes off the run loop](#keep-blocking-writes-off-the-run-loop)
+explains. Echo also truncates each mirrored line at `max_echo_line_bytes` (64
+KiB by default), whereas inherited descriptors pass arbitrarily long lines
+intact. See [Capture and echo](#capture-and-echo).
 
 Process-group policy is separate from stdio. The default
 `ProcessGroupPolicy.INHERIT` keeps the child in the caller's group and session,
@@ -1995,7 +2003,9 @@ caller is in the foreground group. `ProcessGroupPolicy.OWN_GROUP` gives the run
 descendant reclamation on POSIX but starts a new session, so the child does not
 inherit the controlling terminal and terminal signals no longer reach it.
 Inherited descriptors still reach the caller's terminal under `OWN_GROUP`; the
-loss is the terminal's signal path. See
+loss is the terminal's signal path. On Windows, `OWN_GROUP` raises `ValueError`
+at spawn because POSIX process groups do not exist, leaving `INHERIT` as the
+only policy. See
 [Choose between descendant reclamation and the terminal](#choose-between-descendant-reclamation-and-the-terminal).
 
 <!-- tested-example: plumbum-foreground-stdio -->
@@ -2118,11 +2128,15 @@ Those are separate decisions: the allowlist authorizes the logical `Program`
 before a binding is resolved, and the binding never widens the allowlist. A
 binding that names an explicit path is never looked up on `PATH`, including a
 relative `./tool` anchored at `ExecutionContext.cwd`; a bare name such as
-`tool` is an intentional platform lookup. A resolver runs once per execution at
-spawn time and a registration, resolver, or launch failure is reported at the
-stage where it happens. Catalogue membership and executable binding are policy
-and selection, not authentication: neither proves who wrote a file on `PATH`,
-and the filesystem can change between resolution and launch. See:
+`tool` is an intentional platform lookup. Where a bare name is located without
+an explicit `cwd` follows the platform's own `PATH` search rules and executable
+extensions, while supplying `ExecutionContext.cwd` anchors a bare name under
+that directory rather than leaving it to `PATH`. A resolver runs once per
+execution at spawn time and a registration, resolver, or launch failure is
+reported at the stage where it happens. Catalogue membership and executable
+binding are policy and selection, not authentication: neither proves who wrote
+a file on `PATH`, and the filesystem can change between resolution and launch.
+See:
 
 - [Two enforcement points](#two-enforcement-points)
 - [the executable-binding reference](#bind-a-catalogued-program-to-a-specific-executable)
@@ -2191,6 +2205,16 @@ with tempfile.TemporaryDirectory() as scratch:
         )
     assert result.resolved_path == str(local)
     assert (result.stdout or "").strip() == str(local)
+
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, local),
+    ):
+        absolute_result = tool().run_sync(
+            context=ExecutionContext(cwd=root, env={"PATH": path_env})
+        )
+    assert absolute_result.resolved_path == str(local)
+    assert (absolute_result.stdout or "").strip() == str(local)
 
     with (
         scoped(ScopeConfig(allowlist=frozenset())),
@@ -2263,7 +2287,8 @@ with tempfile.TemporaryDirectory() as scratch:
 ```
 
 The explicit path runs the working-directory file even though a decoy with the
-same name comes first on `PATH`; deleting that file fails closed with
+same name comes first on `PATH`; the absolute binding runs that same resolved
+file from a different `cwd`; deleting the file fails closed with
 `FileNotFoundError` rather than falling back to the decoy. A scope whose
 allowlist omits the program refuses it with `ForbiddenProgramError` even while
 a binding is present, so a binding never widens the allowlist. A bare bound
@@ -2290,16 +2315,18 @@ exceptions. See
 and [Timeouts](#timeouts).
 
 A configured timeout is one execution deadline for waiting, reading the child's
-streams, and settling the run where the route supports it. Expiry can exceed
-the budget only by the documented cleanup allowances: `cancel_grace` before
-forced termination, a bounded end-of-file window for readers, and the
-settlement wait for a forcibly killed owned group. A timeout does not cancel a
-blocking spill write or a destination that ignores the grace, and under
-`ProcessGroupPolicy.INHERIT` a descendant that inherited the pipes can outlive
-the run. Treat the deadline as a bound on the managed work and report the
-cleanup allowances rather than promising an exact wall-clock stop. The beta4
-timeout documentation reconciles the remaining settlement wording with
-[#821](https://github.com/leynos/cuprum/issues/821) and
+streams, and settling the run where the route supports it. A direct run
+measures that budget from before the child is spawned, while a pipeline starts
+it when output collection begins. Expiry can exceed the budget only by the
+documented cleanup allowances: `cancel_grace` before forced termination, a
+bounded end-of-file window for readers, and the settlement wait for a forcibly
+killed owned group. A timeout does not cancel a synchronous inline sink write,
+a shielded spill write already handed to a worker, or a destination that
+ignores the delivery grace, and under `ProcessGroupPolicy.INHERIT` a descendant
+that inherited the pipes can outlive the run. Treat the deadline as a bound on
+the managed work and report the cleanup allowances rather than promising an
+exact wall-clock stop. The beta4 timeout documentation reconciles the remaining
+settlement wording with [#821](https://github.com/leynos/cuprum/issues/821) and
 [#836](https://github.com/leynos/cuprum/issues/836).
 
 <!-- tested-example: plumbum-nonzero-and-failures -->
@@ -2349,6 +2376,28 @@ except RuntimeError as exc:
     assert "2" in str(exc)
 else:
     raise AssertionError("an undocumented exit status must be classified as an error")
+
+
+def classify_probe(result: CommandResult) -> str:
+    """Interpret this capability probe's status before reading its payload."""
+    if result.exit_code == 0:
+        payload = json.loads(result.require_captured().stdout)
+        return f"available:{payload['version']}"
+    if result.exit_code == 1:
+        return "unavailable"
+    return f"error:{result.exit_code}:{(result.stderr or '').strip()}"
+
+
+ready_probe = python(
+    "-c", "import json; print(json.dumps({'version': '1.2'}))"
+).run_sync()
+unavailable_probe = python("-c", "import sys; sys.exit(1)").run_sync()
+failed_probe = python(
+    "-c", "import sys; print('probe failed', file=sys.stderr); sys.exit(2)"
+).run_sync()
+assert classify_probe(ready_probe) == "available:1.2"
+assert classify_probe(unavailable_probe) == "unavailable"
+assert classify_probe(failed_probe) == "error:2:probe failed"
 
 parse_command = python("-c", "print('not-json')").run_sync()
 try:
@@ -2400,16 +2449,19 @@ else:
 ```
 
 The completed non-zero results remain data until the caller's classifier maps
-exit status `1` to "different" and rejects `2`. The missing and unusable
-binaries never reach that classifier: they fail at launch with
-`FileNotFoundError` and `PermissionError`. The slow child raises
-`TimeoutExpired` carrying only the partial output that reached the parent, so
-the application can still report diagnostics without treating the timeout as an
-ordinary exit. The deadline is one budget for the run; capture and cleanup can
-take up to the documented allowances after it expires, and an abandoned
-blocking write or a descendant that left the process group is outside the
-guarantee. Set `ExecutionContext.cancel_grace` to adjust the wait between
-termination and forced kill.
+exit status `1` to "different" and rejects `2`. The capability probe applies
+the same rule before reading a payload: status `0` permits JSON interpretation,
+status `1` is the tool's declared unavailable outcome, and any other status is
+reported as a diagnostic rather than parsed. The missing and unusable binaries
+never reach a classifier: they fail at launch with `FileNotFoundError` and
+`PermissionError`. The slow child raises `TimeoutExpired` carrying only the
+partial output that reached the parent, so the application can still report
+diagnostics without treating the timeout as an ordinary exit. The deadline is
+one budget for the run; capture and cleanup can take up to the documented
+allowances after it expires, and an abandoned blocking write or a descendant
+that left the process group is outside the guarantee. Set
+`ExecutionContext.cancel_grace` to adjust the wait between termination and
+forced kill.
 
 #### Complete and bounded capture
 
@@ -2421,11 +2473,27 @@ Every captured stream has a `CapturedStream` record stating its policy, total
 bytes, dropped bytes, storage, path, ownership, and storage failure. A bounded
 capture is still present inline, so `result.streams.stdout.require_value()`
 succeeds even when the payload is truncated; that method proves presence, not
-completeness. Check the record's `policy`, `truncated`, `storage`, and
-`storage_failed` fields before parsing machine-readable data. A complete empty
-stream is present as `""`; an uncaptured or spilled text stream has
+completeness. Check the record's `truncated` and `storage_failed` fields and
+the inline payload before parsing machine-readable data. A complete empty
+stream is present as `""` or `b""`; an uncaptured stream or a text spill has
 `value is None`, which `require_value()` rejects rather than reporting an empty
-string. See:
+string.
+
+The retention checks confirm what the policy kept; they do not prove that the
+drain reached end-of-file. A drain stopped early can finalize a prefix with the
+same `truncated=False` and `storage_failed=False` record as a completed drain.
+The examples below confine their complete-data claim to controlled Python
+children that write a known payload and close stdout when they exit, so their
+drains reach EOF. For a child that may leave descendants holding the inherited
+pipe open, watch the public lifecycle diagnostics: `capture_eof_grace_expired`
+reports a capturing drain that exhausted its fixed 0.25 s EOF grace with
+readers pending, `teardown_error` with `operation="drain"` reports cleanup
+failure, and a single-command consumer that stops cancelled before end of
+stream raises `ConsumerCancelledError`. See
+[Structured execution events](#structured-execution-events) and
+[Aggregate Python stream-operation events](#aggregate-python-stream-operation-events),
+whose `StreamOperationEvent.outcome` distinguishes an `eof` drain from
+`cancelled` or `failed`. See also:
 
 - [Capture policies](#capture-policies)
 - [Bounded capture](#bounded-capture)
@@ -2440,11 +2508,11 @@ With the default `keep_file=False` the run removes the file before returning;
 `record.owned` is `True` and the path remains only as metadata. With
 `keep_file=True` the file survives, `record.owned` is `False`, and the caller
 must read it with `record.read_text()` before removing it. In byte mode
-(`run_bytes_sync()`), Cuprum reads a spill back into the payload and still
-cleans up the file under the default policy. A failed spill leaves
-`storage_failed=True`; that flag rejects the payload as evidence of complete
-storage even when the bytes are still in memory. See
-[File-backed capture](#file-backed-capture).
+(`run_bytes_sync()`), Cuprum reads a spill back into the payload at a memory
+cost proportional to the stream and still cleans up the file under the default
+policy. A failed spill leaves `storage_failed=True`; that flag rejects the
+payload as evidence of complete storage even when the bytes are still in
+memory. See [File-backed capture](#file-backed-capture).
 
 <!-- tested-example: plumbum-complete-vs-truncated -->
 
@@ -2456,6 +2524,7 @@ from pathlib import Path
 
 from cuprum import (
     BoundedCapture,
+    BytesCommandResult,
     CommandResult,
     FileBackedCapture,
     HeadBoundedCapture,
@@ -2468,27 +2537,52 @@ from cuprum import (
 catalogue = ProgramCatalogue.from_programs(sys.executable, name="plumbum-capture")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 long_document = json.dumps({"items": list(range(20))})
+ready_document = '{"status": "ready"}'
+ready_size = len(ready_document.encode("utf-8"))
+head_source = ready_document + '{"ignored": true}'
+tail_source = "ignored prefix\n" + ready_document
+head_bytes_source = head_source.encode("utf-8")
+tail_bytes_source = tail_source.encode("utf-8")
 
 
 def parse_json_stdout(result: CommandResult) -> object:
-    """Parse stdout only when retention is complete and inline."""
+    """Parse text stdout only when retention is complete and inline."""
     view = result.streams.stdout
     record = view.capture
     if record is None:
-        raise ValueError("stdout was not captured")
+        raise ValueError("stdout has no capture metadata")
     if record.storage_failed:
         raise ValueError("capture storage failed")
-    if record.truncated or record.policy != "full":
-        raise ValueError("stdout capture is not complete")
+    if record.truncated:
+        raise ValueError("stdout capture is truncated")
     if view.value is None:
-        raise ValueError("stdout has no inline payload")
+        raise ValueError("stdout payload is absent")
     try:
         return json.loads(view.value)
     except json.JSONDecodeError as exc:
         raise ValueError(f"stdout was not JSON: {exc.msg}") from exc
 
 
-machine = python("-c", f"print({json.dumps({'status': 'ready'})!r})").run_sync(
+def parse_json_bytes_stdout(result: BytesCommandResult) -> object:
+    """Parse byte stdout only when retention is complete and inline."""
+    view = result.streams.stdout
+    record = view.capture
+    if record is None:
+        raise ValueError("stdout has no capture metadata")
+    if record.storage_failed:
+        raise ValueError("capture storage failed")
+    if record.truncated:
+        raise ValueError("stdout capture is truncated")
+    payload = view.value
+    if payload is None:
+        raise ValueError("stdout payload is absent")
+    try:
+        return json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"stdout was not UTF-8 JSON: {exc}") from exc
+
+
+machine = python("-c", f"import sys; sys.stdout.write({ready_document!r})").run_sync(
     output=RunOutputOptions(capture_stdout=True, capture_stderr=False)
 )
 assert machine.ok
@@ -2497,42 +2591,82 @@ assert machine.streams.stdout.capture.policy == "full"
 assert machine.streams.stdout.capture.truncated is False
 assert parse_json_stdout(machine) == {"status": "ready"}
 
-writer = python("-c", f"import sys; sys.stdout.write({long_document!r})")
-
-head = writer.run_sync(
+diagnostic_tail = "diagnostic tail\n"
+noisy_stderr = "diagnostic head\n" + ("x" * 80) + "\n" + diagnostic_tail
+mixed = python(
+    "-c",
+    f"import sys; sys.stdout.write({ready_document!r}); "
+    f"sys.stderr.write({noisy_stderr!r})",
+).run_sync(
     output=RunOutputOptions(
-        capture_stdout=HeadBoundedCapture(max_bytes=8), capture_stderr=False
+        capture_stdout=True,
+        capture_stderr=BoundedCapture(max_bytes=len(diagnostic_tail.encode())),
     )
 )
-assert head.stdout == '{"items"'
-assert head.streams.stdout.require_value() == '{"items"'
+assert parse_json_stdout(mixed) == {"status": "ready"}
+stderr_view = mixed.streams.stderr
+assert stderr_view.capture is not None
+assert stderr_view.capture.policy == "bounded"
+assert stderr_view.capture.truncated is True
+assert stderr_view.capture.dropped_bytes > 0
+assert stderr_view.require_value() == diagnostic_tail
+
+complete_bounded = python(
+    "-c", f"import sys; sys.stdout.write({ready_document!r})"
+).run_sync(
+    output=RunOutputOptions(
+        capture_stdout=BoundedCapture(max_bytes=ready_size), capture_stderr=False
+    )
+)
+bounded_record = complete_bounded.streams.stdout.capture
+assert bounded_record is not None
+assert bounded_record.policy == "bounded"
+assert bounded_record.truncated is False
+assert parse_json_stdout(complete_bounded) == {"status": "ready"}
+
+# The retained head is itself valid JSON; only retention metadata rejects it.
+head_writer = python("-c", f"import sys; sys.stdout.write({head_source!r})")
+head = head_writer.run_sync(
+    output=RunOutputOptions(
+        capture_stdout=HeadBoundedCapture(max_bytes=ready_size), capture_stderr=False
+    )
+)
+assert head.stdout == ready_document
+assert head.streams.stdout.require_value() == ready_document
 assert head.streams.stdout.capture is not None
 assert head.streams.stdout.capture.truncated is True
+assert json.loads(head.streams.stdout.require_value()) == {"status": "ready"}
 try:
     parse_json_stdout(head)
 except ValueError as exc:
-    assert "not complete" in str(exc)
+    assert "truncated" in str(exc)
 else:
-    raise AssertionError("a retained head must not be parsed as complete JSON")
+    raise AssertionError("a valid-looking retained head must not be parsed")
 
-tail = writer.run_sync(
+# The retained suffix is also valid JSON; only retention metadata rejects it.
+tail_writer = python("-c", f"import sys; sys.stdout.write({tail_source!r})")
+tail = tail_writer.run_sync(
     output=RunOutputOptions(
-        capture_stdout=BoundedCapture(max_bytes=8), capture_stderr=False
+        capture_stdout=BoundedCapture(max_bytes=ready_size), capture_stderr=False
     )
 )
-assert tail.stdout == long_document[-8:]
-assert tail.streams.stdout.require_value() == long_document[-8:]
+assert tail.stdout == ready_document
+assert tail.streams.stdout.require_value() == ready_document
+assert tail.streams.stdout.capture is not None
+assert tail.streams.stdout.capture.truncated is True
+assert json.loads(tail.streams.stdout.require_value()) == {"status": "ready"}
 try:
     parse_json_stdout(tail)
 except ValueError as exc:
-    assert "not complete" in str(exc)
+    assert "truncated" in str(exc)
 else:
-    raise AssertionError("a retained suffix must not be parsed as complete JSON")
+    raise AssertionError("a valid-looking retained suffix must not be parsed")
 
 empty = python("-c", "pass").run_sync(
     output=RunOutputOptions(capture_stdout=True, capture_stderr=False)
 )
 assert empty.streams.stdout.capture is not None
+assert empty.streams.stdout.capture.truncated is False
 assert empty.streams.stdout.value == ""
 assert empty.streams.stdout.require_value() == ""
 
@@ -2550,9 +2684,107 @@ else:
 try:
     parse_json_stdout(uncaptured)
 except ValueError as exc:
-    assert "not captured" in str(exc)
+    assert "no capture metadata" in str(exc)
 else:
     raise AssertionError("an uncaptured stream must be rejected before parsing")
+
+# Bounded byte-mode variant: check payload and record before decoding.
+ready_bytes = ready_document.encode("utf-8")
+complete_bytes = python(
+    "-c", f"import sys; sys.stdout.buffer.write({ready_bytes!r})"
+).run_bytes_sync(
+    output=RunOutputOptions(
+        capture_stdout=BoundedCapture(max_bytes=ready_size), capture_stderr=False
+    )
+)
+bytes_record = complete_bytes.streams.stdout.capture
+assert bytes_record is not None
+assert bytes_record.policy == "bounded"
+assert bytes_record.truncated is False
+assert complete_bytes.streams.stdout.require_value() == ready_bytes
+assert parse_json_bytes_stdout(complete_bytes) == {"status": "ready"}
+
+malformed = python(
+    "-c", "import sys; sys.stdout.buffer.write(b'not-json')"
+).run_bytes_sync(
+    output=RunOutputOptions(
+        capture_stdout=BoundedCapture(max_bytes=64), capture_stderr=False
+    )
+)
+assert malformed.streams.stdout.capture is not None
+assert malformed.streams.stdout.capture.truncated is False
+try:
+    parse_json_bytes_stdout(malformed)
+except ValueError as exc:
+    assert "not UTF-8 JSON" in str(exc)
+else:
+    raise AssertionError("malformed complete bytes must fail parsing")
+
+empty_bytes = python("-c", "pass").run_bytes_sync(
+    output=RunOutputOptions(
+        capture_stdout=BoundedCapture(max_bytes=8), capture_stderr=False
+    )
+)
+assert empty_bytes.streams.stdout.capture is not None
+assert empty_bytes.streams.stdout.capture.truncated is False
+assert empty_bytes.streams.stdout.value == b""
+assert empty_bytes.streams.stdout.require_value() == b""
+try:
+    parse_json_bytes_stdout(empty_bytes)
+except ValueError as exc:
+    assert "not UTF-8 JSON" in str(exc)
+else:
+    raise AssertionError("complete empty bytes are not JSON")
+
+uncaptured_bytes = python("-c", "print('ignored')").run_bytes_sync(
+    output=RunOutputOptions(capture_stdout=False, capture_stderr=False)
+)
+assert uncaptured_bytes.streams.stdout.capture is None
+assert uncaptured_bytes.streams.stdout.value is None
+try:
+    parse_json_bytes_stdout(uncaptured_bytes)
+except ValueError as exc:
+    assert "no capture metadata" in str(exc)
+else:
+    raise AssertionError("absent byte metadata must be rejected")
+
+head_bytes = python(
+    "-c", f"import sys; sys.stdout.buffer.write({head_bytes_source!r})"
+).run_bytes_sync(
+    output=RunOutputOptions(
+        capture_stdout=HeadBoundedCapture(max_bytes=ready_size), capture_stderr=False
+    )
+)
+assert head_bytes.stdout == ready_bytes
+assert head_bytes.streams.stdout.capture is not None
+assert head_bytes.streams.stdout.capture.truncated is True
+assert json.loads(head_bytes.streams.stdout.require_value()) == {"status": "ready"}
+try:
+    parse_json_bytes_stdout(head_bytes)
+except ValueError as exc:
+    assert "truncated" in str(exc)
+else:
+    raise AssertionError("a valid-looking truncated byte head must be rejected")
+
+tail_bytes = python(
+    "-c", f"import sys; sys.stdout.buffer.write({tail_bytes_source!r})"
+).run_bytes_sync(
+    output=RunOutputOptions(
+        capture_stdout=BoundedCapture(max_bytes=ready_size), capture_stderr=False
+    )
+)
+assert tail_bytes.stdout == ready_bytes
+assert tail_bytes.streams.stdout.capture is not None
+assert tail_bytes.streams.stdout.capture.truncated is True
+assert json.loads(tail_bytes.streams.stdout.require_value()) == {"status": "ready"}
+try:
+    parse_json_bytes_stdout(tail_bytes)
+except ValueError as exc:
+    assert "truncated" in str(exc)
+else:
+    raise AssertionError("a valid-looking truncated byte suffix must be rejected")
+
+writer = python("-c", f"import sys; sys.stdout.write({long_document!r})")
 
 with tempfile.TemporaryDirectory() as directory:
     blocked = Path(directory, "not-a-directory")
@@ -2575,6 +2807,24 @@ with tempfile.TemporaryDirectory() as directory:
     else:
         raise AssertionError("failed retention must be rejected before parsing")
 
+    failed_bytes = writer.run_bytes_sync(
+        output=RunOutputOptions(
+            capture_stdout=FileBackedCapture(
+                spill_threshold_bytes=8, directory=blocked
+            ),
+            capture_stderr=False,
+        )
+    )
+    assert failed_bytes.streams.stdout.capture is not None
+    assert failed_bytes.streams.stdout.capture.storage_failed is True
+    assert failed_bytes.streams.stdout.require_value() == long_document.encode()
+    try:
+        parse_json_bytes_stdout(failed_bytes)
+    except ValueError as exc:
+        assert "storage failed" in str(exc)
+    else:
+        raise AssertionError("failed byte retention must be rejected")
+
     kept = writer.run_sync(
         output=RunOutputOptions(
             capture_stdout=FileBackedCapture(
@@ -2592,7 +2842,7 @@ with tempfile.TemporaryDirectory() as directory:
     try:
         parse_json_stdout(kept)
     except ValueError as exc:
-        assert "not complete" in str(exc)
+        assert "payload is absent" in str(exc)
     else:
         raise AssertionError("a spilled text stream must not be parsed inline")
     kept_record.path.unlink()
@@ -2625,17 +2875,34 @@ with tempfile.TemporaryDirectory() as directory:
     assert byte_record.storage == "file"
     assert byte_record.owned is True
     assert not byte_record.path.exists()
+    assert parse_json_bytes_stdout(byte_run) == json.loads(long_document)
 ```
 
-The complete run parses only after its capture record says the policy is `full`
-and nothing was dropped. The bounded runs retain the documented prefix or
-suffix and still satisfy `require_value()`, which is why the parser guard
-checks the record before touching JSON. A full capture of empty output is `""`
-with a record; an uncaptured stream has no record and no value, so the two are
-distinguishable. A failed spill sets `storage_failed` and is rejected even if
-the complete text stayed in memory. A kept spill is the caller's file to read
-and delete, a default spill cleans itself up, and byte mode reads a spill back
-while still removing it under the default policy.
+The full and complete bounded text and byte runs parse only after their
+retention records show no truncation or storage failure and an inline payload.
+The mixed run keeps full stdout for the JSON parser while capturing noisy
+stderr independently as a bounded tail for diagnostics; that record reports
+truncation, and `require_value()` retrieves the tail only for the diagnostic,
+not as evidence of complete stderr. The head and tail runs retain valid JSON
+documents as their prefix or suffix and still satisfy `require_value()`, so the
+guards, not JSON syntax, reject them because `truncated` is `True`. Complete
+bounded bytes parse, malformed complete bytes fail decoding, and a complete
+empty byte stream is `b""` with a record rather than `None`; an uncaptured
+stream has no record or payload. A failed spill sets `storage_failed` and is
+rejected even if the complete payload stayed in memory. A kept spill is the
+caller's file to read and delete, a default spill cleans itself up and leaves
+the path only as metadata, and byte mode reads a spill back at memory cost
+proportional to the stream while still removing it under the default policy.
+
+Those checks confirm what the policy retained; they do not establish
+end-of-file for a producer with descendants that may keep the pipe open, or for
+a drain stopped early. The completeness claim in this recipe rests on its
+controlled children, which close stdout when they exit. For other commands,
+treat capture metadata as retention evidence and use the public lifecycle
+diagnostics linked above, notably `capture_eof_grace_expired` and
+`teardown_error` with `operation="drain"`, before trusting an untruncated
+record as a complete document. The aggregate stream-operation events linked
+above distinguish an `eof` drain from a `cancelled` or `failed` one.
 
 #### Testing a command with CmdMox
 

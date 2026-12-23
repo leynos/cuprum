@@ -187,6 +187,17 @@ candidate, and the guide states the beta4 default in prose.
   `EnvMode.REPLACE` invocation inside the scoped overlay so it proves an outer
   overlay is discarded, and assert `ForbiddenProgramError` when a scoped
   allowlist omits a programme that still has a binding.
+- [x] Repair the CodeRabbit ExecPlan assessment
+  `execplan-890-7da7b72-20261223-assess01`: qualify capture-retention metadata
+  as retention rather than EOF completion, add complete bounded and
+  valid-looking truncated byte-mode parser cases, and distinguish tested from
+  illustrative examples in the guide introduction.
+- [x] Close the remaining coding-plan recipe details before the repair push:
+  state that inline sinks can block and echo has line limits, assert an
+  absolute resolved binding across `cwd` with platform/cwd PATH wording, add
+  the capability-probe status classifier and the direct-run start boundary and
+  inline/shielded write limitation, and run full JSON stdout with an
+  independent bounded stderr tail diagnostic.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -299,29 +310,41 @@ Acceptance requires all of the following:
   the cwd, changes the observed values.
 - **Invariant V3 — stdout/stdin and delivery.** Inherited descriptors are
   distinguished from echo; supplied input is delivered; no-input sees EOF; an
-  explicit `delivery=None` keeps inline presentation. Evidence: child marker
-  output and captured/echo assertions. Non-vacuity: asserting captured text for
-  an inherited stream fails because it is `None`.
+  explicit `delivery=None` keeps inline presentation, and the prose explains
+  that inline sinks can block on the run loop and that echo truncates mirrored
+  lines at `max_echo_line_bytes` while inherited descriptors do not. Evidence:
+  child marker output and captured/echo assertions. Non-vacuity: asserting
+  captured text for an inherited stream fails because it is `None`.
 - **Invariant V4 — authorization and executable selection.** A narrow catalogue
   permits only its program; a scope can forbid it; an explicit bound path fails
-  closed when absent even if PATH holds a decoy; bare-name lookup is
-  intentional; registration, resolution, and launch failures are classified.
-  Evidence: real child outputs, `resolved_path`, recorded exception classes.
-  Non-vacuity: a PATH decoy makes a fallback visible as the wrong marker.
+  closed when absent even if PATH holds a decoy; an absolute resolved binding
+  runs the same file from a different `cwd`; bare-name lookup is intentional;
+  registration, resolution, and launch failures are classified; platform and
+  `cwd` differences in bare-name lookup are stated. Evidence: real child
+  outputs, `resolved_path`, recorded exception classes. Non-vacuity: a PATH
+  decoy makes a fallback visible as the wrong marker.
 - **Invariant V5 — result and failure semantics.** Non-zero exits return data;
-  missing/unusable binaries, timeout with partial output, and parse failures
-  remain distinct; `TimeoutExpired` carries only what arrived and the
-  documented cleanup allowance applies. Evidence: assertions over exit status,
-  exception classes, partial payload, and `json.loads` failure. Non-vacuity: a
-  wrong exit-code or parse expectation fails.
-- **Invariant V6 — complete versus bounded capture.** Full capture supports
-  JSON parsing; bounded head/tail records report truncation; the parser guard
-  rejects absent, truncated, and failed-retention payloads; `require_value()`
-  does not imply completeness; spill files are readable only under
-  `keep_file=True`, with ownership and byte-mode read-back checked. Evidence:
-  capture records, `read_text`, union payloads, and cleanup assertions.
-  Non-vacuity: parsing a bounded tail as complete JSON either fails the guard
-  or the JSON assertion.
+  a small capability probe maps `0`, declared `1`, and other statuses to domain
+  outcomes before payload interpretation; missing/unusable binaries, timeout
+  with partial output, and parse failures remain distinct; `TimeoutExpired`
+  carries only what arrived, the direct-run start boundary and cleanup
+  allowances apply, and inline or shielded writes are noted as outside the
+  deadline. Evidence: assertions over exit status, exception classes, partial
+  payload, probe outcomes, and `json.loads` failure. Non-vacuity: a wrong
+  exit-code or parse expectation fails.
+- **Invariant V6 — complete versus bounded capture.** Full and complete bounded
+  captures parse; bounded head/tail stdout records report truncation;
+  valid-looking truncated JSON prefixes and suffixes are rejected by
+  `truncated`; absent metadata or payload, complete empty `""`/`b""` versus
+  `None`, malformed complete data, and failed retention remain distinct;
+  `require_value()` is presence only; metadata checks are qualified as
+  retention rather than EOF, with the public lifecycle diagnostics linked; an
+  independent bounded stderr tail accompanies full stdout JSON for diagnostics;
+  spill files are readable only under `keep_file=True`, with ownership and
+  byte-mode read-back checked. Evidence: capture records, `read_text`, union
+  payloads, parser-negative assertions, and cleanup assertions. Non-vacuity: a
+  valid-looking truncated head/suffix would parse under `json.loads` if the
+  metadata guard were removed.
 - **Invariant V7 — CmdMox integration.** A real public command resolves the
   CmdMox PATH shim; the journal records expected argv, env, exit status, and
   ordered calls; public `ExecEvent` `plan` events carry the configured `cwd`
@@ -335,6 +358,10 @@ Acceptance requires all of the following:
   repository-owned Cuprum-to-CmdMox wiring through the real installed package.
 - **Axiom A2 — platform.** Full shell fixtures are POSIX-oriented; portable
   Python children carry core semantics, and platform limitations are stated.
+  The documentation-example gate was executed on Linux/POSIX; Windows CI jobs
+  (native extension boundary and wheel checks) do not execute these examples,
+  so Windows fixture replacement remains a documented limitation rather than a
+  verified route.
 
 Residual gap: published beta4 artefacts are not yet available, so PyPI
 qualification remains outstanding until release. Record the candidate SHA and
@@ -375,6 +402,20 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   Passing `PYTHONSAFEPATH=1` in the Cuprum invocation environments avoids the
   shadowing without changing CmdMox or weakening validation; the recipe and
   illustrative script now do so.
+- The CodeRabbit ExecPlan assessment
+  (`execplan-890-7da7b72-20261223-assess01`) found three in-scope omissions:
+  capture metadata was described as proving completeness without qualifying
+  EOF/early drain, the parser guard rejected complete bounded policies and its
+  invalid-JSON head/tail did not prove metadata rejection, and the guide
+  introduction claimed every Python example executes despite the illustrative
+  PEP 723 script. `CapturedStream` has no EOF flag; an early-stopped drain can
+  preserve a prefix with `truncated=False` and `storage_failed=False`, while
+  the public `capture_eof_grace_expired` and `teardown_error` lifecycle events
+  (and `StreamOperationEvent.outcome`) report early drain termination. The
+  recipe now checks retention metadata while confining complete-data claims to
+  controlled producers that close stdout, and the byte-mode cases cover
+  complete, malformed, empty, valid-looking truncated, and failed-retention
+  data.
 
 ## Decision log
 
@@ -412,6 +453,21 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   `ForbiddenProgramError` assertion under a scope with an empty allowlist, so
   the recipe's claims about discarding outer overlays and binding never
   widening the allowlist are proved rather than asserted vacuously.
+- Treat `CapturedStream` metadata as retention evidence rather than EOF proof:
+  accept any inline capture whose record reports no truncation or storage
+  failure (including complete bounded captures), reject valid-looking truncated
+  head/tail slices before parsing, and limit the complete-data claim to
+  controlled children that close stdout. Point arbitrary descendants at the
+  public lifecycle diagnostics (`capture_eof_grace_expired`, drain
+  `teardown_error`, and aggregate stream-operation outcomes).
+- State the guide's test-coverage contract as `tested-example` fences execute
+  and `illustrative-example` fences are published for reading, matching the
+  migration guide and the PEP 723 CmdMox example.
+- Keep the bounded diagnostic example independent of the machine-readable
+  stream: full-capture stdout stays complete for JSON parsing, while stderr
+  alone uses a bounded tail and reports truncation. Add the absolute binding
+  run and capability-probe classification so the coding-plan details are
+  exercised, not only described in linked reference sections.
 
 ## Outcomes & retrospective
 
@@ -431,8 +487,15 @@ events use `ExecEvent`. Draft PR
 found the CPython 3.12 CmdMox shim shadowing documented in
 `Surprises & Discoveries`, and the `PYTHONSAFEPATH=1` repair, public-event
 `cwd` assertions, and fence type annotations have been validated locally. The
-published beta4 artefact qualification remains outstanding until beta4 is
-released.
+CodeRabbit ExecPlan assessment repair updated the capture recipe and guide
+introduction; after that change the focused Plumbum example run passed
+`6 passed, 119 deselected`, extracted fences passed `ty check`, and
+`make check-fmt`, `make markdownlint` (0 issues, including spelling),
+`make nixie`, and `make typecheck` exited 0. Windows execution of the
+documentation-example gate remains an unverified platform limit; Windows CI
+jobs exercise extension boundaries and wheels rather than these shell-fixture
+recipes. The published beta4 artefact qualification remains outstanding until
+beta4 is released.
 
 ## Verification commands and expected output
 
