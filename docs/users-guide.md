@@ -36,6 +36,7 @@ Or jump straight to a task:
 
 - **Run a first command:** [Run a command](#run-a-command).
 - **Replace `subprocess` calls:** [Migrate a caller](#migrate-a-caller).
+- **Migrate from Plumbum:** [Migrate from Plumbum](#migrate-from-plumbum).
 - **Upgrade from Cuprum 0.1 or a 0.2.0 beta:** the
   [0.2.0 migration guide](v0-2-0-migration-guide.md).
 - **Make a script dependable:** [handle failure](#handle-failure),
@@ -1806,6 +1807,1059 @@ Keep flags positional unless the tool accepts `--name=value`; see
 [Build arguments deliberately](#build-arguments-deliberately). Applications
 upgrading from Cuprum 0.1 should also read the
 [0.2.0 migration guide](v0-2-0-migration-guide.md).
+
+### Migrate from Plumbum
+
+Plumbum's `local` command table and modifier contexts are concise, but they
+carry application policy in call shapes: `local.env(...)` and `local.cwd(...)`
+modify process-wide state, `local[...]` composes commands, and non-zero exits
+raise exceptions. Cuprum uses a different shape. Declare each program as a
+`Program`, approve it in a `ProgramCatalogue`, build a command with
+`sh.make()`, and pass every execution setting through `ExecutionContext` and
+`RunOutputOptions`. The six recipes below map those Plumbum patterns to native
+Cuprum equivalents; each has an executed `tested-example` block, and the CmdMox
+recipe adds one illustrative PEP 723 script.
+
+The recipes use the public typed exports from `cuprum`, `cuprum.context`, and
+`cuprum.executable_binding`; the sections they link give the full reference
+rather than repeating it here. No recipe introduces a `local`, `FG`, `run_cmd`,
+or `subprocess.run` compatibility facade, shell-string translation, or v0.3.0
+typed-output API. Where `Plumbum` raises on a non-zero exit, Cuprum returns a
+`CommandResult` and leaves the success policy to the caller; where Plumbum
+implicitly composes commands with `|`, Cuprum's native
+[pipeline](#connect-a-pipeline) uses typed `SafeCmd` stages and never a shell
+string. The examples use POSIX shell fixtures and descriptor redirection; on
+Windows, replace shell fixtures with Python child programs, and note that
+`StdioTarget.path()` and `StdioTarget.fd()` are unavailable while `pipe()` and
+`inherit()` remain portable.
+
+#### Environment and working directory
+
+Plumbum's `local.env(...)` and `local.cwd(...)` contexts mutate the current
+process while active, and `local.env` can replace or unset variables without
+saying which policy applies. Cuprum keeps the parent process untouched:
+`ExecutionContext(cwd=...)` names the child's directory and
+`ExecutionContext(env=..., env_mode=...)` composes the child's environment.
+`EnvMode.OVERLAY` is the default and layers the supplied mapping, `UNSET`
+removes a name from the composed environment, and `EnvMode.REPLACE` starts from
+an empty environment and discards outer overlays. A `scoped()` overlay applies
+to runs made inside that scope and composes with the live parent environment at
+spawn, so independent invocations do not share process-global state. Prefer an
+absolute program path when using `REPLACE` with a minimal environment, because
+a missing `PATH` also affects executable lookup; state the `PATH` explicitly
+when the child needs one or the bound program is a bare name. See
+[Choose how a child environment is composed](#choose-how-a-child-environment-is-composed).
+
+<!-- tested-example: plumbum-environment-and-cwd -->
+
+```python
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, ScopeConfig, scoped, sh
+from cuprum.context import EnvMode, UNSET
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="plumbum-env")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+show = (
+    "-c",
+    (
+        "import json, os; print(json.dumps({"
+        "'cwd': os.getcwd(), "
+        "'token': os.getenv('CUPRUM_TOKEN'), "
+        "'child': os.getenv('CUPRUM_CHILD'), "
+        "'scoped': os.getenv('CUPRUM_SCOPED'), "
+        "'live': os.getenv('CUPRUM_LIVE'), "
+        "'path': os.getenv('PATH')}, sort_keys=True))"
+    ),
+)
+
+missing = object()
+saved_token = os.environ.get("CUPRUM_TOKEN", missing)
+saved_live = os.environ.get("CUPRUM_LIVE", missing)
+parent_cwd = os.getcwd()
+with tempfile.TemporaryDirectory() as scratch:
+    first = Path(scratch, "first")
+    second = Path(scratch, "second")
+    first.mkdir()
+    second.mkdir()
+    controlled_path = os.pathsep.join([str(first), str(second)])
+    os.environ["CUPRUM_TOKEN"] = "synthetic-secret"
+    try:
+        with scoped(
+            ScopeConfig(
+                env_overlay={"CUPRUM_SCOPED": "from-scope"},
+                env_mode=EnvMode.OVERLAY,
+            )
+        ):
+            os.environ["CUPRUM_LIVE"] = "live-value"
+            first_result = python(*show).run_sync(
+                context=ExecutionContext(cwd=first, env={"CUPRUM_CHILD": "first"})
+            )
+            second_result = python(*show).run_sync(
+                context=ExecutionContext(cwd=second, env={"CUPRUM_CHILD": "second"})
+            )
+        first_seen = json.loads(first_result.stdout)
+        second_seen = json.loads(second_result.stdout)
+        assert Path(first_seen["cwd"]) == first
+        assert Path(second_seen["cwd"]) == second
+        assert (first_seen["child"], second_seen["child"]) == ("first", "second")
+        assert first_seen["scoped"] == "from-scope"
+        assert first_seen["live"] == "live-value"
+        assert first_seen["token"] == "synthetic-secret"
+
+        redacted = python(*show).run_sync(
+            context=ExecutionContext(env={"CUPRUM_TOKEN": UNSET})
+        )
+        assert json.loads(redacted.stdout)["token"] is None
+        assert os.environ["CUPRUM_TOKEN"] == "synthetic-secret"
+
+        isolated = python(*show).run_sync(
+            context=ExecutionContext(
+                env={"PATH": controlled_path, "CUPRUM_CHILD": "isolated"},
+                env_mode=EnvMode.REPLACE,
+            )
+        )
+        seen = json.loads(isolated.stdout)
+        assert seen["token"] is None and seen["scoped"] is None and seen["live"] is None
+        assert seen["child"] == "isolated"
+        assert seen["path"] == controlled_path
+        assert os.getcwd() == parent_cwd
+    finally:
+        if saved_token is missing:
+            os.environ.pop("CUPRUM_TOKEN", None)
+        else:
+            os.environ["CUPRUM_TOKEN"] = saved_token
+        if saved_live is missing:
+            os.environ.pop("CUPRUM_LIVE", None)
+        else:
+            os.environ["CUPRUM_LIVE"] = saved_live
+```
+
+The two invocations observe different directories and child values, while the
+parent directory and `CUPRUM_TOKEN` remain unchanged. `REPLACE` keeps the
+parent credential, the live environment variable, and the outer scope overlay
+out of the isolated child; `UNSET` removes a variable for one run without
+touching the parent.
+
+#### Foreground commands and standard streams
+
+Plumbum distinguishes a captured command from a foreground command, and its
+`FG` helper presents output while keeping the child attached to the terminal.
+In Cuprum,
+`RunOutputOptions(capture=False, stdout=StdioTarget.inherit(),
+stderr=StdioTarget.inherit())`
+hands the child's descriptors directly to the parent's descriptors; those
+streams arrive intact and `result.stdout` and `result.stderr` are `None`.
+Capture plus `echo=True` is different: it reads through a pipe, keeps the
+captured text, and mirrors lines through the parent's sinks. Do not treat echo
+as a replacement for inherited stdio, and do not treat inherited stdio as a way
+to deliver caller-supplied input.
+
+A run with no `stdin=` source and no explicit `stdin` target gives the child
+`/dev/null`, which reads end-of-file immediately. Supply input with
+`stdin=StdinInput(...)` or `StdinStream(...)`, or select
+`RunOutputOptions(stdin=StdioTarget.inherit())` to give the child the parent's
+own descriptor. See
+[Send a stream to a file or the parent](#send-a-stream-to-a-file-or-the-parent)
+and
+[A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file).
+
+Presentation is bounded and potentially lossy. In beta4, omitting
+`RunOutputOptions.delivery` selects a `BoundedDelivery` with a 256 KiB queue
+and a 50 ms settlement allowance, as required by
+[#826](https://github.com/leynos/cuprum/issues/826): echoed output is mirrored
+off the run loop, a saturated queue drops presentation and records a `DROPPED`
+relay fallback, and capture and the child's exit status are unchanged. Explicit
+`delivery=None` keeps synchronous inline echo and immediate sink errors;
+`delivery=BoundedDelivery(...)` selects an explicit bound, and a separately
+constructed `BoundedDelivery` without `drain_grace_s` uses the 250 ms library
+default. On beta3, omitting `delivery` still keeps synchronous inline echo.
+This recipe passes `delivery=None` for the inline example so it runs
+identically on beta3 and beta4. See [Capture and echo](#capture-and-echo) and
+[Keep blocking writes off the run loop](#keep-blocking-writes-off-the-run-loop).
+
+Process-group policy is separate from stdio. The default
+`ProcessGroupPolicy.INHERIT` keeps the child in the caller's group and session,
+so a foreground child remains reachable by terminal-generated signals when the
+caller is in the foreground group. `ProcessGroupPolicy.OWN_GROUP` gives the run
+descendant reclamation on POSIX but starts a new session, so the child does not
+inherit the controlling terminal and terminal signals no longer reach it.
+Inherited descriptors still reach the caller's terminal under `OWN_GROUP`; the
+loss is the terminal's signal path. See
+[Choose between descendant reclamation and the terminal](#choose-between-descendant-reclamation-and-the-terminal).
+
+<!-- tested-example: plumbum-foreground-stdio -->
+
+```python
+import io
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    BoundedDelivery,
+    EchoErrorCategory,
+    ExecutionContext,
+    ProcessGroupPolicy,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    StdioTarget,
+    StdinInput,
+    sh,
+)
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="plumbum-stdio")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+
+with tempfile.TemporaryDirectory() as directory:
+    out_path = Path(directory, "stdout.txt")
+    err_path = Path(directory, "stderr.txt")
+    saved_out = os.dup(1)
+    saved_err = os.dup(2)
+    try:
+        with (
+            out_path.open("w", encoding="utf-8") as out_file,
+            err_path.open("w", encoding="utf-8") as err_file,
+        ):
+            os.dup2(out_file.fileno(), 1)
+            os.dup2(err_file.fileno(), 2)
+            inherited = python(
+                "-c",
+                "import sys; print('direct out'); print('direct err', file=sys.stderr)",
+            ).run_sync(
+                output=RunOutputOptions(
+                    capture=False,
+                    echo=False,
+                    stdout=StdioTarget.inherit(),
+                    stderr=StdioTarget.inherit(),
+                )
+            )
+    finally:
+        os.dup2(saved_out, 1)
+        os.dup2(saved_err, 2)
+        os.close(saved_out)
+        os.close(saved_err)
+    assert inherited.stdout is None and inherited.stderr is None
+    assert out_path.read_text(encoding="utf-8") == "direct out\n"
+    assert err_path.read_text(encoding="utf-8") == "direct err\n"
+
+out_sink = io.StringIO()
+err_sink = io.StringIO()
+captured = python(
+    "-c", "import sys; print('captured out'); print('captured err', file=sys.stderr)"
+).run_sync(
+    output=RunOutputOptions(capture=True, echo=True, delivery=None),
+    context=ExecutionContext(stdout_sink=out_sink, stderr_sink=err_sink),
+)
+assert captured.stdout == "captured out\n" and captured.stderr == "captured err\n"
+assert out_sink.getvalue() == "captured out\n"
+assert err_sink.getvalue() == "captured err\n"
+
+sink = io.StringIO()
+bounded = python("-c", "print('bounded presentation')").run_sync(
+    output=RunOutputOptions(
+        capture=True,
+        echo=True,
+        echo_stderr=False,
+        delivery=BoundedDelivery(max_queued_bytes=1, drain_grace_s=0.5),
+    ),
+    context=ExecutionContext(stdout_sink=sink),
+)
+assert bounded.stdout == "bounded presentation\n"
+assert bounded.relay_fallbacks[0].error_category is EchoErrorCategory.DROPPED
+assert sink.getvalue() == ""
+
+reader = python("-c", "import sys; print(repr(sys.stdin.read()))")
+assert reader.run_sync().stdout == "''\n"
+assert reader.run_sync(stdin=StdinInput(text="from StdinInput")).stdout == (
+    "'from StdinInput'\n"
+)
+
+assert ExecutionContext().process_group is ProcessGroupPolicy.INHERIT
+assert (
+    ExecutionContext(process_group=ProcessGroupPolicy.OWN_GROUP).process_group
+    is ProcessGroupPolicy.OWN_GROUP
+)
+if os.name == "posix":
+    session_probe = python("-c", "import os; print(os.getsid(0) == os.getpid())")
+    assert session_probe.run_sync().stdout == "False\n"
+    assert (
+        session_probe.run_sync(
+            context=ExecutionContext(process_group=ProcessGroupPolicy.OWN_GROUP)
+        ).stdout
+        == "True\n"
+    )
+```
+
+The inherited run leaves the parent's redirected descriptor files containing
+the child's exact output and reports no captured text; the echo run reports
+both the captured text and the mirrored lines; the bounded run keeps its
+complete capture while reporting that its presentation was dropped. Supplied
+input and the default end-of-file are observable separately, and the session
+probe is skipped where POSIX session identifiers do not exist.
+
+#### Catalogue membership, executable binding, and resolution failures
+
+A `ProgramCatalogue` controls which logical programs a builder may name, while
+a scoped `bind_executable()` chooses the file a permitted program executes.
+Those are separate decisions: the allowlist authorizes the logical `Program`
+before a binding is resolved, and the binding never widens the allowlist. A
+binding that names an explicit path is never looked up on `PATH`, including a
+relative `./tool` anchored at `ExecutionContext.cwd`; a bare name such as
+`tool` is an intentional platform lookup. A resolver runs once per execution at
+spawn time and a registration, resolver, or launch failure is reported at the
+stage where it happens. Catalogue membership and executable binding are policy
+and selection, not authentication: neither proves who wrote a file on `PATH`,
+and the filesystem can change between resolution and launch. See:
+
+- [Two enforcement points](#two-enforcement-points)
+- [the executable-binding reference](#bind-a-catalogued-program-to-a-specific-executable)
+- [Apply a policy](#apply-a-policy)
+
+<!-- tested-example: plumbum-catalogue-and-binding -->
+
+```python
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    ExecutableResolutionError,
+    ExecutionContext,
+    InvalidExecutableBindingError,
+    Program,
+    ProgramCatalogue,
+    ScopeConfig,
+    UnknownProgramError,
+    bind_executable,
+    scoped,
+    sh,
+)
+from cuprum.executable_binding import PathBindingRejection
+
+TOOL = Program("review-tool")
+catalogue = ProgramCatalogue.from_programs(TOOL, name="plumbum-binding")
+
+
+def write_tool(directory: Path) -> Path:
+    """Create an executable that prints its invoked path."""
+    tool = directory / "review-tool"
+    tool.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\"\n", encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+    return tool
+
+
+try:
+    sh.make(Program("unlisted-tool"), catalogue=catalogue)
+except UnknownProgramError:
+    pass
+else:
+    raise AssertionError("a program outside the catalogue must be refused")
+
+with tempfile.TemporaryDirectory() as scratch:
+    root = Path(scratch)
+    work = root / "work"
+    pathdir = root / "path"
+    work.mkdir()
+    pathdir.mkdir()
+    local = write_tool(work)
+    decoy = write_tool(pathdir)
+    tool = sh.make(TOOL, catalogue=catalogue)
+    path_env = os.pathsep.join([str(pathdir), os.environ.get("PATH", "")])
+
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, "./review-tool", allow_relative=True),
+    ):
+        result = tool().run_sync(
+            context=ExecutionContext(cwd=work, env={"PATH": path_env})
+        )
+    assert result.resolved_path == str(local)
+    assert (result.stdout or "").strip() == str(local)
+
+    local.unlink()
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, "./review-tool", allow_relative=True),
+    ):
+        try:
+            tool().run_sync(context=ExecutionContext(cwd=work, env={"PATH": path_env}))
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError("an absent explicit path must not fall back to PATH")
+    assert decoy.exists()
+
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, "review-tool", allow_relative=True),
+    ):
+        path_result = tool().run_sync(context=ExecutionContext(env={"PATH": path_env}))
+    assert path_result.resolved_path == "review-tool"
+    assert (path_result.stdout or "").strip() == str(decoy)
+
+    try:
+        bind_executable(TOOL, "bin/review-tool")
+    except InvalidExecutableBindingError as exc:
+        assert exc.reason is PathBindingRejection.NOT_ABSOLUTE
+        assert exc.path == "bin/review-tool"
+    else:
+        raise AssertionError("a relative binding needs allow_relative=True")
+
+    def missing_tool() -> str:
+        msg = "the toolchain is not installed"
+        raise FileNotFoundError(msg)
+
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, missing_tool),
+    ):
+        try:
+            tool().run_sync()
+        except ExecutableResolutionError as exc:
+            assert exc.program == TOOL
+            assert isinstance(exc.__cause__, FileNotFoundError)
+        else:
+            raise AssertionError("a failing resolver must be classified")
+
+    directory = root / "directory-tool"
+    directory.mkdir()
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, directory),
+    ):
+        try:
+            tool().run_sync()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("an unusable explicit target must fail at launch")
+```
+
+The explicit path runs the working-directory file even though a decoy with the
+same name comes first on `PATH`; deleting that file fails closed with
+`FileNotFoundError` rather than falling back to the decoy. A bare bound name is
+an intentional lookup and runs the `PATH` file. Registration, resolver, and
+launch failures are distinct: `InvalidExecutableBindingError` at registration,
+`ExecutableResolutionError` with the resolver's exception as `__cause__` at
+resolution, and `FileNotFoundError` or `PermissionError` at launch. The
+catalogue is a policy list, not an authenticity check for whichever file the
+filesystem selects.
+
+#### Non-zero exits and failure classification
+
+Plumbum's `command()` call usually raises `ProcessExecutionError` on a non-zero
+exit, and `run(retcode=None)` returns a tuple. Cuprum never raises for a
+child's exit status: `run_sync()` returns a `CommandResult` whose `exit_code`
+and `ok` are data, and the caller writes the tool's success criterion. A
+missing or unusable binary fails before the child starts (`FileNotFoundError` or
+`PermissionError`, or a classified binding failure); a deadline raises
+`TimeoutExpired` with whatever captured output reached the parent; and a parse
+failure is an application decision on the returned text. Keep those outcomes
+distinct instead of converting them to legacy library objects or uncaught
+exceptions. See
+[Handle failure](#handle-failure), [Handle a slow command](#handle-a-slow-command),
+and [Timeouts](#timeouts).
+
+A configured timeout is one execution deadline for waiting, reading the child's
+streams, and settling the run where the route supports it. Expiry can exceed
+the budget only by the documented cleanup allowances: `cancel_grace` before
+forced termination, a bounded end-of-file window for readers, and the
+settlement wait for a forcibly killed owned group. A timeout does not cancel a
+blocking spill write or a destination that ignores the grace, and under
+`ProcessGroupPolicy.INHERIT` a descendant that inherited the pipes can outlive
+the run. Treat the deadline as a bound on the managed work and report the
+cleanup allowances rather than promising an exact wall-clock stop. The beta4
+timeout documentation reconciles the remaining settlement wording with
+[#821](https://github.com/leynos/cuprum/issues/821) and
+[#836](https://github.com/leynos/cuprum/issues/836).
+
+<!-- tested-example: plumbum-nonzero-and-failures -->
+
+```python
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    ScopeConfig,
+    TimeoutExpired,
+    bind_executable,
+    scoped,
+    sh,
+)
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="plumbum-failures")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+
+diff = python(
+    "-c", "import sys; print('files differ', file=sys.stderr); sys.exit(1)"
+).run_sync()
+assert diff.exit_code == 1 and not diff.ok
+assert diff.stderr == "files differ\n"
+
+
+def classify_diff(result) -> str:
+    """Translate this tool's documented exit codes into an outcome."""
+    if result.exit_code == 0:
+        return "same"
+    if result.exit_code == 1:
+        return "different"
+    raise RuntimeError(f"unexpected diff exit status {result.exit_code}")
+
+
+assert classify_diff(diff) == "different"
+unexpected = python("-c", "import sys; sys.exit(2)").run_sync()
+try:
+    classify_diff(unexpected)
+except RuntimeError as exc:
+    assert "2" in str(exc)
+else:
+    raise AssertionError("an undocumented exit status must be classified as an error")
+
+parse_command = python("-c", "print('not-json')").run_sync()
+try:
+    json.loads(parse_command.require_captured().stdout)
+except json.JSONDecodeError:
+    pass
+else:
+    raise AssertionError("a non-JSON payload must fail the application parser")
+
+missing_tool = Program("missing-tool")
+fail_catalogue = ProgramCatalogue.from_programs(missing_tool, name="failures-binding")
+with tempfile.TemporaryDirectory() as directory:
+    missing = Path(directory, "missing-tool")
+    not_executable = Path(directory, "not-executable")
+    not_executable.mkdir()
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([missing_tool]))),
+        bind_executable(missing_tool, missing),
+    ):
+        try:
+            sh.make(missing_tool, catalogue=fail_catalogue)().run_sync()
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError("a missing executable must fail at launch")
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([missing_tool]))),
+        bind_executable(missing_tool, not_executable),
+    ):
+        try:
+            sh.make(missing_tool, catalogue=fail_catalogue)().run_sync()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("an unusable executable must fail at launch")
+
+slow = python(
+    "-c", "import time; print('partial diagnostic', flush=True); time.sleep(30)"
+)
+try:
+    slow.run_sync(timeout=0.5, context=ExecutionContext(cancel_grace=0.2))
+except TimeoutExpired as exc:
+    assert exc.timeout == 0.5
+    # A slow start can expire before the child flushes its first line.
+    assert exc.output in {"", "partial diagnostic\n"}
+    assert exc.stderr == ""
+else:
+    raise AssertionError("the configured deadline should have expired")
+```
+
+The completed non-zero results remain data until the caller's classifier maps
+exit status `1` to "different" and rejects `2`. The missing and unusable
+binaries never reach that classifier: they fail at launch with
+`FileNotFoundError` and `PermissionError`. The slow child raises
+`TimeoutExpired` carrying only the partial output that reached the parent, so
+the application can still report diagnostics without treating the timeout as an
+ordinary exit. The deadline is one budget for the run; capture and cleanup can
+take up to the documented allowances after it expires, and an abandoned
+blocking write or a descendant that left the process group is outside the
+guarantee. Set `ExecutionContext.cancel_grace` to adjust the wait between
+termination and forced kill.
+
+#### Complete and bounded capture
+
+Plumbum callers often capture a command's whole stdout and parse it. Cuprum's
+default `FullCapture()` keeps the complete stream in memory, while
+`BoundedCapture(max_bytes=N)` keeps the last `N` bytes and
+`HeadBoundedCapture(max_bytes=N)` keeps the first `N` bytes for diagnostics.
+Every captured stream has a `CapturedStream` record stating its policy, total
+bytes, dropped bytes, storage, path, ownership, and storage failure. A bounded
+capture is still present inline, so `result.streams.stdout.require_value()`
+succeeds even when the payload is truncated; that method proves presence, not
+completeness. Check the record's `policy`, `truncated`, `storage`, and
+`storage_failed` fields before parsing machine-readable data. A complete empty
+stream is present as `""`; an uncaptured or spilled text stream has
+`value is None`, which `require_value()` rejects rather than reporting an empty
+string. See:
+
+- [Capture policies](#capture-policies)
+- [Bounded capture](#bounded-capture)
+- [Head-bounded capture](#head-bounded-capture)
+- [Reading a stream's capture metadata](#reading-a-streams-capture-metadata)
+- [Read any result through one typed output
+  interface](#read-any-result-through-one-typed-output-interface)
+
+`FileBackedCapture` keeps small streams in memory and spills past its threshold
+to a temporary file. In text mode the result's stream is `None` once spilled.
+With the default `keep_file=False` the run removes the file before returning;
+`record.owned` is `True` and the path remains only as metadata. With
+`keep_file=True` the file survives, `record.owned` is `False`, and the caller
+must read it with `record.read_text()` before removing it. In byte mode
+(`run_bytes_sync()`), Cuprum reads a spill back into the payload and still
+cleans up the file under the default policy. A failed spill leaves
+`storage_failed=True`; that flag rejects the payload as evidence of complete
+storage even when the bytes are still in memory. See
+[File-backed capture](#file-backed-capture).
+
+<!-- tested-example: plumbum-complete-vs-truncated -->
+
+```python
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    BoundedCapture,
+    FileBackedCapture,
+    HeadBoundedCapture,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    sh,
+)
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="plumbum-capture")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+long_document = json.dumps({"items": list(range(20))})
+
+
+def parse_json_stdout(result) -> object:
+    """Parse stdout only when retention is complete and inline."""
+    view = result.streams.stdout
+    record = view.capture
+    if record is None:
+        raise ValueError("stdout was not captured")
+    if record.storage_failed:
+        raise ValueError("capture storage failed")
+    if record.truncated or record.policy != "full":
+        raise ValueError("stdout capture is not complete")
+    if view.value is None:
+        raise ValueError("stdout has no inline payload")
+    try:
+        return json.loads(view.value)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"stdout was not JSON: {exc.msg}") from exc
+
+
+machine = python("-c", f"print({json.dumps({'status': 'ready'})!r})").run_sync(
+    output=RunOutputOptions(capture_stdout=True, capture_stderr=False)
+)
+assert machine.ok
+assert machine.streams.stdout.capture is not None
+assert machine.streams.stdout.capture.policy == "full"
+assert machine.streams.stdout.capture.truncated is False
+assert parse_json_stdout(machine) == {"status": "ready"}
+
+writer = python("-c", f"import sys; sys.stdout.write({long_document!r})")
+
+head = writer.run_sync(
+    output=RunOutputOptions(
+        capture_stdout=HeadBoundedCapture(max_bytes=8), capture_stderr=False
+    )
+)
+assert head.stdout == '{"items"'
+assert head.streams.stdout.require_value() == '{"items"'
+assert head.streams.stdout.capture is not None
+assert head.streams.stdout.capture.truncated is True
+try:
+    parse_json_stdout(head)
+except ValueError as exc:
+    assert "not complete" in str(exc)
+else:
+    raise AssertionError("a retained head must not be parsed as complete JSON")
+
+tail = writer.run_sync(
+    output=RunOutputOptions(
+        capture_stdout=BoundedCapture(max_bytes=8), capture_stderr=False
+    )
+)
+assert tail.stdout == long_document[-8:]
+assert tail.streams.stdout.require_value() == long_document[-8:]
+try:
+    parse_json_stdout(tail)
+except ValueError as exc:
+    assert "not complete" in str(exc)
+else:
+    raise AssertionError("a retained suffix must not be parsed as complete JSON")
+
+empty = python("-c", "pass").run_sync(
+    output=RunOutputOptions(capture_stdout=True, capture_stderr=False)
+)
+assert empty.streams.stdout.capture is not None
+assert empty.streams.stdout.value == ""
+assert empty.streams.stdout.require_value() == ""
+
+uncaptured = python("-c", "print('ignored')").run_sync(
+    output=RunOutputOptions(capture_stdout=False, capture_stderr=False)
+)
+assert uncaptured.streams.stdout.capture is None
+assert uncaptured.streams.stdout.value is None
+try:
+    uncaptured.streams.stdout.require_value()
+except ValueError:
+    pass
+else:
+    raise AssertionError("absence must not be mistaken for an empty stream")
+try:
+    parse_json_stdout(uncaptured)
+except ValueError as exc:
+    assert "not captured" in str(exc)
+else:
+    raise AssertionError("an uncaptured stream must be rejected before parsing")
+
+with tempfile.TemporaryDirectory() as directory:
+    blocked = Path(directory, "not-a-directory")
+    blocked.write_text("occupied", encoding="utf-8")
+    failed = writer.run_sync(
+        output=RunOutputOptions(
+            capture_stdout=FileBackedCapture(
+                spill_threshold_bytes=8, directory=blocked
+            ),
+            capture_stderr=False,
+        )
+    )
+    assert failed.streams.stdout.capture is not None
+    assert failed.streams.stdout.capture.storage_failed is True
+    assert failed.streams.stdout.capture.storage == "memory"
+    try:
+        parse_json_stdout(failed)
+    except ValueError as exc:
+        assert "storage failed" in str(exc)
+    else:
+        raise AssertionError("failed retention must be rejected before parsing")
+
+    kept = writer.run_sync(
+        output=RunOutputOptions(
+            capture_stdout=FileBackedCapture(
+                spill_threshold_bytes=8, directory=directory, keep_file=True
+            ),
+            capture_stderr=False,
+        )
+    )
+    kept_record = kept.streams.stdout.capture
+    assert kept.stdout is None
+    assert kept_record is not None and kept_record.path is not None
+    assert kept_record.storage == "file" and kept_record.owned is False
+    assert kept_record.path.exists()
+    assert kept_record.read_text() == long_document
+    try:
+        parse_json_stdout(kept)
+    except ValueError as exc:
+        assert "not complete" in str(exc)
+    else:
+        raise AssertionError("a spilled text stream must not be parsed inline")
+    kept_record.path.unlink()
+
+    cleaned = writer.run_sync(
+        output=RunOutputOptions(
+            capture_stdout=FileBackedCapture(
+                spill_threshold_bytes=8, directory=directory
+            ),
+            capture_stderr=False,
+        )
+    )
+    cleaned_record = cleaned.streams.stdout.capture
+    assert cleaned.stdout is None
+    assert cleaned_record is not None and cleaned_record.path is not None
+    assert cleaned_record.owned is True
+    assert not cleaned_record.path.exists()
+
+    byte_run = writer.run_bytes_sync(
+        output=RunOutputOptions(
+            capture_stdout=FileBackedCapture(
+                spill_threshold_bytes=8, directory=directory
+            ),
+            capture_stderr=False,
+        )
+    )
+    byte_record = byte_run.streams.stdout.capture
+    assert byte_run.stdout == long_document.encode()
+    assert byte_record is not None and byte_record.path is not None
+    assert byte_record.storage == "file"
+    assert byte_record.owned is True
+    assert not byte_record.path.exists()
+```
+
+The complete run parses only after its capture record says the policy is `full`
+and nothing was dropped. The bounded runs retain the documented prefix or
+suffix and still satisfy `require_value()`, which is why the parser guard
+checks the record before touching JSON. A full capture of empty output is `""`
+with a record; an uncaptured stream has no record and no value, so the two are
+distinguishable. A failed spill sets `storage_failed` and is rejected even if
+the complete text stayed in memory. A kept spill is the caller's file to read
+and delete, a default spill cleans itself up, and byte mode reads a spill back
+while still removing it under the default policy.
+
+#### Testing a command with CmdMox
+
+CmdMox intercepts executable lookup through a temporary `PATH` shim and records
+a journal of invocations. Use a real public Cuprum command built with
+`sh.make()` and the production catalogue so the test covers the same catalogue,
+builder, `ExecutionContext`, and `RunOutputOptions` path as production. The
+recipe below uses a public `CmdMox` controller and a mock shim; the pytest
+plugin and spy patterns are described in
+[Mocking external executables](scripting-standards.md#mocking-external-executables-with-cmd-mox-record--replay--verify).
+The mock assertions cover argv, environment, exit status, and call order. They
+cannot cover cwd: CmdMox's `Invocation` does not record the invoked working
+directory and a `runs()` handler executes in the test process, not in the shim.
+That limitation is tracked as
+[`leynos/cmd-mox#544`](https://github.com/leynos/cmd-mox/issues/544), and the
+recipe proves cwd propagation separately with a real passthrough child that
+reports its own directory. Keep that real-child check separate from the mocked
+command assertions.
+
+CmdMox works by placing shim executables first on `PATH`, so a command run by
+bare name inside the controller's context resolves the shim. An explicitly
+bound executable bypasses `PATH` and therefore bypasses the shim: to test a
+resolved-path boundary intentionally, bind the catalogued program to the
+intended shim path (`mox.environment.shim_dir` plus the command name, or
+`cmd-mox`'s shim launcher on Windows). Do not weaken executable validation or
+pass an unvalidated path to make a mock reachable. In this recipe the shim
+directory is on the controller's active `PATH` only while the controller is
+entered, and the real-child witness passes that directory explicitly through
+`ExecutionContext.env` so its shim lookup is explicit in the Cuprum context
+rather than relying on the controller's parent `PATH` mutation (the shim still
+uses the `CMOX_IPC_SOCKET` variable that the controller exports for IPC).
+CmdMox's POSIX shim starts with `#!/usr/bin/env python3`, so run these tests
+with the development interpreter active on `PATH` (as `uv run` does) so the
+shim finds the installed `cmd_mox` package. The [`cmd-mox`][cmd-mox-pypi]
+dependency is development-only and is not a Cuprum runtime dependency. The
+currently published `cmd-mox==0.3.0b1` declares no transitive Cuprum pin; its
+`main` branch pins `cuprum==0.2.0b3`, so state both versions explicitly until a
+beta4 pin exists. The examples use the public typed API planned for beta4, but
+its published artefacts are not yet available. After beta4 is published, move
+both pins to the released beta4 artefacts and qualify the examples against
+those installed artefacts; that published-artefact qualification remains
+outstanding until then. The following PEP 723 script is illustrative rather
+than executed:
+
+- `plumbum-cmdmox-pep723`: requires a uv-managed environment with external
+  `cuprum` and `cmd-mox` pins and an application script to import.
+
+[cmd-mox-pypi]: https://pypi.org/project/cmd-mox/
+
+<!-- illustrative-example: plumbum-cmdmox-pep723 -->
+
+```python
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["cuprum==0.2.0b3", "cmd-mox==0.3.0b1"]
+# ///
+import sys
+
+from cmd_mox import CmdMox
+from cuprum import ExecutionContext, Program, ProgramCatalogue, scoped, sh
+
+DEPLOY = Program("deploy-tool")
+CATALOGUE = ProgramCatalogue.from_programs(DEPLOY, name="deploy")
+
+
+def run_deploy(workdir: str) -> None:
+    """Exercise the production command shape under CmdMox."""
+    with CmdMox(verify_on_exit=False) as mox:
+        mox.mock("deploy-tool").with_args("--env", "staging").returns(
+            stdout="deployed\n", exit_code=0
+        )
+        mox.replay()
+        result = sh.make(DEPLOY, catalogue=CATALOGUE)("--env", "staging").run_sync(
+            context=ExecutionContext(cwd=workdir)
+        )
+        mox.verify()
+    if not result.ok:
+        raise SystemExit(result.exit_code)
+
+
+if __name__ == "__main__":
+    run_deploy(sys.argv[1] if len(sys.argv) > 1 else ".")
+```
+
+The illustration's exclusion is recorded in the bullet above it, beside the
+external dependency pins.
+
+<!-- tested-example: plumbum-cmdmox -->
+
+```python
+import json
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+from cmd_mox import CmdMox
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    ScopeConfig,
+    bind_executable,
+    scoped,
+    sh,
+)
+
+PREPARE = Program("prepare-tool")
+DEPLOY = Program("deploy-tool")
+catalogue = ProgramCatalogue.from_programs(PREPARE, DEPLOY, name="cmd-mox-demo")
+prepare = sh.make(PREPARE, catalogue=catalogue)
+deploy = sh.make(DEPLOY, catalogue=catalogue)
+
+with tempfile.TemporaryDirectory() as scratch:
+    work = Path(scratch, "work")
+    work.mkdir()
+    with CmdMox(verify_on_exit=False) as mox:
+        mox.mock("prepare-tool").with_args("--check").with_env({
+            "CUPRUM_TOKEN": "synthetic",
+            "CUPRUM_STAGE": "prepare",
+        }).returns(stdout="prepared\n", exit_code=0).in_order()
+        mox.mock("deploy-tool").with_args("--env", "staging").with_env({
+            "CUPRUM_TOKEN": "synthetic",
+            "CUPRUM_STAGE": "deploy",
+        }).returns(stdout="deployed\n", stderr="warning\n", exit_code=7).in_order()
+        mox.replay()
+        with scoped(ScopeConfig(allowlist=frozenset([PREPARE, DEPLOY]))):
+            first = prepare("--check").run_sync(
+                context=ExecutionContext(
+                    cwd=work,
+                    env={"CUPRUM_TOKEN": "synthetic", "CUPRUM_STAGE": "prepare"},
+                )
+            )
+            second = deploy("--env", "staging").run_sync(
+                context=ExecutionContext(
+                    cwd=work,
+                    env={"CUPRUM_TOKEN": "synthetic", "CUPRUM_STAGE": "deploy"},
+                )
+            )
+        mox.verify()
+        journal = list(mox.journal)
+
+    assert first.stdout == "prepared\n" and first.exit_code == 0
+    assert second.stdout == "deployed\n" and second.stderr == "warning\n"
+    assert second.exit_code == 7
+    assert [(entry.command, entry.args, entry.exit_code) for entry in journal] == [
+        ("prepare-tool", ["--check"], 0),
+        ("deploy-tool", ["--env", "staging"], 7),
+    ]
+    assert journal[0].env["CUPRUM_STAGE"] == "prepare"
+    assert journal[1].env["CUPRUM_STAGE"] == "deploy"
+    assert journal[0].env["CUPRUM_TOKEN"] == "synthetic"
+
+    bound = Program("bound-tool")
+    bound_catalogue = ProgramCatalogue.from_programs(bound, name="bound-demo")
+    with CmdMox(verify_on_exit=False) as mox:
+        mox.mock("bound-tool").times(0).returns(stdout="from shim\n")
+        mox.replay()
+        with (
+            scoped(ScopeConfig(allowlist=frozenset([bound]))),
+            bind_executable(bound, sys.executable),
+        ):
+            direct = sh.make(bound, catalogue=bound_catalogue)("-c", "print('direct')")
+            direct_result = direct.run_sync()
+        mox.verify()
+        assert direct_result.stdout == "direct\n"
+        assert direct_result.resolved_path == sys.executable
+        assert list(mox.journal) == []
+
+    with CmdMox(verify_on_exit=False) as mox:
+        mox.mock("bound-tool").with_args("--shimmed").returns(
+            stdout="through shim\n"
+        ).in_order()
+        mox.replay()
+        shim_dir = mox.environment.shim_dir
+        assert shim_dir is not None
+        shim = shim_dir / ("bound-tool.cmd" if os.name == "nt" else "bound-tool")
+        with (
+            scoped(ScopeConfig(allowlist=frozenset([bound]))),
+            bind_executable(bound, shim),
+        ):
+            shimmed = sh.make(bound, catalogue=bound_catalogue)("--shimmed").run_sync()
+        mox.verify()
+        assert shimmed.stdout == "through shim\n"
+        assert shimmed.resolved_path == str(shim)
+        assert [(entry.command, entry.args) for entry in mox.journal] == [
+            ("bound-tool", ["--shimmed"])
+        ]
+
+    tools = Path(scratch, "tools")
+    witness_work = Path(scratch, "witness-work")
+    tools.mkdir()
+    witness_work.mkdir()
+    # Real-child cwd witness, separate from the mocked Invocation assertions:
+    # CmdMox does not record cwd, so the passthrough child reports its own.
+    witness_tool = tools / "cwd-tool"
+    witness_tool.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os\n"
+        "print(json.dumps({'cwd': os.getcwd(), 'token': os.getenv('CUPRUM_TOKEN')}))\n",
+        encoding="utf-8",
+    )
+    witness_tool.chmod(witness_tool.stat().st_mode | stat.S_IXUSR)
+    witness_program = Program("cwd-tool")
+    witness_catalogue = ProgramCatalogue.from_programs(
+        witness_program, name="cmd-mox-cwd"
+    )
+    with CmdMox(verify_on_exit=False) as mox:
+        spy = mox.spy("cwd-tool").passthrough()
+        mox.replay()
+        shim_dir = mox.environment.shim_dir
+        assert shim_dir is not None
+        # Put the CmdMox shim before the real fixture without mutating the
+        # parent process environment.
+        witness_path = os.pathsep.join([
+            str(shim_dir),
+            str(tools),
+            os.environ.get("PATH", ""),
+        ])
+        witness = sh.make(witness_program, catalogue=witness_catalogue)(
+            "--probe"
+        ).run_sync(
+            context=ExecutionContext(
+                cwd=witness_work,
+                env={"PATH": witness_path, "CUPRUM_TOKEN": "synthetic"},
+            )
+        )
+        mox.verify()
+    observed = json.loads(witness.stdout)
+    assert Path(observed["cwd"]) == witness_work
+    assert observed["token"] == "synthetic"
+    assert spy.call_count == 1
+    assert spy.invocations[0].args == ["--probe"]
+```
+
+The two mocks record the exact argv, selected environment values, exit status,
+and registration order; `mox.verify()` fails if a call is missing, unexpected,
+out of order, or mismatched. The explicit binding to `sys.executable` bypasses
+the `PATH` shim and is observed by the real child, while binding to the shim
+path routes the catalogued name through CmdMox and is recorded in its journal.
+The passthrough child is the separate real-child witness for `cwd` propagation:
+it reports its own `os.getcwd()` and environment, which CmdMox's mock
+`Invocation` cannot supply. Its lifecycle assertions stay separate from the
+mocked invocation assertions.
 
 ## Troubleshoot a run
 
