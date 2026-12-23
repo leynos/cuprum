@@ -136,17 +136,18 @@ def _require_backup_matches(
 
 
 def _prepare_backup(request: _BackupRequest) -> None:
-    """Create and validate a destination-local backup through its parent fd.
+    """Create and validate a destination-local snapshot through its parent fd.
 
     A destination with no recorded signature is new, so nothing is taken. The
-    parent descriptor is the one verified during preparation, and every backup
-    link, open, create, and sync stays relative to it.
+    parent descriptor is the one verified during preparation, and every
+    snapshot open, create, and sync stays relative to it.
 
     Parameters
     ----------
     request : _BackupRequest
         The verified parent descriptor, destination, publication record,
-        reserved planned names, and token source for one backup attempt.
+        reserved planned names, token source, and snapshot byte budget for one
+        backup attempt.
 
     Raises
     ------
@@ -213,14 +214,15 @@ def _validate_claimed_backup(
     record: _PublishRecord,
     created: _BackupCreation,
 ) -> None:
-    """Record and flush a backup only after matching its creation identity."""
+    """Record a completed snapshot only after matching its creation identity."""
     backup_stat = os.stat(
         attempt.backup_name,
         dir_fd=attempt.parent_fd,
         follow_symlinks=False,
     )
-    # The source descriptor stays pinned until this entry is checked against
-    # its creation identity. A substituted name must never become ours.
+    # The snapshot was flushed and closed before this check; the entry must
+    # still match the identity captured by the writing descriptor so a
+    # substituted name never becomes ours.
     signature = _require_created_backup_unchanged(attempt, backup_stat, created)
     if attempt.destination in record.backups:
         if created.evidence is None:

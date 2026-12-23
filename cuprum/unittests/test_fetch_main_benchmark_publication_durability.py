@@ -13,6 +13,7 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_backup_copy as backup_copy_module
 import benchmarks._archive_fs as archive_fs
 from benchmarks._archive_manifests import (
     ManifestTarget,
@@ -298,12 +299,31 @@ def test_snapshot_backup_is_synced_before_replacement(
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
     events: list[tuple[str, int | str | None]] = []
+    snapshot_inodes: list[int] = []
     real_fsync = os.fsync
+    real_open_exclusive = backup_copy_module._open_exclusive_at
 
     def record_fsync(descriptor: int) -> None:
         """Record the synced snapshot inode and delegate to the real fsync."""
         events.append(("fsync", os.fstat(descriptor).st_ino))
         real_fsync(descriptor)
+
+    def record_open_exclusive(
+        parent_fd: int,
+        name: str,
+        *,
+        on_created: cabc.Callable[[], None],
+        backup: pth.Path,
+    ) -> typ.IO[bytes]:
+        """Record the created snapshot inode, then delegate."""
+        sink = real_open_exclusive(
+            parent_fd,
+            name,
+            on_created=on_created,
+            backup=backup,
+        )
+        snapshot_inodes.append(os.fstat(sink.fileno()).st_ino)
+        return sink
 
     def record_install(
         request: InstallRequest,
@@ -315,6 +335,10 @@ def test_snapshot_backup_is_synced_before_replacement(
         real_install(request, source_fd, destination_fd)
 
     monkeypatch.setattr("benchmarks._archive_backup_copy.os.fsync", record_fsync)
+    monkeypatch.setattr(
+        "benchmarks._archive_backup_copy._open_exclusive_at",
+        record_open_exclusive,
+    )
     patch_install(monkeypatch, record_install)
 
     extract_artefact_archive(
@@ -323,10 +347,11 @@ def test_snapshot_backup_is_synced_before_replacement(
         limits=_limits(),
     )
 
+    assert snapshot_inodes, "the backup snapshot must be created before replacement"
     first_replace = next(
         index for index, event in enumerate(events) if event[0] == "replace"
     )
-    assert any(event[0] == "fsync" for event in events[:first_replace]), (
+    assert ("fsync", snapshot_inodes[0]) in events[:first_replace], (
         "the snapshot inode must be synced before replacement"
     )
 
