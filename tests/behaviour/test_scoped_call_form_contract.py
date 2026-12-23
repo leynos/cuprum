@@ -7,9 +7,16 @@ import typing as typ
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from cuprum import GIT, ExecutionContext, sh
-from tests.behaviour._retired_call_scan import KEYWORD, _passes_retired_keyword
+from tests.behaviour._retired_call_scan import (
+    KEYWORD,
+    _detect_retired_keyword,
+    _passes_retired_keyword,
+    _prefilter_clears_text,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -23,6 +30,32 @@ ROOT = Path(__file__).resolve().parents[2]
 # developer machine. It is the scan itself that needs the time, not a slow
 # operation under test, so it gets its own budget rather than the suite's.
 SCAN_TIMEOUT_SECONDS = 120
+
+_FULLWIDTH_OFFSET = 0xFEE0
+_MATHEMATICAL_BOLD_LOWER_OFFSET = 0x1D41A - ord("a")
+
+
+def _fullwidth(text: str) -> str:
+    """Return ``text`` with ASCII letters and punctuation in fullwidth forms."""
+    return "".join(
+        chr(ord(char) + _FULLWIDTH_OFFSET) if "!" <= char <= "~" else char
+        for char in text
+    )
+
+
+def _compat_spellings(token: str) -> st.SearchStrategy[str]:
+    """Return a strategy drawing NFKC-equivalent spellings of an ASCII token."""
+    choices = [
+        st.sampled_from((
+            char,
+            chr(ord(char) + _FULLWIDTH_OFFSET),
+            chr(ord(char) + _MATHEMATICAL_BOLD_LOWER_OFFSET)
+            if "a" <= char <= "z"
+            else char,
+        ))
+        for char in token
+    ]
+    return st.builds("".join, st.tuples(*choices))
 
 
 def _tracked_files() -> list[Path]:
@@ -155,6 +188,16 @@ def _retired_call_offenders(paths: cabc.Iterable[Path]) -> list[str]:
             id="comment-before-the-equals-sign",
         ),
         pytest.param(
+            "scoped(" + _fullwidth(KEYWORD) + "=m)",
+            True,
+            id="nfkc-normalized-keyword",
+        ),
+        pytest.param(
+            _fullwidth("scoped") + "(catalogue=CATALOGUE, " + KEYWORD + "=m)",
+            True,
+            id="nfkc-normalized-callee",
+        ),
+        pytest.param(
             "scoped(" + KEYWORD + " \\\n    =mate.allowlist)",
             True,
             id="line-continuation-before-the-equals-sign",
@@ -166,6 +209,28 @@ def test_retired_keyword_detection(source: str, is_retired: bool) -> None:
     """Detect the retired keyword only among ``scoped()``'s direct arguments."""
     detected = _passes_retired_keyword(source)
     assert detected is is_retired, f"{source!r}: detected {detected}"
+
+
+@given(
+    callee=_compat_spellings("scoped"),
+    keyword=_compat_spellings(KEYWORD),
+    retired=st.booleans(),
+)
+def test_the_prefilter_never_clears_text_the_detector_reports(
+    callee: str, keyword: str, retired: bool
+) -> None:
+    """The fast prefilter must retain any text the full detector flags."""
+    argument = f"{keyword}=m" if retired else "catalogue=CATALOGUE"
+    text = f"value = {callee}({argument})"
+    detected = _detect_retired_keyword(text)
+    assert detected is retired, f"{text!r}: full detector found {detected}"
+    if detected:
+        assert not _prefilter_clears_text(text), (
+            f"the prefilter cleared detected text {text!r}"
+        )
+        assert _passes_retired_keyword(text), (
+            f"the prefilter hid a detected call in {text!r}"
+        )
 
 
 @pytest.mark.timeout(SCAN_TIMEOUT_SECONDS)
