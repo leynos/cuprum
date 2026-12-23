@@ -943,8 +943,8 @@ Table 2: CI suite execution by job and interpreter
 | `coverage` (pull requests)        | 3.12   | **the only run**, instrumented | full collection                          | absent    |
 | `coverage-upload` (`main`)        | 3.12   | **the only run**, instrumented | full collection                          | absent    |
 | `typecheck-test` 3.13, 3.14, 3.15 | each   | none                           | `make develop`, then xdist `test-python` | **built** |
-| `extension-tests`                 | 3.13   | none                           | 16 gated modules, then `make typecheck`  | **built** |
-| `extension-tests-windows`         | 3.13   | none                           | 16 gated modules, plus drain settlement  | **built** |
+| `extension-tests`                 | 3.13   | none                           | Gated modules, then `make typecheck`     | **built** |
+| `extension-tests-windows`         | 3.13   | none                           | Gated modules, plus drain settlement     | **built** |
 
 No matrix leg runs on Ubicloud, and none is a required context. The 3.13, 3.14
 and 3.15 legs run on `ubuntu-latest`, which is free on a public repository, on
@@ -1003,8 +1003,8 @@ Two jobs survive that look like duplicates and are not:
   Windows boundary rather than duplicating the Linux run. It also runs
   `cuprum/unittests/test_live_byte_drain_settlement_race.py` directly in the
   separate "Exercise live byte drain settlement on Windows" step. That test
-  sits outside the 16 extension-gated modules and verifies that the child
-  starts with the large settlement-race payload on Windows.
+  runs outside the Makefile’s `EXTENSION_TEST_TARGETS` list and verifies
+  settlement while the child generates the large payload on Windows.
 - **The 3.12 typecheck** runs in the `coverage` job, after the install, rather
   than in a matrix leg of its own. The coverage job runs the 3.12 suite, so a
   3.12 leg would only start a runner to repeat it. The move is safe because the

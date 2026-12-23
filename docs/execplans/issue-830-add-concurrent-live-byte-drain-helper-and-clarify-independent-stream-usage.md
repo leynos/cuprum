@@ -185,8 +185,9 @@ needed no budget increase, and the split-module style there is reused here.
   Windows-safe closed-output child fixture. Added a callback-entry barrier to
   the settlement race. The full local gate sequence and follow-up review passed.
 - [x] (2026-12-21) Replaced the large command-line payload in the settlement
-  race with child-side generation and added a dedicated Windows CI step. The
-  Windows job confirmed the settlement-race test passed:
+  race with child-side generation and added a dedicated Windows CI step in
+  `.github/workflows/ci.yml` (original commit `8430dcb92`). The Windows job
+  confirmed the settlement-race test passed:
   [job 156515775657](https://github.com/leynos/cuprum/actions/runs/50721875985/job/156515775657).
 - [x] (2026-12-17) CodeRabbit rounds two to five applied: the supervisor was
   corrected twice (initiator record, then shielding and idempotent
@@ -275,6 +276,15 @@ needed no budget increase, and the split-module style there is reused here.
   expires at the original deadline rather than a restarted budget; and added
   `_LifecycleModel` with deterministic correspondence tests for conditional
   progress, deferred cancellation, and settlement races.
+- [x] (2026-12-22) Added typed `live_byte_drain_failed` warnings in
+  `cuprum/_byte_stream/handle.py`. Protected the original drain error from
+  handler exits and verified that warnings reach the raising handler in
+  `cuprum/unittests/test_byte_stream_drain_observability.py`. The full local
+  gates and all ten required checks passed on `d571f9d4a` before replay.
+- [x] (2026-12-23) Replayed the branch onto `5a289c21e`. The native pipeline
+  pump changes leave the standalone live readers unchanged. The separate
+  Windows settlement test stays outside `EXTENSION_TEST_TARGETS`. The guide now
+  refers to that list because upstream added a native early-close test.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
@@ -315,7 +325,9 @@ needed no budget increase, and the split-module style there is reused here.
     worker's own ending and excludes a supervisor-requested cancellation, and
     worker registration is per-worker and safe under a scheduling failure. The
     rest were test determinism, an assertion gap, spelling, and style.
-  - [ ] Re-run the full gate chain on the final head.
+  - [ ] Re-run the full gate chain on the final head. The rebase and
+    documentation corrections require fresh results. Record them in the PR
+    delivery ledger against the published commit before merging.
   - [x] (2026-12-17) `make duplication` passes with no new exception after the
     supervisor split and the inlining.
   - [x] (2026-12-17) CodeRabbit round three: 10 findings. Two real re-entrancy
@@ -709,9 +721,10 @@ its documented equivalent.
 
 Every step is re-runnable. `make fmt` may rewrite files; re-run the gates
 afterwards. The scenario supervisor creates and removes its own marker
-directory, and a scenario that is killed leaves no child because it runs in its
-own session. If a gate fails, the failing log is under `/tmp` and the fix is
-applied before re-running that gate only.
+directory. On POSIX it attempts to kill the scenario process group on timeout.
+A descendant that leaves the group can survive unless its new group was
+separately registered for cleanup. If a gate fails, the failing log is under
+`/tmp` and the fix is applied before re-running that gate only.
 
 ## Artefacts and notes
 
