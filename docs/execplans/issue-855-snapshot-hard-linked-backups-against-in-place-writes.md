@@ -17,10 +17,10 @@ Roadmap item: none. This work closes issue
 ## Purpose / big picture
 
 Benchmark artefact publication preserves each existing destination with a
-backup before replacing it. The current transaction hard-links the destination,
-so a writer that opened the destination before publication can mutate the
-backup through that old descriptor. Rollback would then install those mutated
-bytes and report the restore as complete.
+backup before replacing it. Before this change, the transaction hard-linked the
+destination, so a writer that opened the destination before publication can
+mutate the backup through that old descriptor. Rollback would then install
+those mutated bytes and report the restore as complete.
 
 After this change, each pre-existing destination is copied into an independent
 snapshot bounded by the configured `ArchiveLimits`, and the snapshot digest and
@@ -94,6 +94,9 @@ files are excluded from every count.
   fixture helpers; `cs delta origin/main` is clean. A follow-up assessment
   found that stream construction failures and the missing-snapshot manifest
   evidence were incomplete; both are repaired (see D7).
+- [x] (2026-12-23 04:14Z) Formal CodeRabbit review on `46cbcca77` raised one
+  minor finding (stale implementation description in this plan); repaired and
+  recorded in D10.
 
 ## Surprises & discoveries
 
@@ -151,6 +154,12 @@ files are excluded from every count.
   missing-snapshot evidence did not check `unresolved.json` or another
   destination. Date/Author: 2026-12-23, implementation agent.
 
+- D10. Decision: update the Context and orientation section of this in-progress
+  plan to describe the snapshot implementation and label the hard-link
+  behaviour as former. Rationale: CodeRabbit's formal review found the section
+  still presented `os.link` and signature-only restore as current behaviour.
+  Date/Author: 2026-12-23, implementation agent.
+
 ## Outcomes & retrospective
 
 Base regression evidence: the old-descriptor test fails on the hard-link base
@@ -170,16 +179,22 @@ for EP-M5.
 
 ## Context and orientation
 
-`benchmarks/_archive_backup_copy.py` creates destination-local backups via
-`os.link` with a copy fallback. `benchmarks/_archive_preparation.py` drives
-backup preparation and validation. `benchmarks/_archive_commit.py` records
-destination signatures and backups before `_publish_all`. On failure,
-`benchmarks/_archive_rollback.py` restores backups through
-`benchmarks/_archive_restore.py`, which currently copies the backup and checks
-only its signature, not its bytes. `benchmarks/_archive_state.py` holds the
-publication record and rollback state. Tests live in `cuprum/unittests/` under
-`test_fetch_main_benchmark_publication*.py`, `test_benchmark_*.py`, and
-`test_fetch_main_benchmark_backup_inspection_*.py`.
+Former behaviour used hard links: `benchmarks/_archive_backup_copy.py` created
+destination-local backups via `os.link` with a copy fallback, and
+`benchmarks/_archive_restore.py` checked only the backup signature, not its
+bytes. The current implementation creates bounded independent snapshots through
+`benchmarks/_archive_snapshot.py`, records their length, SHA-256 digest, and
+metadata as evidence, and restores through `benchmarks/_archive_restore.py`
+after verifying the exact bytes copied into the restore temporary.
+`benchmarks/_archive_preparation.py` drives snapshot preparation and validation.
+`benchmarks/_archive_commit.py` records destination signatures and snapshots
+before `_publish_all`. On failure, `benchmarks/_archive_rollback.py` restores
+snapshots through `benchmarks/_archive_restore.py` and leaves unverifiable
+destinations unresolved. `benchmarks/_archive_state.py` holds the publication
+record and rollback state. Tests live in `cuprum/unittests/` under
+`test_fetch_main_benchmark_publication*.py`, `test_benchmark_*.py`,
+`test_fetch_main_benchmark_backup_inspection_*.py`, and
+`test_fetch_main_benchmark_snapshot_backups.py`.
 
 ## Conformance basis
 
