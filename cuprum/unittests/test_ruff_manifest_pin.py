@@ -66,13 +66,17 @@ def _make(
     """Run a fixed Make invocation in a fixture repository."""
     make = shutil.which("make")
     assert make is not None, "the Makefile contract requires make on PATH"
+    # The child has no inherited PATH, so name the interpreter running these
+    # tests explicitly; a caller may still override it.
+    child_environment = {"UV_GUARD_PYTHON": sys.executable}
+    child_environment.update(environment or {})
     return subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
         [make, "--dry-run", *arguments],
         check=False,
         cwd=root,
         capture_output=True,
         encoding="utf-8",
-        env=dict(environment or {}),
+        env=child_environment,
     )
 
 

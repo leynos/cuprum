@@ -23,7 +23,22 @@ _REQUIREMENT_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
 def normalized_name(requirement: str) -> str | None:
-    """Return a requirement's PEP 503 normalized distribution name."""
+    """Return the leading distribution name of a requirement, PEP 503 normalized.
+
+    The full requirement is not validated: only the leading distribution name
+    is read, and any specifier or marker after it is ignored.
+
+    Parameters
+    ----------
+    requirement:
+        A PEP 508 requirement string, such as ``ruff==0.16.4``.
+
+    Returns
+    -------
+    str or None
+        The normalized distribution name, or ``None`` when the text does not
+        begin with a valid name.
+    """
     match = _REQUIREMENT_NAME_RE.match(requirement)
     if match is None:
         return None

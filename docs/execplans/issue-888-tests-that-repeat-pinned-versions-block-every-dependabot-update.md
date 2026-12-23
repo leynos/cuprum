@@ -38,15 +38,15 @@ have green required checks.
 
 ## Conformance basis
 
-- Governing issue: [#888](https://github.com/leynos/cuprum/issues/888).
+- Governing issue: [#888][^1].
 - The issue's coding plan (Phases 1-4): action identity plus SHA shape, upstream
   shared-actions publication guarantee before retiring the Cuprum allowlist,
   manifest-derived Ruff default, and verification against `#669`, `#875`, and
   `#880`.
 - `AGENTS.md`, "Change quality & committing" and "Rust specific guidance":
   tests must protect observable behaviour and must not pin workflow text.
-- [ADR-0003](docs/adrs/adr-0003-two-tier-python-linting.md): two-tier Python
-  linting and the tool-pin duplication the addendum updates.
+- [ADR-0003][^2]: two-tier Python linting and the tool-pin duplication the
+  addendum updates.
 - `docs/developers-guide.md`, "Tool pin updates" and the workflow pin policy,
   which this change updates with the new ownership.
 - Upstream `leynos/shared-actions`
@@ -169,6 +169,18 @@ Budget limits exclude this ExecPlan file.
     `make -n check-fmt` resolve `ruff==0.17.7`. `#875` was closed; the live
     shared-actions candidate `#893` predates the upstream guard and must be
     refreshed to consume `0c0b7823`.
+  - Rebased onto `origin/main` (`5a289c21e`) and created draft PR
+    [#897](https://github.com/leynos/cuprum/pull/897). Local gates at the
+    rebased head `41147e28a`: `make check-fmt`, `make lint`, `make typecheck`,
+    `make markdownlint`, `make check-tool-pins`, and
+    `make test-workflow-contracts` passed; focused pytest 166 passed. The
+    pre-rebase `make test` passed (594s).
+  - `coderabbit review --agent` on PR #897 raised five minor items, all
+    repaired: assertion messages in `cuprum/unittests/test_uses_shared_action.py`,
+    GFM footnotes and the corrected `../adrs/` link in this plan, a structured
+    `normalized_name` docstring, and `UV_GUARD_PYTHON` in the fixture Make
+    environment. Re-ran `make check-fmt`, `make typecheck`, `make markdownlint`,
+    and the focused tests; all passed.
 - [x] Aligned `upload-codescene-coverage` to the same `0c0b7823` commit pin
       as `generate-coverage`, as the CV-005 `coverage.selection-parity` contract
       requires; `make test-workflow-contracts` now passes.
@@ -273,3 +285,7 @@ open in Progress.
 
 Initial plan created from the issue and Coding Plan; it will be revised after
 each milestone with actual commands, evidence, and remaining gaps.
+
+[^1]: Issue #888:
+      <https://github.com/leynos/cuprum/issues/888>.
+[^2]: [ADR-0003](../adrs/adr-0003-two-tier-python-linting.md).

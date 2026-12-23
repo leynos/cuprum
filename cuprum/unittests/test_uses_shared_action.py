@@ -108,7 +108,7 @@ def test_the_generic_predicate_accepts_any_full_sha_for_its_exact_action(
     action: str, uses: str
 ) -> None:
     """The same shape rule serves marketplace and shared actions."""
-    assert pins_action(uses, action)
+    assert pins_action(uses, action), f"{uses} must be accepted for {action}"
 
 
 @pytest.mark.parametrize(
@@ -146,7 +146,7 @@ def test_the_generic_predicate_rejects_anything_but_a_full_sha_pin(
     action: str, uses: object
 ) -> None:
     """Tags, malformed revisions and similarly named actions are refused."""
-    assert not pins_action(uses, action)
+    assert not pins_action(uses, action), f"{uses!r} must be rejected for {action}"
 
 
 @given(
@@ -157,4 +157,6 @@ def test_the_generic_predicate_accepts_generated_full_sha_pins(
     action: str, revision: str
 ) -> None:
     """Property: any generated action and 40-digit lowercase hex revision passes."""
-    assert pins_action(f"{action}@{revision}", action)
+    assert pins_action(f"{action}@{revision}", action), (
+        f"{action}@{revision} must be accepted"
+    )
