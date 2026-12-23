@@ -200,13 +200,16 @@ def test_a_drain_cancelled_while_backpressured_releases_both_claims() -> None:
         # A blocking consumer is what keeps the queue full: with none, the
         # drain would discard chunks and the producer would never stay parked.
         held = asyncio.Event()
+        entered = asyncio.Event()
 
         async def blocking(_chunk: ByteChunk) -> None:
             """Hold the drain on the first chunk, leaving the queue to fill."""
+            entered.set()
             await held.wait()
 
         async with handle:
             running = asyncio.ensure_future(handle.drain(stdout=blocking))
+            await asyncio.wait_for(entered.wait(), _AWAIT_TIMEOUT_S)
             await _wait_until_backpressured(handle.stdout)
             running.cancel()
             with pytest.raises(asyncio.CancelledError):

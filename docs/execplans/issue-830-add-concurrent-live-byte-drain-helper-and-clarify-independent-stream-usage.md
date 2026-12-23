@@ -285,6 +285,10 @@ needed no budget increase, and the split-module style there is reused here.
   pump changes leave the standalone live readers unchanged. The separate
   Windows settlement test stays outside `EXTENSION_TEST_TARGETS`. The guide now
   refers to that list because upstream added a native early-close test.
+- [x] (2026-12-23) Replayed all 44 commits onto `352d022ce`, keeping both
+  plan links in the contents index. Adopted the context manager convention from
+  #897 for `_contained`. Its `cabc.AsyncGenerator[None, None]` annotation
+  describes the existing yield and preserves the cancellation behaviour.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
