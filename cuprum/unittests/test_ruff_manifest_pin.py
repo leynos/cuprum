@@ -138,12 +138,16 @@ def test_the_reader_reports_a_malformed_manifest_pin(
         tool_pins.canonical_pin(root, "ruff")
 
 
-def test_the_ruff_reader_script_prints_the_canonical_pin() -> None:
-    """The CLI the Makefile invokes prints only the version."""
-    root = repo_root()
-    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
+def _run_reader_script(
+    root: Path,
+    *arguments: str,
+    environment: cabc.Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run the pin-reader CLI with the current interpreter."""
+    return subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
         [
             sys.executable,
+            *arguments,
             str(root / "scripts" / "read_tool_pin.py"),
             "--root",
             str(root),
@@ -152,7 +156,14 @@ def test_the_ruff_reader_script_prints_the_canonical_pin() -> None:
         check=False,
         capture_output=True,
         encoding="utf-8",
+        env=environment,
     )
+
+
+def test_the_ruff_reader_script_prints_the_canonical_pin() -> None:
+    """The CLI the Makefile invokes prints only the version."""
+    root = repo_root()
+    completed = _run_reader_script(root)
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == read_pyproject_pin(root, "ruff"), (
@@ -194,21 +205,7 @@ def test_the_make_default_selects_the_manifest_pin() -> None:
 def test_the_reader_script_runs_without_site_packages_or_path_tools() -> None:
     """The Make-time lookup needs only the isolated standard library."""
     root = repo_root()
-    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
-        [
-            sys.executable,
-            "-I",
-            "-S",
-            str(root / "scripts" / "read_tool_pin.py"),
-            "--root",
-            str(root),
-            "ruff",
-        ],
-        check=False,
-        capture_output=True,
-        encoding="utf-8",
-        env={"PATH": ""},
-    )
+    completed = _run_reader_script(root, "-I", "-S", environment={"PATH": ""})
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == read_pyproject_pin(root, "ruff"), (

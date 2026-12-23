@@ -112,9 +112,9 @@ Budget limits exclude this ExecPlan file.
 - Scope: stop if Phase 1-3 requires more than 12 non-ExecPlan files or 900 net
   code/config lines (excluding documentation and this ExecPlan). Against the PR
   base `5a289c21e`, the branch diff touches 78 non-ExecPlan paths: 76 counted
-  code, test, and configuration files (1,033 additions and 505 deletions, net
-  +528 lines, within the 900-line limit) plus the 2 documentation files
-  excluded by this tolerance (`docs/developers-guide.md` +78/-36 and
+  code, test, and configuration files (1,063 additions and 506 deletions, net
+  +557 lines, within the 900-line limit) plus the 2 documentation files
+  excluded by this tolerance (`docs/developers-guide.md` +81/-38 and
   `docs/adrs/adr-0003-two-tier-python-linting.md` +29/-0). The implementation
   exceeded the file-count limit: 76 counted files against 12. The first overage
   was the pin model split (`scripts/tool_pin_sites.py`,
@@ -257,6 +257,10 @@ Budget limits exclude this ExecPlan file.
       Make-default test to match its assertion, and named
       `scripts/tool_pin_sites.py` as the site-table owner in the developers'
       guide.
+- [x] CodeScene duplication repair: extracted `_run_reader_script` in
+      `cuprum/unittests/test_ruff_manifest_pin.py` so the normal and isolated
+      reader tests share one subprocess helper; local `cs review` scores the
+      file 10.0.
 
 Post-merge rollout (out of scope): after PR #897 merges, Dependabot refreshes
 `#669`, `#880`, and `#893` against the new base. Verifying the refreshed heads'
@@ -352,7 +356,7 @@ exercises above; `#893`'s current head already includes the guarded `0c0b7823`.
   names and numeric selectors with `RUF101`/`RUF201` ignored until the manifest
   pin moves to 0.17, and fixes UP052/ASYNC401 in source (annotations and
   `pytest.RaisesGroup`) rather than suppressing them. This raises the counted
-  file overage from 21 to 76 files and the net line count to +528, still under
+  file overage from 21 to 76 files and the net line count to +557, still under
   the 900-line limit; the largest part is the mechanical annotation update
   across 62 context-manager helpers.
 - 2026-12-23: Reclassified the post-merge Dependabot refresh check as a later
@@ -373,6 +377,11 @@ exercises above; `#893`'s current head already includes the guarded `0c0b7823`.
   check with an isolated `python -I -S` execution under an empty `PATH` that
   proves the stdlib-only lookup behaviourally. Also corrected the developers'
   guide to name `scripts/tool_pin_sites.py` as the site-table owner.
+- 2026-12-23: The CodeScene check on `8d382acd5` flagged Code Duplication
+  between the two reader-CLI tests in `test_ruff_manifest_pin.py`. Extracted
+  the shared subprocess invocation into `_run_reader_script` so the normal and
+  isolated `-I -S` cases share one implementation; CodeScene now scores the
+  file 10.0 locally.
 
 ## Verification plan
 
