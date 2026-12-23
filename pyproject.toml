@@ -35,9 +35,9 @@ dev = [
     "pytest-benchmark",
     "pytest-bdd>=9.0.1",
     # This group is the single authoritative declaration of the ruff, ty and
-    # maturin versions. `make sync-tool-pins` derives the Makefile defaults,
-    # the ci.yml env pins and the wheel workflow/action literals from it, and
-    # `make check-tool-pins` fails when one has drifted.
+    # maturin versions. The Makefile resolves Ruff from this pin at runtime;
+    # `make sync-tool-pins` derives the ty and maturin literals from it, and
+    # `make check-tool-pins` fails when any declaration or lock entry drifts.
     "ruff==0.16.4",
     "pyright",
     "pytest-timeout",

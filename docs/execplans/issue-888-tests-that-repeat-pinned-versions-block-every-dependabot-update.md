@@ -149,8 +149,18 @@ Budget limits exclude this ExecPlan file.
       lint`, `make doctest`, and `make markdownlint` passed. Negative controls:
       deleting the event guard from either action's save condition failed the
       new regression matrix (2 failed, 30 passed each). CI on `dfded979` green.
-- [ ] EP-M3: Resolve Ruff from `pyproject.toml` in Make, remove the CI
-      literal, update tool-pin sync, tests, docs, and ADR-0003 addendum.
+- [x] EP-M3: Ruff's Make `RUFF_VERSION ?=` resolves the exact `ruff==` pin
+      from `pyproject.toml` through `scripts/read_tool_pin.py` (stdlib only)
+      invoked with the host interpreter, with no uv call during expansion; the
+      workflow `RUFF_VERSION` literal is removed; `scripts/tool_pin_sites.py`
+      holds the model while `scripts/tool_pins.py` exposes `canonical_pin` and
+      keeps canonical/lock validation for Ruff; sync fixtures, toolchain tests,
+      formatting contract, developer guide, and ADR-0003 addendum are updated.
+      Verified `make -n check-fmt lint` selects the manifest pin by default,
+      an override bypasses the lookup, an unrelated target does not perform
+      it, and a malformed pin fails before Ruff. A simulated Ruff 0.17.7
+      manifest and lock bump passes `make check-tool-pins` with no literal
+      sync.
 - [ ] EP-M4: Exercise `#669`, `#875`, and `#880` separately, run repository
       gates, create the draft PR, run CodeRabbit review, and merge.
 

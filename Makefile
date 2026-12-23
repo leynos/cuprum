@@ -364,13 +364,19 @@ endif
 LOCAL_TOOL_PATH ?= $(PATH)
 UV_RUN_ENV = $(LOCAL_TOOL_ENV) $(UV_ENV)
 RUFF_ENV = RAYON_NUM_THREADS=1
-# Pin Ruff so `make` invokes the same version as the `ruff==` dev dependency
-# in pyproject.toml and the RUFF_VERSION env in .github/workflows/ci.yml.
-# Bump all three sites together: a version mismatch causes version-skew lint
-# failures because rule sets differ between Ruff releases. The pin-parity
-# contract test in cuprum/unittests/test_toolchain_pins.py enforces this.
-RUFF_VERSION ?= 0.16.4
-RUFF = $(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from $(call shell_quote,ruff==$(RUFF_VERSION)) ruff
+# Resolve Ruff's release from the canonical `ruff==` pin in pyproject.toml at
+# the moment a Ruff recipe expands. The `?=` default is lazy: it runs the host
+# interpreter already selected for the environment guard through the standard
+# library reader, never uv and never an environment sync. A command-line
+# RUFF_VERSION override bypasses the lookup, and a target that does not expand
+# $(RUFF) never performs it. If the manifest declaration cannot be read, Make
+# fails with the reader's diagnostic before invoking Ruff.
+RUFF_VERSION ?= $(shell $(call shell_quote,$(UV_GUARD_PYTHON)) \
+  $(call shell_quote,$(CURDIR)/scripts/read_tool_pin.py) \
+  --root $(call shell_quote,$(CURDIR)) ruff)
+RUFF_PIN = $(if $(strip $(RUFF_VERSION)),$(strip $(RUFF_VERSION)),\
+  $(error Cannot read the ruff version from pyproject.toml; fix the dev-group pin or set RUFF_VERSION explicitly))
+RUFF = $(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from $(call shell_quote,ruff==$(RUFF_PIN)) ruff
 # Pin ty so `make` and CI invoke the same typechecker release. ty is pre-1.0
 # and diagnostics shift between releases, so an unpinned install breaks the
 # typecheck gate without any code change. Bump deliberately and fix new

@@ -33,13 +33,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The Makefile defaults RUFF_VERSION and TY_VERSION with `?=`, so these
-# workflow-level values are what every `make` invocation below actually
-# runs. The pin-parity contract test in
-# cuprum/unittests/test_toolchain_pins.py keeps them aligned with the
-# Makefile defaults and the pyproject.toml dev dependencies.
+# The Makefile defaults TY_VERSION with `?=`, so these workflow-level values
+# are what every `make` invocation below actually runs. The pin-parity contract
+# test in cuprum/unittests/test_toolchain_pins.py keeps them aligned with the
+# Makefile defaults and the pyproject.toml dev dependencies. Ruff has no
+# workflow literal: its Make default reads the pyproject.toml pin at runtime.
 env:
-  RUFF_VERSION: '0.16.4'
   TY_VERSION: '0.0.74'
   PYLINT_VERSION: '4.0.9'
   ASTROID_VERSION: '4.0.4'

@@ -11,6 +11,9 @@ with. The Makefile defaults, the workflow-level ``env`` pins, and the composite
 action's ``maturin-version`` default are plain Make or YAML text that cannot
 read that file, so this command derives those literals from the canonical
 group. A routine dependency update then cannot leave one of them behind.
+Ruff has no derived literal: the Makefile reads its version from the manifest
+when a Ruff recipe expands, so only its canonical and ``uv.lock`` entries are
+validated.
 
 ``uv.lock`` is never rewritten: uv owns the lockfile, and resolving it can also
 move unrelated transitive packages. The command reports outstanding lock work

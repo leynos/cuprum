@@ -1443,11 +1443,12 @@ entry in `pyproject.toml` (`ruff==X.Y.Z`, and so on) is that declaration and
 the only one a contributor edits by hand. Several executable inputs cannot read
 it — the Makefile defaults, the workflow-level `env` selectors, and the
 composite action's `maturin-version` default are plain Make or YAML text — so
-each of them repeats the literal:
+each of them that needs a literal repeats it:
 
-- `Makefile`: the `RUFF_VERSION` and `TY_VERSION` defaults.
-- `.github/workflows/ci.yml`: the `RUFF_VERSION` and `TY_VERSION` `env`
-  selectors.
+- `Makefile`: the `RUFF_VERSION` default is resolved from the manifest at
+  runtime (see below), and the `TY_VERSION` default is a literal.
+- `.github/workflows/ci.yml`: the `TY_VERSION` `env` selector. Ruff has no
+  workflow literal.
 - `.github/workflows/build-wheels.yml`: `MATURIN_VERSION`.
 - `.github/actions/build-wheels/action.yml`: the `maturin-version` input
   default.
@@ -9299,15 +9300,21 @@ Ruff and ty are invoked through pinned `uv tool run` commands rather than
 floating host tools. `RUFF` expands to
 `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run`, followed by
 `--from 'ruff==$(RUFF_VERSION)' ruff`; `TY` expands to
-`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`. The
-Makefile defaults are `RUFF_VERSION ?= 0.16.4` and `TY_VERSION ?= 0.0.74`; the
-workflow-level `RUFF_VERSION: '0.16.4'` and `TY_VERSION: '0.0.74'` environment
-values in `.github/workflows/ci.yml` override those defaults, and the
-pin-parity contract test keeps all three sites aligned with the
-`pyproject.toml` dev dependencies. The `typecheck` recipe passes
-`--python .venv` so the tool-run ty process checks the project environment.
-`interrogate` runs through `$(GUARDED_UV) run` in the `lint` recipe, as `RUFF`
-and `TY` do.
+`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`.
+`RUFF_VERSION` is a lazy `?=` default resolved through the host interpreter
+already selected for the environment guard (`scripts/read_tool_pin.py`,
+standard library only), which reads the exact `ruff==` requirement from the
+`pyproject.toml` dev group. No uv invocation or environment sync happens during
+Make expansion, a target that does not expand `$(RUFF)` never performs the
+lookup, and a command-line `RUFF_VERSION` override bypasses it. If the manifest
+declaration is missing or malformed, Make fails with the reader's diagnostic
+before invoking Ruff. `TY_VERSION` remains a Makefile default of `0.0.74`; the
+workflow-level `TY_VERSION: '0.0.74'` environment value in
+`.github/workflows/ci.yml` overrides that default, and the pin-parity contract
+test keeps the literal sites, the canonical manifest pins, and `uv.lock`
+aligned. The `typecheck` recipe passes `--python .venv` so the tool-run ty
+process checks the project environment. `interrogate` runs through
+`$(GUARDED_UV) run` in the `lint` recipe, as `RUFF` and `TY` do.
 
 Because `interrogate` requires a docstring on every documentable node,
 documenting a large module can take it over the project's 400-line ceiling
@@ -9336,7 +9343,7 @@ Table: Lint-related Makefile variables and their defaults.
 | Variable                | Default                                                                                | Purpose                                                                                                                                                   |
 | ----------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VENV_TOOLS`            | `pytest ruff`                                                                          | Tools checked in the project virtualenv; Ruff uses its pinned command.                                                                                    |
-| `RUFF_VERSION`          | `0.16.4`                                                                               | Ruff release supplied to `uv tool run --from`.                                                                                                            |
+| `RUFF_VERSION`          | Resolved from `pyproject.toml`                                                         | Exact Ruff release read at recipe expansion; override on the command line for diagnosis.                                                                  |
 | `RUFF_ENV`              | `RAYON_NUM_THREADS=1`                                                                  | Keeps Ruff parallelism deterministic for the lint and format gates.                                                                                       |
 | `RUFF`                  | `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ruff==$(RUFF_VERSION)' ruff` | Pinned Ruff command used by `fmt`, `check-fmt`, and `lint`.                                                                                               |
 | `TY_VERSION`            | `0.0.74`                                                                               | ty release supplied to `uv tool run --from`.                                                                                                              |
@@ -9442,11 +9449,12 @@ The canonical lint configuration lives in `pyproject.toml`:
 - `[dependency-groups] dev` pins `ruff==0.16.4`. The pin exists so that Ruff's
   version — and therefore its rule set and preview-rule behaviour — is
   reproducible between developer machines and CI; an unpinned Ruff could
-  silently gain or lose findings when a new release ships. The same version is
-  pinned as `RUFF_VERSION` in the Makefile and in `.github/workflows/ci.yml`;
-  the pin-parity contract test in `cuprum/unittests/test_toolchain_pins.py`
-  keeps the three sites aligned (alongside the matching `ty` pins) without
-  asserting any specific version.
+  silently gain or lose findings when a new release ships. The Makefile resolves
+  `RUFF_VERSION` from this declaration at recipe expansion, so there is no
+  second Ruff version literal to update; the pin-parity contract test in
+  `cuprum/unittests/test_toolchain_pins.py` keeps the manifest pin and
+  `uv.lock` aligned (alongside the literal `ty` pins) without asserting any
+  specific version.
 - `[tool.ruff]` sets line length, preview mode, and target Python version.
 - `[tool.ruff.lint]` selects the active Ruff rule families; the selection
   mirrors the `episodic` repository's configuration, including `TD` (require
