@@ -309,7 +309,10 @@ and the shared teardown modules own one responsibility each:
 | Module                                    | Responsibility                                                                                   |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `cuprum/_supervise.py`                    | The supervisor entry point and its stdlib-only import graph                                      |
-| `cuprum/_supervisor_runtime.py`           | Subreaper setup, child-list discovery, and the supervision loop                                  |
+| `cuprum/_supervisor_runtime.py`           | Composition of supervisor startup and command supervision                                        |
+| `cuprum/_supervisor_startup.py`           | Descriptor arguments, subreaper setup, request validation and child-list discovery               |
+| `cuprum/_supervisor_supervision.py`       | Command spawn, supervision, cleanup and reaping                                                  |
+| `cuprum/_supervisor_spawn_request.py`     | Host configuration and bounded encoding of command inputs                                        |
 | `cuprum/_supervisor_signals.py`           | The supervisor's signal dispositions, wake-up pipe, standard-stream release, and failure reclaim |
 | `cuprum/_supervisor_spawn.py`             | Host-side supervisor spawn through the memfd request and the startup handshake                   |
 | `cuprum/_supervisor_process.py`           | The host process handle for the command's PID, stdio pipes and wait operations                   |
@@ -322,7 +325,7 @@ and the shared teardown modules own one responsibility each:
 | `cuprum/_supervisor_control.py`           | The control-channel wait, its selector, and the incremental request decoder                      |
 | `cuprum/_supervisor_handshake.py`         | The bounded read of the supervisor's first record                                                |
 | `cuprum/_supervisor_reclaim.py`           | Stopping, reaping, and reporting a supervisor whose startup handshake did not complete           |
-| `cuprum/_supervisor_messages.py`          | Rendering the exit and final wire messages for the supervisor                                    |
+| `cuprum/_supervisor_messages.py`          | Rendering and sending supervisor records, including failure diagnostics                          |
 | `cuprum/_supervisor_payload.py`           | The compound environment and resource-usage validators                                           |
 | `cuprum/_supervisor_validation.py`        | The scalar and list validators for every control record                                          |
 | `cuprum/_supervisor_fds.py`               | Descriptor relocation, so supervisor internals stay out of 0, 1, and 2                           |

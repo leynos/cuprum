@@ -2977,8 +2977,8 @@ owns the reporting.
 ### Observability of group teardown
 
 Process-group cleanup is observable through diagnostic log records, a
-`group_teardown` execution event, and two metric series. The log record is what
-a developer reads while debugging one run; the event is what an adapter
+`group_teardown` execution event, and three metric series. The log record is
+what a developer reads while debugging one run; the event is what an adapter
 consumes, so a teardown that left a process behind becomes a countable series
 rather than a line in a log nobody is tailing. The series are what the metrics
 adapter builds from that event:
@@ -3214,15 +3214,20 @@ teardown modules now lives in the repository layout guide, under
 is `_supervisor_runtime.py`; `_supervisor_pipes.py` owns stream transport work,
 `_supervisor_channel.py` owns control-channel framing, and
 `_supervisor_failures.py` maps failure records to host exceptions.
-`_supervisor_runtime.py` creates the error records. If wake-up pipe or signal
-handler installation fails before command creation, the host logs
-`cuprum.supervisor_unavailable` with `stage=signals` and the error number when
-available.
+`_supervisor_startup.py` validates the request and establishes subreaping.
+`_supervisor_supervision.py` owns the command lifetime, including reaping.
+`_supervisor_messages.py` builds and sends the wire records. A `spawn_input`
+failure tells the host to raise `ValueError` before assuming a command exists.
+`_supervisor_spawn_request.py` encodes the supplied environment or a snapshot
+of the host environment so supervisor locale coercion cannot leak into the
+command. If wake-up pipe or signal handler installation fails before command
+creation, the host logs `cuprum.supervisor_unavailable` with `stage=signals`
+and the error number when available.
 
 Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
 through the `cuprum._group_teardown` logger and delegates event publication to
 `_group_teardown.py`; the emitting module and the logger name differ, but the
-record and the `group_teardown` observe event still travel together. The
+event is published before logging so a raising handler cannot prevent it. The
 supervised outcomes are `supervised_cleanup_incomplete`,
 `supervised_record_missing`, `supervised_allowance_expired`, and
 `supervised_reclaim_failed`; the metrics adapter counts them in
@@ -3286,6 +3291,9 @@ keeps an explicit request from silently degrading to group-only cleanup.
 task ownership, line activity and exit time into post-exit collection.
 `_subprocess_stream_wait.py` and `_subprocess_stream_reconcile.py` use this
 state to decide how long to wait and which results to retain.
+`_CollectionTimeout.classify` in the reconciliation module distinguishes
+collection expiry from a consumer's own timeout and selects the join policy.
+The streamed run passes it the original exception and execution context.
 `_subprocess_stream_release.py` owns `_release_abandoned_run`,
 `_release_parked_stdin` and `_close_child_stdin`, which release an abandoned
 settlement and close a parked stdin writer or the child's stdin.
@@ -3298,7 +3306,9 @@ window. Both this hold and the rendezvous read the same
 `_published_writer_failure` in `_subprocess_task_outcomes.py` before selecting
 a consumer error. Direct and bounded reconciliation share `_start_settle` in
 `_subprocess_stream_settlement.py` to release parked stdin and retrieve late
-settlement failures.
+settlement failures. The settlement task, its timer and cancellation handling
+share one owner so exactly one path can claim the drains or abandon the work.
+Resource release remains in the separate release module.
 
 `_stream_capture_finalize.py` defines `_LateIoFinalization`.
 `_subprocess_stream_run.py` builds it from the collection context, writer
@@ -3400,12 +3410,14 @@ so that equal status values cannot hide an extra read.
 
 The process-tree and script fixtures share `WorkerOwner` in
 `tests/helpers/worker_owner.py` for fallback cleanup. Linux tree workers
-transfer a pidfd opened for themselves before writing their PID.
-`_supervised_worker_ownership.py` retains that handle for the fixture. Portable
-script probes use a control connection to a guardian that owns the unreaped
-child. Only these test fixtures use this handoff. A PID file can confirm
-readiness, but cannot authorize a signal because another process can reuse the
-PID within the same clock tick.
+transfer a pidfd opened for themselves before writing their PID. Before
+starting a tree, `require_tree_capability` checks that the test process can
+open its own pidfd and send signal zero through it. Missing support skips the
+affected local tests and fails them in CI. `_supervised_worker_ownership.py`
+retains that handle for the fixture. Portable script probes use a control
+connection to a guardian that owns the unreaped child. Only these test fixtures
+use this handoff. A PID file can confirm readiness, but cannot authorize a
+signal because another process can reuse the PID within the same clock tick.
 
 The Makefile includes `scripts/tests/test_supervised_contract_inherit.py` and
 `scripts/tests/test_supervised_inherited_output.py` in `PYTEST_TARGETS`. They

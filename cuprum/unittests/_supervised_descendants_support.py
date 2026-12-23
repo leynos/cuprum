@@ -35,7 +35,10 @@ from cuprum import (
     TimeoutExpired,
     sh,
 )
-from cuprum.unittests._supervised_tree_source import _TREE_SOURCE
+from cuprum.unittests._supervised_tree_source import (
+    _TREE_SOURCE,
+    require_tree_capability,
+)
 from cuprum.unittests._supervised_worker_ownership import (
     kill_recorded_worker as kill_recorded_worker,
 )
@@ -141,6 +144,7 @@ def tree_command(pid_file: Path, leader_mode: str) -> SafeCmd:
     SafeCmd
         The command, catalogued against the running interpreter.
     """
+    require_tree_capability(os.environ)
     return _PYTHON("-c", _TREE_SOURCE, str(pid_file), leader_mode)
 
 

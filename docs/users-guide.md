@@ -4830,16 +4830,17 @@ not the default.
 
 #### Choose between descendant reclamation and the terminal
 
-Ownership and session leadership are the same switch, and in this release there
-is no way to have one without the other. `OWN_GROUP` is implemented by passing
-`start_new_session=True` to the spawn, so the child leads a new POSIX session
-as well as a new process group; `INHERIT` does neither. A caller that needs the
-caller's session preserved — as `subprocess.run` leaves it — therefore cannot
-also ask Cuprum to reclaim descendants. Table 11 gives the two outcomes, and
-the choice is made once per run, before the child starts. Its `INHERIT` column
-inherits the caller's position rather than granting one: a caller with no
-controlling terminal, or outside the terminal's foreground process group,
-passes that state on unchanged.
+For `OWN_GROUP`, group ownership and session leadership share the same switch.
+Cuprum starts the child in a new POSIX session and process group with
+`start_new_session=True`. The child leads both. `INHERIT` keeps the caller's
+session and process group, leaving descendants outside Cuprum's cleanup. For
+collected runs on Linux, `SUPERVISE_DESCENDANTS` keeps the caller's session and
+makes bounded attempts to reclaim descendants through a subreaper.
+
+Table 11 compares the two policies available without a Linux subreaper. Its
+`INHERIT` column inherits the caller's position rather than granting one: a
+caller with no controlling terminal, or outside the terminal's foreground
+process group, passes that state on unchanged.
 
 | Behaviour                                     | `INHERIT` (default)              | `OWN_GROUP`                       |
 | --------------------------------------------- | -------------------------------- | --------------------------------- |
@@ -4925,18 +4926,14 @@ else:
     )
 ```
 
-**What a launcher should do.** Cuprum offers no policy that owns the group
-without calling `setsid`, so a downstream that must preserve the caller's
-session has two honest options: keep `INHERIT` and accept that a timed-out
-descendant outlives the run, or take `OWN_GROUP` and accept that the child
-loses the controlling terminal. If the first is unacceptable and the second
-changes observable behaviour, the descendant reclamation has to come from
-outside Cuprum — a supervisor, a cgroup, or a container — which is the same
-conclusion the bounded guarantee below reaches for descendants that leave the
-group. Recording the coupling here is deliberate: it is a limit of this release
-rather than a property of POSIX, because `setpgid(0, 0)` would create a group
-without a session. Cuprum does not use it, and a caller should not assume a
-future release will choose differently without a documented decision.
+**What a launcher should do.** For a collected run on Linux that needs the
+caller's session and descendant cleanup, select `SUPERVISE_DESCENDANTS` and
+check its [limits](#reclaim-a-descendant-that-leaves-the-group). Detached
+launch and routes other than collected runs refuse this policy. Where it is
+unavailable, keep `INHERIT` to preserve the session and arrange external
+cleanup if needed. If the child can give up the controlling terminal and
+cleanup within its new group is sufficient, take `OWN_GROUP`. Cuprum does not
+offer a group-only `setpgid(0, 0)` option.
 
 #### Reclaim a descendant that leaves the group
 
@@ -5056,24 +5053,31 @@ orphaned it. A child first seen after the shared grace still receives its own
 handler.
 
 Unlike `OWN_GROUP`, the command stays in the caller's session. Terminal signals
-reach it directly, and the supervisor treats `SIGTERM`, `SIGINT`, and `SIGHUP`
-as cleanup requests. The supervisor is an ancestor, not a sandbox: a descendant
-that an external tracer reparents outside the supervisor's subtree, a process
-that is not a descendant, and a child stuck in an uninterruptible sleep are
-outside the guarantee. Detected survivors, refused signals, and failed reaps
-are reported by the diagnostics below; a descendant that an external
-reparenting removes from the supervisor's subtree can survive without a cleanup
-diagnostic, so the absence of a warning is not proof that every descendant is
-gone.
+can reach it directly. The command keeps inherited ignore dispositions for
+`SIGTERM`, `SIGINT` and `SIGHUP`. The supervisor treats these signals as
+cleanup requests unless it inherited an instruction to ignore them. The
+supervisor is an ancestor, not a sandbox: a descendant that an external tracer
+reparents outside the supervisor's subtree, a process that is not a descendant,
+and a child stuck in an uninterruptible sleep are outside the guarantee.
+Detected survivors, refused signals, and failed reaps are reported by the
+diagnostics below; a descendant that an external reparenting removes from the
+supervisor's subtree can survive without a cleanup diagnostic, so the absence
+of a warning is not proof that every descendant is gone.
 
-A kernel refusal of the subreaper request or a malformed spawn request is
+The host supplies the command environment explicitly, including inherited
+values. Locale initialization in the supervisor cannot change the command's
+`LC_CTYPE`. The encoded spawn request, including that environment, must fit in
+8 MiB. An oversized request raises `ValueError` before supervisor startup.
+
+A kernel refusal of the subreaper request or a malformed protocol record is
 raised as a `RuntimeError` naming the stage, before the command exists. A
 supervisor that exits before reporting a started command is a startup failure
 too, but the command may already exist: the supervisor creates it before
 announcing it, so cuprum reclaims the supervisor and reports the failure
 without promising the command was never started. A command the supervisor
 cannot create keeps its ordinary error: a missing executable is still
-`FileNotFoundError`. If a supervisor ends without recording the command's exit
+`FileNotFoundError`, and invalid command arguments such as an embedded NUL raise
+`ValueError`. If a supervisor ends without recording the command's exit
 status, cuprum raises a `RuntimeError` instead of returning a result with a
 guessed status. A procfs mount rendered in another PID namespace is refused
 before the command starts, because its child numbers could name unrelated

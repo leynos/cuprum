@@ -15,7 +15,7 @@ import typing as typ
 from cuprum._context_policy import _merge_env
 from cuprum._stdio_ownership import _output_stdio, _stdin_stdio
 from cuprum._subprocess_context import _cwd_arg, _ownership_spawn_kwargs
-from cuprum._supervisor_spawn import _SupervisedSpawnConfig
+from cuprum._supervisor_spawn_request import _SupervisedSpawnConfig
 from cuprum._wait4_spawn import DirectProcessConfig
 
 if typ.TYPE_CHECKING:

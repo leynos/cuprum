@@ -996,7 +996,7 @@ reason = "A result-construction keyword payload and the supervisor's final recor
 [[tool.duplication_gate.allow]]
 members = [
     "cuprum/_subprocess_outcome.py::_SharedResultFields",
-    "cuprum/_supervisor_spawn.py::_SupervisedSpawnConfig",
+    "cuprum/_supervisor_spawn_request.py::_SupervisedSpawnConfig",
 ]
 reason = "A result-field TypedDict and a supervised-spawn request dataclass. They share annotated-field shape and a few names because both describe aspects of the same command, but one is the declaration of what a settled run reports and the other is the input that starts a supervisor. A shared base would couple an outcome record to a spawn request and make the result vocabulary depend on the supervision route."
 

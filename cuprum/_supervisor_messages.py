@@ -9,11 +9,17 @@ Only the standard library is used.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses as dc
 import os
 import typing as typ
 
+from cuprum._supervisor_protocol import encode_frame
+
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+    import socket
+
     from cuprum._supervisor_cleanup import _Ledger
     from cuprum._supervisor_records import _Final
 
@@ -66,3 +72,26 @@ def final_message(record: _Final) -> dict[str, object]:
 
 
 __all__ = ["_exited_message", "final_message"]
+
+
+def _send(control: socket.socket, message: cabc.Mapping[str, object]) -> None:
+    """Send one framed message, ignoring a host that has already gone."""
+    with contextlib.suppress(OSError):
+        control.sendall(encode_frame(message))
+
+
+def _failure(stage: str, error: BaseException) -> dict[str, object]:
+    """Render a supervisor failure as its wire message.
+
+    Returns
+    -------
+    dict[str, object]
+        The error record the host decodes.
+    """
+    return {
+        "type": "error",
+        "stage": stage,
+        "errno": getattr(error, "errno", None),
+        "message": str(error),
+        "filename": getattr(error, "filename", None),
+    }

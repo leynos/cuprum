@@ -11,6 +11,7 @@ import struct
 
 import pytest
 
+from cuprum._supervisor_messages import final_message
 from cuprum._supervisor_protocol import (
     _Exited,
     _Failure,
@@ -21,7 +22,6 @@ from cuprum._supervisor_protocol import (
     _Usage,
     decode_record,
 )
-from cuprum._supervisor_runtime import final_message
 
 _VALID_USAGE = {
     "max_rss_bytes": 1_048_576,

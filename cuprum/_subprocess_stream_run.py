@@ -85,7 +85,6 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._subprocess_stream_reconcile import (
     _CollectionTimeout,
     _reconcile_collection_timeout,
-    _reconcile_policy,
 )
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum._subprocess_wait import (
@@ -95,8 +94,6 @@ from cuprum._subprocess_wait import (
 )
 from cuprum._subprocess_wait_types import (
     _CollectionContext,
-    _CollectionExpiredError,
-    _CollectionExpiry,
 )
 from cuprum._supervisor_teardown import settle_supervised_cleanup, supervised_view
 
@@ -264,15 +261,10 @@ async def _collect_stream_output(ctx: _CollectionContext) -> _DrainPair:
             unproven=unproven,
         )
     except TimeoutError as exc:
-        preserve = exc.preserve if isinstance(exc, _CollectionExpiredError) else False
         drained = await _reconcile_collection_timeout(
             ctx,
             _settle_group_and_reconcile_consumers,
-            _CollectionTimeout(
-                exc=exc,
-                expiry=_CollectionExpiry(preserve=preserve),
-                policy=_reconcile_policy(execution),
-            ),
+            _CollectionTimeout.classify(exc, execution),
         )
         await _finalize_captures_and_raise_if_io_finished_late(
             _LateIoFinalization.from_context(ctx, writer, drained)

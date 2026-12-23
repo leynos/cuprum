@@ -153,8 +153,7 @@ def report_supervised_cleanup(
     observation: _StageObservation | None,
     report: SupervisedCleanupReport,
 ) -> None:
-    """Log one supervised cleanup outcome and publish it as an event."""
-    _LOGGER.warning(_MESSAGES[report.outcome], *_log_args(report))
+    """Publish the cleanup outcome before a warning handler can interrupt it."""
     publish_group_outcome(
         observation,
         GroupOutcomeEvent(
@@ -165,6 +164,7 @@ def report_supervised_cleanup(
             settle_s=report.settle_s,
         ),
     )
+    _LOGGER.warning(_MESSAGES[report.outcome], *_log_args(report))
 
 
 def report_supervised_final(

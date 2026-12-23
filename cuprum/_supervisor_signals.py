@@ -131,7 +131,8 @@ def install_signal_handlers(flags: dict[str, bool]) -> _WakeUpPipe:
             flags["terminate"] = True
 
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(number, _terminate)
+            if signal.getsignal(number) != signal.SIG_IGN:
+                signal.signal(number, _terminate)
         signal.signal(signal.SIGCHLD, lambda _number, _frame: None)
         signal.set_wakeup_fd(pipe.write_fd)
     except BaseException:
@@ -156,7 +157,8 @@ def restore_signal_handlers(pipe: _WakeUpPipe) -> tuple[OSError, ...]:
         signal.SIGHUP,
         signal.SIGCHLD,
     ):
-        signal.signal(number, signal.SIG_DFL)
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, signal.SIG_DFL)
     descriptors = (pipe.read_fd, pipe.write_fd)
     if previous >= 0 and previous not in descriptors:
         return _close_descriptors(*descriptors, previous)

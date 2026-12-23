@@ -218,6 +218,26 @@ class _RecordingObservation:
         self.events.append((phase, details))
 
 
+def test_cleanup_event_survives_a_raising_warning_handler() -> None:
+    """A broken warning handler must not prevent the cleanup metric."""
+    from unittest import mock
+
+    recorder = _RecordingObservation()
+    logger = logging.getLogger("cuprum._group_teardown")
+    with (
+        mock.patch.object(logger, "warning", side_effect=RuntimeError("handler")),
+        pytest.raises(RuntimeError, match="handler"),
+    ):
+        report_supervised_cleanup(
+            typ.cast("_StageObservation", recorder),
+            SupervisedCleanupReport.reclaim_failed(4_000_009),
+        )
+    events = [(phase, event.group_outcome) for phase, event in recorder.events]
+    assert events == [
+        ("group_teardown", GroupTeardownOutcome.SUPERVISED_RECLAIM_FAILED)
+    ], f"expected one reclaim event despite logging failure, got {events!r}"
+
+
 def test_supervised_cleanup_outcomes_are_published_as_events() -> None:
     """Each supervised cleanup outcome reaches the observe-event channel."""
     final = _Final(
@@ -272,6 +292,8 @@ def test_signal_setup_failure_reaches_host_before_spawn(
     from unittest import mock
 
     from cuprum import _supervisor_runtime as runtime
+    from cuprum import _supervisor_startup as startup
+    from cuprum import _supervisor_supervision as supervision
     from cuprum._supervisor_channel import _AsyncFrameReader
     from cuprum._supervisor_protocol import decode_record
 
@@ -279,13 +301,13 @@ def test_signal_setup_failure_reaches_host_before_spawn(
     with (
         host,
         child,
-        mock.patch.object(runtime, "_prepare_run"),
+        mock.patch.object(startup, "_prepare_run"),
         mock.patch.object(
-            runtime,
+            supervision,
             "install_signal_handlers",
             side_effect=OSError(errno.EMFILE, "wake pipe"),
         ),
-        mock.patch.object(runtime, "_spawn_command") as spawn,
+        mock.patch.object(supervision, "_spawn_command") as spawn,
     ):
         host.settimeout(0.0)
         status = runtime.main([

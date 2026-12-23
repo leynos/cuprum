@@ -18,8 +18,8 @@ from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_spawn import (
     _control_socket,
     _start_supervisor,
-    _SupervisedSpawnConfig,
 )
+from cuprum._supervisor_spawn_request import _SupervisedSpawnConfig
 from cuprum.unittests._supervisor_review_support import _linux_only, _posix_only
 
 pytestmark = _posix_only
