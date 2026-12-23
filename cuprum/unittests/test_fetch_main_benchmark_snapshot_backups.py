@@ -33,6 +33,7 @@ from cuprum.unittests._artefact_archive_support import (
 from cuprum.unittests._benchmark_publication_hooks import (
     InstallHook,
     InstallRequest,
+    fail_on,
     patch_install,
     real_install,
 )
@@ -66,18 +67,6 @@ def _backup_path(output_dir: pth.Path) -> pth.Path:
     return backup
 
 
-def _fail_on_b(
-    request: InstallRequest,
-    source_fd: int,
-    destination_fd: int,
-) -> None:
-    """Fail publication of b.json while installing a.json."""
-    if request.destination.name == "b.json":
-        msg = "publication failed"
-        raise OSError(msg)
-    real_install(request, source_fd, destination_fd)
-
-
 def _corrupt_access_time_hook(output_dir: pth.Path) -> InstallHook:
     """Return a hook that changes the snapshot atime then fails publication."""
 
@@ -107,6 +96,62 @@ def _overwrite_preserving_metadata(path: pth.Path, content: bytes) -> None:
     path.write_bytes(content)
     path.chmod(stat.S_IMODE(original.st_mode))
     os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+
+def _refuse_named_snapshots(
+    monkeypatch: pytest.MonkeyPatch,
+    refused_names: set[str],
+) -> None:
+    """Patch snapshot opening to refuse names recorded during publication."""
+    real_open = restore_module.open_regular_at
+
+    def refuse_snapshot(
+        parent_fd: int,
+        name: str,
+        *,
+        destination: pth.Path,
+    ) -> tuple[int, os.stat_result]:
+        """Refuse to open a snapshot named in *refused_names*."""
+        if name in refused_names:
+            msg = "snapshot unreadable"
+            raise OSError(msg)
+        return real_open(parent_fd, name, destination=destination)
+
+    monkeypatch.setattr(restore_module, "open_regular_at", refuse_snapshot)
+
+
+def _record_b_snapshot_then_fail_c(
+    output_dir: pth.Path,
+    refused_names: set[str],
+) -> InstallHook:
+    """Return a hook that records b.json's snapshot and fails c.json."""
+
+    def record_then_fail(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Record b.json's snapshot name and fail c.json's publication."""
+        if request.destination.name == "c.json":
+            (staging,) = output_dir.glob(".artefact-*")
+            manifest = json.loads(
+                (staging / "backup" / "manifest.json").read_text(encoding="utf-8")
+            )
+            for backup_name, destination_name in manifest.items():
+                if destination_name == "b.json":
+                    refused_names.add(pth.Path(backup_name).name)
+            msg = "publication failed"
+            raise OSError(msg)
+        real_install(request, source_fd, destination_fd)
+
+    return record_then_fail
+
+
+def _unresolved_manifest(staging: pth.Path) -> dict[str, list[str]]:
+    """Return the parsed unresolved manifest retained in *staging*."""
+    return json.loads(
+        (staging / "backup" / "unresolved.json").read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.skipif(
@@ -213,9 +258,7 @@ def test_corrupted_snapshot_leaves_destination_unresolved(
     assert backup.read_bytes() == b"tampered", "the retained backup must survive"
     staging_dirs = list(output_dir.glob(".artefact-*"))
     assert len(staging_dirs) == 1, "incomplete rollback must retain staging"
-    unresolved = json.loads(
-        (staging_dirs[0] / "backup" / "unresolved.json").read_text(encoding="utf-8")
-    )
+    unresolved = _unresolved_manifest(staging_dirs[0])
     assert str(existing) in unresolved["unknown"], (
         "the unverifiable destination must be listed under unknown"
     )
@@ -274,11 +317,7 @@ def test_missing_snapshot_leaves_destination_unresolved(
     assert first not in caught.value.unresolved, (
         "the restored destination must not be reported unresolved"
     )
-    unresolved = json.loads(
-        (caught.value.staging_dir / "backup" / "unresolved.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    unresolved = _unresolved_manifest(caught.value.staging_dir)
     assert str(second) in unresolved["unknown"], (
         "the missing snapshot must be listed under unknown"
     )
@@ -483,7 +522,7 @@ def test_snapshot_read_failure_is_recorded_as_unknown(
         )
 
     monkeypatch.setattr(restore_module, "open_file_descriptor", fail_read)
-    patch_install(monkeypatch, _fail_on_b)
+    patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(RollbackIncompleteError) as caught:
         extract_artefact_archive(
@@ -502,9 +541,7 @@ def test_snapshot_read_failure_is_recorded_as_unknown(
         "the destination must be reported unresolved"
     )
     staging = caught.value.staging_dir
-    unresolved = json.loads(
-        (staging / "backup" / "unresolved.json").read_text(encoding="utf-8")
-    )
+    unresolved = _unresolved_manifest(staging)
     assert str(existing) in unresolved["unknown"], (
         "the unreadable snapshot must be recorded as unknown in the manifest"
     )
@@ -612,7 +649,7 @@ def test_snapshot_stream_construction_failure_is_recorded_as_unknown(
         raise OSError(msg)
 
     monkeypatch.setattr(restore_module, "open_file_descriptor", refuse_stream)
-    patch_install(monkeypatch, _fail_on_b)
+    patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(RollbackIncompleteError) as caught:
         extract_artefact_archive(
@@ -630,11 +667,7 @@ def test_snapshot_stream_construction_failure_is_recorded_as_unknown(
     assert existing in caught.value.unresolved, (
         "the destination must be reported unresolved"
     )
-    unresolved = json.loads(
-        (caught.value.staging_dir / "backup" / "unresolved.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    unresolved = _unresolved_manifest(caught.value.staging_dir)
     assert str(existing) in unresolved["unknown"], (
         "the unopenable snapshot must be recorded as unknown in the manifest"
     )
@@ -649,44 +682,41 @@ def test_unreadable_snapshot_leaves_destination_unresolved(
 ) -> None:
     """An opened snapshot that cannot be read is never installed."""
     output_dir = _output_dir(tmp_path)
-    existing = _existing_destination(output_dir, b"original")
-    real_open = restore_module.open_regular_at
-
-    def refuse_snapshot(
-        parent_fd: int,
-        name: str,
-        *,
-        destination: pth.Path,
-    ) -> tuple[int, os.stat_result]:
-        """Refuse to open the snapshot, as an unreadable backup would."""
-        if destination.name.endswith(".backup"):
-            msg = "snapshot unreadable"
-            raise OSError(msg)
-        return real_open(parent_fd, name, destination=destination)
-
-    monkeypatch.setattr(restore_module, "open_regular_at", refuse_snapshot)
-    patch_install(monkeypatch, _fail_on_b)
+    first = _existing_destination(output_dir, b"old-a")
+    second = _existing_destination(output_dir, b"old-b", name="b.json")
+    refused_names: set[str] = set()
+    _refuse_named_snapshots(monkeypatch, refused_names)
+    patch_install(
+        monkeypatch, _record_b_snapshot_then_fail_c(output_dir, refused_names)
+    )
 
     with pytest.raises(RollbackIncompleteError) as caught:
         extract_artefact_archive(
             archive_bytes=_zip_bytes({
-                "a.json": b'{"new": true}',
-                "b.json": b'{"second": true}',
+                "a.json": b"new-a",
+                "b.json": b"new-b",
+                "c.json": b"new-c",
             }),
             output_dir=output_dir,
             limits=_limits(),
         )
 
-    assert existing.read_bytes() == b'{"new": true}', (
+    assert second.read_bytes() == b"new-b", (
         "the unreadable snapshot must leave the destination untouched"
     )
-    assert existing in caught.value.unresolved, "the destination must be unresolved"
-    staging = caught.value.staging_dir
-    unresolved = json.loads(
-        (staging / "backup" / "unresolved.json").read_text(encoding="utf-8")
+    assert first.read_bytes() == b"old-a", (
+        "rollback must continue to the destination with a readable snapshot"
     )
-    assert str(existing) in unresolved["unknown"], (
+    assert second in caught.value.unresolved, "the destination must be unresolved"
+    assert first not in caught.value.unresolved, (
+        "the restored destination must not be reported unresolved"
+    )
+    unresolved = _unresolved_manifest(caught.value.staging_dir)
+    assert str(second) in unresolved["unknown"], (
         "the unreadable snapshot must be recorded as unknown in the manifest"
+    )
+    assert str(first) not in unresolved["unknown"], (
+        "the restored destination must not be listed under unknown"
     )
     assert not list(output_dir.glob(".cuprum-*.restore")), (
         "the restore temporary must be cleaned up"
