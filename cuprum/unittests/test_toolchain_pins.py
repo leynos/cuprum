@@ -272,21 +272,32 @@ def test_tool_pins_are_synchronized(tool: str, env_name: str, subject: str) -> N
     _assert_pins_agree(_read_pin_sites(repo_root(), tool, env_name), subject)
 
 
+def _pinned_sites(root: pth.Path) -> list[tuple[str, str, str]]:
+    """Return every ``(tool, site, value)`` triple a pin assertion covers."""
+    derived = [
+        (tool, site, value)
+        for tool, env_name, _subject in _TOOL_PIN_SITES
+        for site, value in _read_pin_sites(root, tool, env_name).items()
+    ]
+    canonical_only = [
+        (tool, site, value)
+        for tool in _CANONICAL_ONLY_TOOLS
+        for site, value in _read_canonical_only_sites(root, tool).items()
+    ]
+    return derived + canonical_only
+
+
+def _assert_release_version(tool: str, site: str, value: str) -> None:
+    """Assert one site pins an exact dotted release version."""
+    assert VERSION_RE.fullmatch(value), (
+        f"{site} pins {tool} as {value!r}, which is not an exact dotted release version"
+    )
+
+
 def test_ruff_and_ty_pins_are_release_versions() -> None:
     """Each pin is an exact release version, not a range or wildcard."""
-    root = repo_root()
-    for tool, env_name, _subject in _TOOL_PIN_SITES:
-        for site, value in _read_pin_sites(root, tool, env_name).items():
-            assert VERSION_RE.fullmatch(value), (
-                f"{site} pins {tool} as {value!r}, which is not an exact "
-                "dotted release version"
-            )
-    for tool in _CANONICAL_ONLY_TOOLS:
-        for site, value in _read_canonical_only_sites(root, tool).items():
-            assert VERSION_RE.fullmatch(value), (
-                f"{site} pins {tool} as {value!r}, which is not an exact "
-                "dotted release version"
-            )
+    for tool, site, value in _pinned_sites(repo_root()):
+        _assert_release_version(tool, site, value)
 
 
 def _read_canonical_only_sites(root: pth.Path, tool: str) -> dict[str, str]:
