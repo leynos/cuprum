@@ -139,11 +139,12 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
     ) -> StreamClosures:
         """Consume both live streams concurrently, then report how each ended.
 
-        Reading one stream to end-of-stream before the other deadlocks a child
-        that filled the unread stream first, because the live queue applies
-        backpressure rather than dropping bytes. This services both readers at
-        once. Per-stream order is preserved, each consumer is awaited before
-        the next chunk on its stream, and there is no cross-stream order.
+        Sequential reads can deadlock if the child blocks writing the unread
+        stream before it can close the other. The live queue applies
+        backpressure, but the transport and pipe can still buffer bytes.
+        This helper services both readers concurrently. It preserves
+        per-stream order and awaits each consumer before taking
+        the next chunk on its stream. There is no cross-stream order.
 
         The helper does not settle the run: it does not call ``wait()``, close
         stdin, signal the child, or release the live queues. A clean drain means

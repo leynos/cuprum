@@ -1,10 +1,10 @@
 """Scripted real-child scenarios for the concurrent live-byte drain helper.
 
-The failure these cover is the one Ishiban reported: a child that writes more
-than the queue bound to stderr before it writes stdout, read in the guide's old
-order, blocks forever because nobody is servicing stderr. A small
-``max_buffered_bytes`` makes the child's progress causally dependent on both
-streams being read, so a sequential reader cannot pass by luck or timing.
+Ishiban reported a deadlock when a child blocked writing stderr before it
+could write stdout while the parent waited for stdout EOF. A small live queue
+encourages backpressure, but the transport and pipe can buffer more bytes.
+The sequential control checks for capacity waiting and a supervisor timeout
+on the test host.
 
 Each scenario runs in its own interpreter under
 :mod:`tests.helpers.supervised_scenario`, so the sequential-reader negative

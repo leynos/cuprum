@@ -4088,11 +4088,10 @@ explaining before showing the code.
 stdout and stderr are independent operating-system streams, each with a finite
 capacity. Cuprum deliberately delivers live bytes losslessly: while a reader is
 live, its queue waits for space rather than dropping a byte, so a consumer that
-stops reading applies backpressure to the child. A child that fills stderr
-before it writes anything to stdout therefore cannot progress until stderr is
-being read, and a parent that awaits stdout's end-of-stream first waits
-forever. The guideline ("consume each stream concurrently") is correct, but it
-is easy to read past, and a sequential example invites the hang.
+stops reading applies backpressure. Even with a full queue, the asyncio
+transport and OS pipe may still have space. If the child blocks writing stderr
+before it can write or close stdout, a parent waiting for stdout EOF before
+reading stderr can deadlock. Reversing the read order has the same risk.
 
 `drain()` removes that avoidable deadlock by servicing both live streams at
 once, including a stream the caller does not want. It cannot guarantee progress
