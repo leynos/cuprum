@@ -102,12 +102,14 @@ Budget limits exclude this ExecPlan file.
 ## Tolerances (exception triggers)
 
 - Scope: stop if Phase 1-3 requires more than 12 non-ExecPlan files or 900 net
-  code/config lines (excluding documentation and this ExecPlan). The
-  implementation exceeded the file-count limit: Phase 1-3 changed 21
-  non-ExecPlan code, test, and configuration files (net +427 lines, within the
-  line limit). The overage is the new pin model split
-  (`scripts/tool_pin_sites.py`, `scripts/read_tool_pin.py`) and their tests;
-  recorded in `Decision log` below.
+  code/config lines (excluding documentation and this ExecPlan). The branch
+  diff touches 23 non-ExecPlan paths: 21 counted code, test, and configuration
+  files (net +427 lines, within the line limit) plus the 2 documentation files
+  excluded by this tolerance (`docs/developers-guide.md` and
+  `docs/adrs/adr-0003-two-tier-python-linting.md`). The implementation exceeded
+  the file-count limit: 21 counted files against 12. The overage is the new pin
+  model split (`scripts/tool_pin_sites.py`, `scripts/read_tool_pin.py`) and
+  their tests; recorded in `Decision log` below.
 - Scope: stop if the upstream `shared-actions` change needs a public input or
   caller contract change beyond excluding pull-request events from baseline
   saves.
@@ -180,7 +182,16 @@ Budget limits exclude this ExecPlan file.
     rebased head `41147e28a`: `make check-fmt`, `make lint`, `make typecheck`,
     `make markdownlint`, `make check-tool-pins`, and
     `make test-workflow-contracts` passed; focused pytest 166 passed. The
-    pre-rebase `make test` passed (594s).
+    pre-rebase `make test` passed (594s). After the assessment repairs, the
+    full `make test` passed again at `0d70d0e54` (551s: 315 Rust tests passed
+    with 40 skipped, doctests ok, and the full Python suite green).
+  - A later `#880`-equivalent exercise with `RUFF_VERSION=0.17.7` passed
+    `make check-fmt` but `make lint` reported 424 Ruff errors, mostly renamed
+    rule selectors and suppression comments plus 62
+    `context-manager-iterator` and 4 `pytest-raises-exception-group` findings.
+    Those are genuine Ruff 0.17 migration work that belongs to `#880`'s
+    refreshed head after this base change lands, not to this change, which
+    keeps Ruff 0.16.4 as the manifest pin.
   - `coderabbit review --agent` on PR #897 raised five minor items, all
     repaired: assertion messages in `cuprum/unittests/test_uses_shared_action.py`,
     GFM footnotes and the corrected `../adrs/` link in this plan, a structured
@@ -256,6 +267,13 @@ Budget limits exclude this ExecPlan file.
   before importing `tomllib` and names Python 3.11 and `UV_GUARD_PYTHON` in its
   diagnostic, with a unit test; and this plan now records the file-count
   tolerance overage and the corrected retrospective.
+- 2026-12-23: The `#880` Ruff 0.17.7 exercise exposed migration findings (rule
+  selector renames, suppression-comment renames, `context-manager-iterator`, and
+  `pytest-raises-exception-group`). These are not defects of the single-source
+  design: the manifest-derived pin resolved `ruff==0.17.7` and the guarded
+  command ran it. Fixing them belongs to the refreshed Dependabot head for
+  `#880`, per Phase 4 Task 2, and is recorded as the post-merge verification
+  work.
 
 ## Verification plan
 
