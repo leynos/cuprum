@@ -1906,6 +1906,12 @@ with tempfile.TemporaryDirectory() as scratch:
             second_result = python(*show).run_sync(
                 context=ExecutionContext(cwd=second, env={"CUPRUM_CHILD": "second"})
             )
+            isolated = python(*show).run_sync(
+                context=ExecutionContext(
+                    env={"PATH": controlled_path, "CUPRUM_CHILD": "isolated"},
+                    env_mode=EnvMode.REPLACE,
+                )
+            )
         first_seen = json.loads(first_result.stdout)
         second_seen = json.loads(second_result.stdout)
         assert Path(first_seen["cwd"]) == first
@@ -1921,12 +1927,6 @@ with tempfile.TemporaryDirectory() as scratch:
         assert json.loads(redacted.stdout)["token"] is None
         assert os.environ["CUPRUM_TOKEN"] == "synthetic-secret"
 
-        isolated = python(*show).run_sync(
-            context=ExecutionContext(
-                env={"PATH": controlled_path, "CUPRUM_CHILD": "isolated"},
-                env_mode=EnvMode.REPLACE,
-            )
-        )
         seen = json.loads(isolated.stdout)
         assert seen["token"] is None and seen["scoped"] is None and seen["live"] is None
         assert seen["child"] == "isolated"
@@ -1947,7 +1947,9 @@ The two invocations observe different directories and child values, while the
 parent directory and `CUPRUM_TOKEN` remain unchanged. `REPLACE` keeps the
 parent credential, the live environment variable, and the outer scope overlay
 out of the isolated child; `UNSET` removes a variable for one run without
-touching the parent.
+touching the parent. Replacing `PATH` changes which bare names executable
+lookup can find; it is not an executable trust policy, because any directory it
+names may still hold an attacker-controlled file.
 
 #### Foreground commands and standard streams
 
@@ -2138,6 +2140,7 @@ from pathlib import Path
 from cuprum import (
     ExecutableResolutionError,
     ExecutionContext,
+    ForbiddenProgramError,
     InvalidExecutableBindingError,
     Program,
     ProgramCatalogue,
@@ -2188,6 +2191,17 @@ with tempfile.TemporaryDirectory() as scratch:
         )
     assert result.resolved_path == str(local)
     assert (result.stdout or "").strip() == str(local)
+
+    with (
+        scoped(ScopeConfig(allowlist=frozenset())),
+        bind_executable(TOOL, local, allow_relative=True),
+    ):
+        try:
+            tool().run_sync(context=ExecutionContext(cwd=work))
+        except ForbiddenProgramError as exc:
+            assert exc.program == TOOL
+        else:
+            raise AssertionError("an executable binding must not widen the allowlist")
 
     local.unlink()
     with (
@@ -2250,13 +2264,15 @@ with tempfile.TemporaryDirectory() as scratch:
 
 The explicit path runs the working-directory file even though a decoy with the
 same name comes first on `PATH`; deleting that file fails closed with
-`FileNotFoundError` rather than falling back to the decoy. A bare bound name is
-an intentional lookup and runs the `PATH` file. Registration, resolver, and
-launch failures are distinct: `InvalidExecutableBindingError` at registration,
-`ExecutableResolutionError` with the resolver's exception as `__cause__` at
-resolution, and `FileNotFoundError` or `PermissionError` at launch. The
-catalogue is a policy list, not an authenticity check for whichever file the
-filesystem selects.
+`FileNotFoundError` rather than falling back to the decoy. A scope whose
+allowlist omits the program refuses it with `ForbiddenProgramError` even while
+a binding is present, so a binding never widens the allowlist. A bare bound
+name is an intentional lookup and runs the `PATH` file. Registration, resolver,
+and launch failures are distinct: `InvalidExecutableBindingError` at
+registration, `ExecutableResolutionError` with the resolver's exception as
+`__cause__` at resolution, and `FileNotFoundError` or `PermissionError` at
+launch. The catalogue is a policy list, not an authenticity check for whichever
+file the filesystem selects.
 
 #### Non-zero exits and failure classification
 

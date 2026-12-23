@@ -183,6 +183,10 @@ candidate, and the guide states the beta4 default in prose.
   requirement, `PYTHONSAFEPATH=1` removal gate, cwd limitation, and post-beta4
   requalification step in `docs/developers-guide.md` for the CodeRabbit
   developer-documentation pre-merge finding.
+- [x] Strengthen the executed recipes against invariant V2 and V4: run the
+  `EnvMode.REPLACE` invocation inside the scoped overlay so it proves an outer
+  overlay is discarded, and assert `ForbiddenProgramError` when a scoped
+  allowlist omits a programme that still has a binding.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -404,6 +408,10 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   requalification step in `docs/developers-guide.md`, so the maintainer-facing
   tooling contract matches the users' guide and the CodeRabbit
   developer-documentation pre-merge check.
+- Place the `REPLACE` run inside the scoped overlay and add a
+  `ForbiddenProgramError` assertion under a scope with an empty allowlist, so
+  the recipe's claims about discarding outer overlays and binding never
+  widening the allowlist are proved rather than asserted vacuously.
 
 ## Outcomes & retrospective
 
