@@ -406,12 +406,16 @@ and the full local gates passed on the candidate worktree: `make check-fmt`,
 `/tmp/*-5731a2b8-4b64-4afe-8281-6618b9f719fa-issue-890-add-tested-plumbum-to-cuprum-migration-recipes-using-native-cuprum-patterns.out`.
 The CmdMox recipe asserts configured `cwd` through public `ExecEvent` `plan`
 events, and its passthrough witness injects the shim path through
-`ExecutionContext` instead of mutating the parent process environment. Draft PR
-[#896](https://github.com/leynos/cuprum/pull/896)
-is open; the first CI run found the CPython 3.12 CmdMox shim shadowing
-documented in `Surprises & Discoveries`, and the `PYTHONSAFEPATH=1` repair plus
-the public-event `cwd` assertions have been validated locally. The published
-beta4 artefact qualification remains outstanding until beta4 is released.
+`ExecutionContext` instead of mutating the parent process environment. The six
+extracted recipe fences also pass `ty check --python .venv`; the helpers that
+accept command results use the public `CommandResult` annotation and observed
+events use `ExecEvent`. Draft PR
+[#896](https://github.com/leynos/cuprum/pull/896) is open; the first CI run
+found the CPython 3.12 CmdMox shim shadowing documented in
+`Surprises & Discoveries`, and the `PYTHONSAFEPATH=1` repair, public-event
+`cwd` assertions, and fence type annotations have been validated locally. The
+published beta4 artefact qualification remains outstanding until beta4 is
+released.
 
 ## Verification commands and expected output
 

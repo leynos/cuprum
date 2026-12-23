@@ -1882,9 +1882,8 @@ show = (
     ),
 )
 
-missing = object()
-saved_token = os.environ.get("CUPRUM_TOKEN", missing)
-saved_live = os.environ.get("CUPRUM_LIVE", missing)
+saved_token = os.environ.get("CUPRUM_TOKEN")
+saved_live = os.environ.get("CUPRUM_LIVE")
 parent_cwd = os.getcwd()
 with tempfile.TemporaryDirectory() as scratch:
     first = Path(scratch, "first")
@@ -1934,11 +1933,11 @@ with tempfile.TemporaryDirectory() as scratch:
         assert seen["path"] == controlled_path
         assert os.getcwd() == parent_cwd
     finally:
-        if saved_token is missing:
+        if saved_token is None:
             os.environ.pop("CUPRUM_TOKEN", None)
         else:
             os.environ["CUPRUM_TOKEN"] = saved_token
-        if saved_live is missing:
+        if saved_live is None:
             os.environ.pop("CUPRUM_LIVE", None)
         else:
             os.environ["CUPRUM_LIVE"] = saved_live
@@ -2296,6 +2295,7 @@ import tempfile
 from pathlib import Path
 
 from cuprum import (
+    CommandResult,
     ExecutionContext,
     Program,
     ProgramCatalogue,
@@ -2316,7 +2316,7 @@ assert diff.exit_code == 1 and not diff.ok
 assert diff.stderr == "files differ\n"
 
 
-def classify_diff(result) -> str:
+def classify_diff(result: CommandResult) -> str:
     """Translate this tool's documented exit codes into an outcome."""
     if result.exit_code == 0:
         return "same"
@@ -2440,6 +2440,7 @@ from pathlib import Path
 
 from cuprum import (
     BoundedCapture,
+    CommandResult,
     FileBackedCapture,
     HeadBoundedCapture,
     Program,
@@ -2453,7 +2454,7 @@ python = sh.make(Program(sys.executable), catalogue=catalogue)
 long_document = json.dumps({"items": list(range(20))})
 
 
-def parse_json_stdout(result) -> object:
+def parse_json_stdout(result: CommandResult) -> object:
     """Parse stdout only when retention is complete and inline."""
     view = result.streams.stdout
     record = view.capture
@@ -2723,6 +2724,7 @@ from pathlib import Path
 
 from cmd_mox import CmdMox
 from cuprum import (
+    ExecEvent,
     ExecutionContext,
     Program,
     ProgramCatalogue,
@@ -2751,7 +2753,7 @@ with tempfile.TemporaryDirectory() as scratch:
             "CUPRUM_STAGE": "deploy",
         }).returns(stdout="deployed\n", stderr="warning\n", exit_code=7).in_order()
         mox.replay()
-        events = []
+        events: list[ExecEvent] = []
         with (
             scoped(ScopeConfig(allowlist=frozenset([PREPARE, DEPLOY]))),
             sh.observe(events.append),
@@ -2859,7 +2861,7 @@ with tempfile.TemporaryDirectory() as scratch:
             str(tools),
             os.environ.get("PATH", ""),
         ])
-        witness_events = []
+        witness_events: list[ExecEvent] = []
         with sh.observe(witness_events.append):
             witness = sh.make(witness_program, catalogue=witness_catalogue)(
                 "--probe"
