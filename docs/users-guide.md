@@ -2751,7 +2751,11 @@ with tempfile.TemporaryDirectory() as scratch:
             "CUPRUM_STAGE": "deploy",
         }).returns(stdout="deployed\n", stderr="warning\n", exit_code=7).in_order()
         mox.replay()
-        with scoped(ScopeConfig(allowlist=frozenset([PREPARE, DEPLOY]))):
+        events = []
+        with (
+            scoped(ScopeConfig(allowlist=frozenset([PREPARE, DEPLOY]))),
+            sh.observe(events.append),
+        ):
             first = prepare("--check").run_sync(
                 context=ExecutionContext(
                     cwd=work,
@@ -2775,6 +2779,7 @@ with tempfile.TemporaryDirectory() as scratch:
         mox.verify()
         journal = list(mox.journal)
 
+    assert [event.cwd for event in events if event.phase == "plan"] == [work, work]
     assert first.stdout == "prepared\n" and first.exit_code == 0
     assert second.stdout == "deployed\n" and second.stderr == "warning\n"
     assert second.exit_code == 7
@@ -2854,19 +2859,24 @@ with tempfile.TemporaryDirectory() as scratch:
             str(tools),
             os.environ.get("PATH", ""),
         ])
-        witness = sh.make(witness_program, catalogue=witness_catalogue)(
-            "--probe"
-        ).run_sync(
-            context=ExecutionContext(
-                cwd=witness_work,
-                env={
-                    "PATH": witness_path,
-                    "CUPRUM_TOKEN": "synthetic",
-                    "PYTHONSAFEPATH": "1",
-                },
+        witness_events = []
+        with sh.observe(witness_events.append):
+            witness = sh.make(witness_program, catalogue=witness_catalogue)(
+                "--probe"
+            ).run_sync(
+                context=ExecutionContext(
+                    cwd=witness_work,
+                    env={
+                        "PATH": witness_path,
+                        "CUPRUM_TOKEN": "synthetic",
+                        "PYTHONSAFEPATH": "1",
+                    },
+                )
             )
-        )
         mox.verify()
+    assert [event.cwd for event in witness_events if event.phase == "plan"] == [
+        witness_work
+    ]
     observed = json.loads(witness.stdout)
     assert Path(observed["cwd"]) == witness_work
     assert observed["token"] == "synthetic"
@@ -2876,13 +2886,15 @@ with tempfile.TemporaryDirectory() as scratch:
 
 The two mocks record the exact argv, selected environment values, exit status,
 and registration order; `mox.verify()` fails if a call is missing, unexpected,
-out of order, or mismatched. The explicit binding to `sys.executable` bypasses
-the `PATH` shim and is observed by the real child, while binding to the shim
-path routes the catalogued name through CmdMox and is recorded in its journal.
-The passthrough child is the separate real-child witness for `cwd` propagation:
-it reports its own `os.getcwd()` and environment, which CmdMox's mock
-`Invocation` cannot supply. Its lifecycle assertions stay separate from the
-mocked invocation assertions.
+out of order, or mismatched. The public `ExecEvent` `plan` events record the
+configured `cwd` for both mocked runs because CmdMox's `Invocation` journal
+cannot carry it. The explicit binding to `sys.executable` bypasses the `PATH`
+shim and is observed by the real child, while binding to the shim path routes
+the catalogued name through CmdMox and is recorded in its journal. The
+passthrough child is the separate real-child witness for actual `cwd`
+propagation: it reports its own `os.getcwd()` and environment, while a second
+public `ExecEvent` assertion checks the configured directory. Its lifecycle
+assertions stay separate from the mocked invocation assertions.
 
 ## Troubleshoot a run
 

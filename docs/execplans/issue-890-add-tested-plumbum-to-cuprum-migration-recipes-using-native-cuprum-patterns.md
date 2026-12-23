@@ -211,10 +211,11 @@ candidate, and the guide states the beta4 default in prose.
      failed retention, complete empty versus missing output, presence versus
      completeness, and spill ownership/read-back.
    - `plumbum-cmdmox`: real public Cuprum command through a CmdMox PATH shim,
-     mocked argv/environment/exit/order assertions, cwd evidence and documented
-     CmdMox limitation, explicit-bound bypass and intended-shim binding,
-     compatible versions, and a justified PEP 723/uv illustrative example
-     aligned with the test interpreter.
+     mocked argv/environment/exit/order assertions, configured `cwd` through
+     public `ExecEvent` `plan` events, actual cwd through a separate real-child
+     passthrough, documented CmdMox limitation, explicit-bound bypass and
+     intended-shim binding, compatible versions, and a justified PEP 723/uv
+     illustrative example aligned with the test interpreter.
 5. Use `make fmt`, `make markdownlint`, `make spelling`, `make nixie`,
    `make check-fmt`, `make typecheck`, and the focused behavioural example
    test; then run the full local gates through `scrutineer` before the
@@ -315,9 +316,10 @@ Acceptance requires all of the following:
   or the JSON assertion.
 - **Invariant V7 — CmdMox integration.** A real public command resolves the
   CmdMox PATH shim; the journal records expected argv, env, exit status, and
-  ordered calls; explicit binding bypasses the shim; binding the shim path
-  intentionally routes to it. Evidence: CmdMox journal, command result, and
-  `mox.verify()`; cwd propagation is witnessed by a real passthrough child.
+  ordered calls; public `ExecEvent` `plan` events carry the configured `cwd`
+  for mocked and real-child runs; explicit binding bypasses the shim; binding
+  the shim path intentionally routes to it. Evidence: CmdMox journal, command
+  result, `mox.verify()`, `ExecEvent.plan.cwd`, and a real passthrough child.
   Non-vacuity: removing the mock registration or passing the wrong argv makes
   verification fail.
 - **Axiom A1 — external tools.** CmdMox's shim, IPC, and passthrough behaviour
@@ -402,13 +404,14 @@ and the full local gates passed on the candidate worktree: `make check-fmt`,
 `make markdownlint` (including spelling), `make nixie`, `make typecheck`,
 `make lint`, and `make test` all exited 0. Logs are under
 `/tmp/*-5731a2b8-4b64-4afe-8281-6618b9f719fa-issue-890-add-tested-plumbum-to-cuprum-migration-recipes-using-native-cuprum-patterns.out`.
-The CmdMox passthrough cwd witness injects the shim path through
+The CmdMox recipe asserts configured `cwd` through public `ExecEvent` `plan`
+events, and its passthrough witness injects the shim path through
 `ExecutionContext` instead of mutating the parent process environment. Draft PR
 [#896](https://github.com/leynos/cuprum/pull/896)
 is open; the first CI run found the CPython 3.12 CmdMox shim shadowing
-documented in `Surprises & Discoveries`, and the `PYTHONSAFEPATH=1` repair is
-being pushed. The published beta4 artefact qualification remains outstanding
-until beta4 is released.
+documented in `Surprises & Discoveries`, and the `PYTHONSAFEPATH=1` repair plus
+the public-event `cwd` assertions have been validated locally. The published
+beta4 artefact qualification remains outstanding until beta4 is released.
 
 ## Verification commands and expected output
 
