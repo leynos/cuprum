@@ -1835,11 +1835,12 @@ string. The examples use POSIX shell fixtures and descriptor redirection; on
 Windows, replace shell fixtures with Python child programs, and note that
 `StdioTarget.path()` and `StdioTarget.fd()` are unavailable while `pipe()` and
 `inherit()` remain portable. For a held child whose stdout and stderr may both
-fill, follow the concurrent observation guidance in
-[Consume output from a running child as bytes](#consume-output-from-a-running-child-as-bytes);
-the beta4 concurrent drain helper tracked by
-[#830](https://github.com/leynos/cuprum/issues/830) removes the sequential-read
-deadlock hazard.
+fill, consume both streams concurrently as
+[Consume output from a running child as bytes](#consume-output-from-a-running-child-as-bytes)
+describes; reading one stream to end-of-file before the other can deadlock a
+child that filled the other pipe. A public concurrent drain helper is planned
+under [#830](https://github.com/leynos/cuprum/issues/830) and is not part of
+this candidate.
 
 #### Environment and working directory
 
@@ -1917,8 +1918,8 @@ with tempfile.TemporaryDirectory() as scratch:
             )
         first_seen = json.loads(first_result.stdout)
         second_seen = json.loads(second_result.stdout)
-        assert Path(first_seen["cwd"]) == first
-        assert Path(second_seen["cwd"]) == second
+        assert Path(first_seen["cwd"]).resolve() == first.resolve()
+        assert Path(second_seen["cwd"]).resolve() == second.resolve()
         assert (first_seen["child"], second_seen["child"]) == ("first", "second")
         assert first_seen["scoped"] == "from-scope"
         assert first_seen["live"] == "live-value"
@@ -1977,20 +1978,22 @@ own descriptor. See
 and
 [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file).
 
-Presentation is bounded and potentially lossy. In beta4, omitting
-`RunOutputOptions.delivery` selects a `BoundedDelivery` with a 256 KiB queue
-and a 50 ms settlement allowance, as required by
-[#826](https://github.com/leynos/cuprum/issues/826): echoed output is mirrored
-off the run loop, a saturated queue drops presentation and records a `DROPPED`
-relay fallback, and capture and the child's exit status are unchanged. Explicit
-`delivery=None` keeps synchronous inline echo and immediate sink errors;
-`delivery=BoundedDelivery(...)` selects an explicit bound, and a separately
-constructed `BoundedDelivery` without `drain_grace_s` uses the 250 ms library
-default. On beta3, omitting `delivery` still keeps synchronous inline echo.
-This recipe passes `delivery=None` for the inline example so it runs
-identically on beta3 and beta4. Inline writes and flushes are synchronous on
-the run loop, so a slow destination can delay stream reads, timeouts, and
-cancellation; `BoundedDelivery` moves echoed writes and flushes to a worker, as
+Presentation is bounded and potentially lossy in beta4. On beta3, and in a tree
+that predates [#826](https://github.com/leynos/cuprum/issues/826), omitting
+`RunOutputOptions.delivery` keeps synchronous inline echo, the same as passing
+`delivery=None`. The beta4 change required by #826 makes an omitted `delivery`
+select a `BoundedDelivery` with a 256 KiB queue and a 50 ms settlement
+allowance: echoed output is mirrored off the run loop, a saturated queue drops
+presentation and records a `DROPPED` relay fallback, and capture and the
+child's exit status are unchanged. Explicit `delivery=None` keeps synchronous
+inline echo and immediate sink errors; `delivery=BoundedDelivery(...)` selects
+an explicit bound, and a separately constructed `BoundedDelivery` without
+`drain_grace_s` uses the 250 ms library default. This recipe passes
+`delivery=None` for the inline example so it runs identically on beta3 and
+beta4, and passes `BoundedDelivery(...)` explicitly for the bounded
+demonstration. Inline writes and flushes are synchronous on the run loop, so a
+slow destination can delay stream reads, timeouts, and cancellation;
+`BoundedDelivery` moves echoed writes and flushes to a worker, as
 [Keep blocking writes off the run loop](#keep-blocking-writes-off-the-run-loop)
 explains. Echo also truncates each mirrored line at `max_echo_line_bytes` (64
 KiB by default), whereas inherited descriptors pass arbitrarily long lines
@@ -2440,11 +2443,10 @@ slow = python(
     "-c", "import time; print('partial diagnostic', flush=True); time.sleep(30)"
 )
 try:
-    slow.run_sync(timeout=0.5, context=ExecutionContext(cancel_grace=0.2))
+    slow.run_sync(timeout=5.0, context=ExecutionContext(cancel_grace=0.2))
 except TimeoutExpired as exc:
-    assert exc.timeout == 0.5
-    # A slow start can expire before the child flushes its first line.
-    assert exc.output in {"", "partial diagnostic\n"}
+    assert exc.timeout == 5.0
+    assert exc.output == "partial diagnostic\n"
     assert exc.stderr == ""
 else:
     raise AssertionError("the configured deadline should have expired")
@@ -2456,14 +2458,14 @@ the same rule before reading a payload: status `0` permits JSON interpretation,
 status `1` is the tool's declared unavailable outcome, and any other status is
 reported as a diagnostic rather than parsed. The missing and unusable binaries
 never reach a classifier: they fail at launch with `FileNotFoundError` and
-`PermissionError`. The slow child raises `TimeoutExpired` carrying only the
-partial output that reached the parent, so the application can still report
-diagnostics without treating the timeout as an ordinary exit. The deadline is
-one budget for the run; capture and cleanup can take up to the documented
-allowances after it expires, and an abandoned blocking write or a descendant
-that left the process group is outside the guarantee. Set
-`ExecutionContext.cancel_grace` to adjust the wait between termination and
-forced kill.
+`PermissionError`. The slow child flushes `partial diagnostic` before sleeping
+and raises `TimeoutExpired` with that partial stdout after the five-second
+deadline, so the application can still report diagnostics without treating the
+timeout as an ordinary exit. The deadline is one budget for the run; capture
+and cleanup can take up to the documented allowances after it expires, and an
+abandoned blocking write or a descendant that left the process group is outside
+the guarantee. Set `ExecutionContext.cancel_grace` to adjust the wait between
+termination and forced kill.
 
 #### Complete and bounded capture
 
@@ -3168,7 +3170,7 @@ with tempfile.TemporaryDirectory() as scratch:
         witness_work
     ]
     observed = json.loads(witness.stdout)
-    assert Path(observed["cwd"]) == witness_work
+    assert Path(observed["cwd"]).resolve() == witness_work.resolve()
     assert observed["token"] == "synthetic"
     assert spy.call_count == 1
     assert spy.invocations[0].args == ["--probe"]

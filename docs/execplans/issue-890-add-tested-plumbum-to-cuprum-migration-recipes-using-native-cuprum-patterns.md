@@ -145,10 +145,10 @@ candidate, and the guide states the beta4 default in prose.
 - **Spell-checker noise from upstream names.** `Plumbum`, `CmdMox`, and
   `cmd_mox` may be flagged. Mitigation: use code spans for identifiers and add
   only narrow `typos.local.toml` exceptions if the gate requires them.
-- **Timeout partial-output timing.** A timeout may expire before a child flushes
-  its first line. Mitigation: use an explicit flush and accept the documented
-  empty-or-prefix outcome, as the existing `scope-timeout` example does, while
-  asserting the timeout and cleanup contract.
+- **Timeout partial-output timing.** A short deadline may expire before a child
+  flushes its first line. Mitigation: give the child a five-second deadline to
+  start and flush its diagnostic line, then sleep past the deadline, and assert
+  the exact partial stdout, empty stderr, and timeout value.
 
 ## Progress
 
@@ -204,6 +204,14 @@ candidate, and the guide states the beta4 default in prose.
   names, so `cwd` is not read as a `PATH` trust boundary, and state the actual
   standalone PEP 723 dependency-qualification reason for excluding the
   illustrative script.
+- [x] Rebase the branch onto current main `352d022ce` before review repairs;
+  all 17 commits replayed without conflicts and the range patch set was
+  unchanged.
+- [x] Repair CodeRabbit formal review findings: resolve temporary paths before
+  comparing child-reported cwd, describe the `#830` drain helper as planned
+  rather than present, clarify the beta4 bounded-delivery default against the
+  current inline tree, and make the timeout partial-output assertion exact with
+  a five-second deadline.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -332,12 +340,13 @@ Acceptance requires all of the following:
 - **Invariant V5 — result and failure semantics.** Non-zero exits return data;
   a small capability probe maps `0`, declared `1`, and other statuses to domain
   outcomes before payload interpretation; missing/unusable binaries, timeout
-  with partial output, and parse failures remain distinct; `TimeoutExpired`
-  carries only what arrived, the direct-run start boundary and cleanup
-  allowances apply, and inline or shielded writes are noted as outside the
-  deadline. Evidence: assertions over exit status, exception classes, partial
-  payload, probe outcomes, and `json.loads` failure. Non-vacuity: a wrong
-  exit-code or parse expectation fails.
+  with exact flushed partial output after a five-second deadline, and parse
+  failures remain distinct; `TimeoutExpired` carries only what arrived, the
+  direct-run start boundary and cleanup allowances apply, and inline or
+  shielded writes are noted as outside the deadline. Evidence: assertions over
+  exit status, exception classes, partial payload, probe outcomes, and
+  `json.loads` failure. Non-vacuity: a wrong exit-code or parse expectation
+  fails.
 - **Invariant V6 — complete versus bounded capture.** Full and complete bounded
   captures parse; bounded head/tail stdout records report truncation;
   valid-looking truncated JSON prefixes and suffixes are rejected by
@@ -443,6 +452,17 @@ state in `Outcomes & retrospective` and the PR.
   subprocess waited behind the shared compile-admission queue; no assertion
   failed, and the focused rerun passed in 12.28 s. This is host queue pressure,
   not a code or fixture regression.
+- CodeRabbit's formal review on `362242692` raised three inline findings and one
+  pre-merge `Testing (Overall)` error: the `#830` helper availability wording,
+  symlinked temporary-directory cwd comparisons, the delivery-default wording,
+  and a timeout assertion that accepted empty partial output. PR #881 (#826)
+  implements the beta4 bounded-delivery default
+  (`BoundedDelivery(max_queued_bytes=256 * 1024, drain_grace_s=0.05)` from
+  `_DEFAULT_DELIVERY`, supplied by `default_factory=_default_delivery`), while
+  the current tree before #826 defaults to inline; the guide now states both.
+  PR #874 (#830) remains open, so the guide does not claim its helper is
+  available. Child-reported cwd comparisons now resolve both paths, and the
+  timeout example uses a five-second deadline with exact flushed partial output.
 
 ## Decision log
 
@@ -525,6 +545,19 @@ state in `Outcomes & retrospective` and the PR.
   presentation contract. Integrated-candidate and published-artefact recheck
   remains with release tracker #873 once the prerequisites land and beta4 is
   published.
+- Rebase onto main `352d022ce` (#897/#900) before the formal-review repairs so
+  the candidate is founded on current main and the shared `pyproject.toml` and
+  developer-guide context is revalidated; all 17 commits replayed with no
+  conflicts and unchanged patches.
+- Describe bounded presentation as the beta4 change required by #826, while
+  explicitly stating that beta3 and a pre-#826 tree keep inline echo and that
+  explicit `delivery=None` is the compatibility path; #881 (`640db6ea7`)
+  implements the bounded default. Treat the #830 concurrent drain helper as
+  planned for this candidate and point readers to the existing concurrent
+  observation guidance. Compare child-reported `os.getcwd()` values after
+  `.resolve()`, and use a five-second deadline with exact flushed partial
+  output so the timeout example rejects an implementation that drops partial
+  output.
 
 ## Outcomes & retrospective
 
@@ -564,8 +597,9 @@ terminal guarantees on Windows. The documentation-example gate was not run on
 Windows, and no Windows recipe coverage is claimed. Published beta4 artefact
 qualification remains outstanding until beta4 is released and release tracker
 [#873](https://github.com/leynos/cuprum/issues/873) completes. PRs #881 (#826)
-and #874 (#830) were still open on 2026-12-23 while main remained `ce2efae2f`;
-integrated-candidate recheck belongs to that release workflow.
+and #874 (#830) were still open on 2026-12-23; the branch is rebased onto main
+`352d022ce` and carries the formal-review repairs for the current candidate.
+Integrated-candidate recheck belongs to that release workflow.
 
 ## Verification commands and expected output
 
