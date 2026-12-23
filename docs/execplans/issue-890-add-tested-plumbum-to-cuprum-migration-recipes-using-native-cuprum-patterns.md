@@ -365,13 +365,19 @@ Acceptance requires all of the following:
 - **Axiom A2 — platform.** Full shell fixtures are POSIX-oriented; portable
   Python children carry core semantics, and platform limitations are stated.
   The documentation-example gate was executed on Linux/POSIX; Windows CI jobs
-  (native extension boundary and wheel checks) do not execute these examples,
-  so Windows fixture replacement remains a documented limitation rather than a
-  verified route.
+  (native extension boundary and wheel checks) do not execute these examples.
+  **Release disposition for beta4:** Windows execution of the
+  documentation-example gate is a documented non-blocking platform limitation,
+  not a verified route. The guide gives portable Python replacements and does
+  not claim POSIX-only terminal guarantees on Windows; revisit when a Windows
+  example-gate route is provisioned.
 
-Residual gap: published beta4 artefacts are not yet available, so PyPI
-qualification remains outstanding until release. Record the candidate SHA and
-prerequisite state in `Outcomes & retrospective` and the PR.
+Residual gap: published beta4 artefacts are not yet available, so published pin
+updates and artefact qualification remain outstanding until release and belong
+to release tracker [#873](https://github.com/leynos/cuprum/issues/873).
+Candidate wheels were qualified in clean pure-Python and native-backed installs
+(see `Outcomes & retrospective`). Record the candidate SHA and prerequisite
+state in `Outcomes & retrospective` and the PR.
 
 ## Surprises & Discoveries
 
@@ -432,6 +438,11 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   standalone. Both are now stated explicitly, with the standalone script's
   external dependency-resolution reason for exclusion and its post-release
   beta4 qualification recorded.
+- On the repaired tree commit `72ad5335c`, two `test_msrv_check_behaviour.py`
+  cases hit the suite's 30 s `pytest-timeout` while their `make msrv-check`
+  subprocess waited behind the shared compile-admission queue; no assertion
+  failed, and the focused rerun passed in 12.28 s. This is host queue pressure,
+  not a code or fixture regression.
 
 ## Decision log
 
@@ -493,34 +504,68 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   reason: uv would resolve its external release pins in a separate environment
   rather than test the checkout candidate, so the beta4 pins wait for
   post-release qualification.
+- Record an explicit beta4 release disposition for Windows: the
+  documentation-example gate and its POSIX shell fixtures are exercised on
+  Linux/POSIX CI, Windows jobs cover native extension boundaries and wheels,
+  and the guide documents portable Python replacements without claiming
+  POSIX-only terminal guarantees there. Defer Windows example-gate execution as
+  a documented, non-blocking platform limitation for beta4 and revisit it when
+  a Windows example-gate route is provisioned.
+- Qualify the candidate artefacts in clean installs before release: on
+  2026-12-23, all six extracted Plumbum examples exited 0 under CPython 3.12 in
+  fresh virtual environments installed from the CI-built pure wheel
+  (`cuprum.is_rust_available() is False`) and native wheel
+  (`is_rust_available() is True`) with `cmd-mox==0.3.0b1`. Published beta4 pin
+  updates and published-artefact qualification remain post-release work owned
+  by release tracker [#873](https://github.com/leynos/cuprum/issues/873).
+- Recheck the integrated beta4 prerequisites on 2026-12-23: main was still
+  `ce2efae2f`, PRs #881 (#826) and #874 (#830) remained open (#874
+  conflicting), and the tested recipes use only APIs available on main while
+  the prose distinguishes current beta3 behaviour from the beta4 bounded
+  presentation contract. Integrated-candidate and published-artefact recheck
+  remains with release tracker #873 once the prerequisites land and beta4 is
+  published.
 
 ## Outcomes & retrospective
 
 The six Plumbum migration recipes are implemented in `docs/users-guide.md`. The
 focused documentation-example gate passes all six (`6 passed, 119 deselected`),
-and the full local gates passed on the candidate worktree: `make check-fmt`,
-`make markdownlint` (including spelling), `make nixie`, `make typecheck`,
-`make lint`, and `make test` all exited 0. Logs are under
-`/tmp/*-5731a2b8-4b64-4afe-8281-6618b9f719fa-issue-890-add-tested-plumbum-to-cuprum-migration-recipes-using-native-cuprum-patterns.out`.
-The CmdMox recipe asserts configured `cwd` through public `ExecEvent` `plan`
-events, and its passthrough witness injects the shim path through
-`ExecutionContext` instead of mutating the parent process environment. The six
-extracted recipe fences also pass `ty check --python .venv`; the helpers that
-accept command results use the public `CommandResult` annotation and observed
-events use `ExecEvent`. Draft PR
-[#896](https://github.com/leynos/cuprum/pull/896) is open; the first CI run
-found the CPython 3.12 CmdMox shim shadowing documented in
-`Surprises & Discoveries`, and the `PYTHONSAFEPATH=1` repair, public-event
-`cwd` assertions, and fence type annotations have been validated locally. The
-CodeRabbit ExecPlan assessment repair updated the capture recipe and guide
-introduction; after that change the focused Plumbum example run passed
-`6 passed, 119 deselected`, extracted fences passed `ty check`, and
-`make check-fmt`, `make markdownlint` (0 issues, including spelling),
-`make nixie`, and `make typecheck` exited 0. Windows execution of the
-documentation-example gate remains an unverified platform limit; Windows CI
-jobs exercise extension boundaries and wheels rather than these shell-fixture
-recipes. The published beta4 artefact qualification remains outstanding until
-beta4 is released.
+and the extracted fences pass `ty check --python .venv`. The CmdMox recipe
+asserts configured `cwd` through public `ExecEvent` `plan` events, and its
+passthrough witness injects the shim path through `ExecutionContext` instead of
+mutating the parent process environment. The helpers that accept command
+results use the public `CommandResult` annotation and observed events use
+`ExecEvent`.
+
+Draft PR [#896](https://github.com/leynos/cuprum/pull/896) is open on base
+`ce2efae2f`. On content commit `72ad5335c` / empty CI-trigger head `79e91ac46`,
+hosted CI completed with all 25 checks terminal: 24 successes, one skip
+(`extended`), including `coverage`, `lint-test`, Python 3.13/3.14/3.15 suites,
+native-wheel legs, and wheel-install verification. Local gates on `72ad5335c`
+passed for `make check-fmt`, `make markdownlint` (0 issues including spelling),
+`make nixie`, `make typecheck`, `make lint`, `make test-selection`, and
+`make test-rust`; the full `make test-python` run hit two queue-induced
+`pytest-timeout` failures in `test_msrv_check_behaviour.py`, and the focused
+rerun passed (see `Surprises & Discoveries`). Logs are under
+`/tmp/*-72ad5335c.out`.
+
+Clean candidate-install qualification on 2026-12-23 installed the CI-built pure
+wheel (`cuprum-0.2.0b3-py3-none-any.whl`) and native wheel
+(`cuprum-0.2.0b3-cp312-abi3-manylinux_2_28_x86_64.whl`) into fresh CPython 3.12
+virtual environments with `cmd-mox==0.3.0b1`. All six extracted Plumbum
+examples exited 0 in both installs; the pure install reported
+`cuprum.is_rust_available() is False`, and the native install reported `True`.
+
+Windows execution of the documentation-example gate is a documented,
+non-blocking platform limitation for beta4: the gate and POSIX shell fixtures
+run on Linux/POSIX CI, Windows jobs exercise extension boundaries and wheels,
+and the guide gives portable Python replacements without claiming POSIX-only
+terminal guarantees on Windows. The documentation-example gate was not run on
+Windows, and no Windows recipe coverage is claimed. Published beta4 artefact
+qualification remains outstanding until beta4 is released and release tracker
+[#873](https://github.com/leynos/cuprum/issues/873) completes. PRs #881 (#826)
+and #874 (#830) were still open on 2026-12-23 while main remained `ce2efae2f`;
+integrated-candidate recheck belongs to that release workflow.
 
 ## Verification commands and expected output
 
