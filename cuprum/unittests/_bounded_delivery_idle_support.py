@@ -11,7 +11,7 @@ import dataclasses as dc
 import typing as typ
 
 from cuprum import _delivery_factory
-from cuprum._delivery_payload import _DeliveryQueue
+from cuprum._delivery_queue import _DeliveryQueue
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

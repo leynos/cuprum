@@ -167,8 +167,9 @@ these modules.
   workers only after observing exit.
 - [`_delivery_bootstrap.py`](../cuprum/_delivery_bootstrap.py) recovers only a
   proven pre-launch interruption of CPython's `Thread.start`. It checks
-  `threading._limbo` under the registry lock `threading._active_limbo_lock`.
-  Unknown layouts and ambiguous interruptions retain the reservation.
+  `threading._limbo` under the registry lock `threading._active_limbo_lock`. On
+  other interpreters, or with an unknown private layout, admission retains
+  ambiguous launches until confirmed exit.
 - [`_delivery_settlement.py`](../cuprum/_delivery_settlement.py) carries one
   absolute drain and finalization allowance.
 - [`_delivery_counters.py`](../cuprum/_delivery_counters.py) implements
@@ -178,7 +179,11 @@ these modules.
 - [`_delivery_options.py`](../cuprum/_delivery_options.py) validates the
   bounded default and explicit inline compatibility choice.
 - [`_delivery_payload.py`](../cuprum/_delivery_payload.py) carries source-byte
-  accounting and worker-only decoder fallback.
+  metadata and worker-only decoder fallback.
+- [`_delivery_queue.py`](../cuprum/_delivery_queue.py) owns atomic FIFO
+  admission, byte accounting and discard.
+- [`_delivery_report.py`](../cuprum/_delivery_report.py) freezes loss and error
+  diagnostics and emits categorical warnings on the retiring worker.
 - [`_sink_session_operations.py`](../cuprum/_sink_session_operations.py) calls
   the adapter and waits for deferred publication on the original worker.
 - [`sinks/_github_actions_lease_state.py`][lease-state]

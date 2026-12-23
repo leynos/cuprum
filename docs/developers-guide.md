@@ -10937,7 +10937,7 @@ must fail and the original worker must retire the late session without spawning
 a child.
 
 When changing defaults in `_delivery_options`, check both streams against one
-FIFO. Compare the source and retained charges in `_delivery_payload` with the
+FIFO. Compare the source and retained charges in `_delivery_queue` with the
 saturating loss totals from `_delivery_counters`. Hold a writer across public
 completion and verify that `_delivery_drain` and `_ScheduledClose` consume one
 absolute deadline from `_delivery_settlement`. Only the original worker may

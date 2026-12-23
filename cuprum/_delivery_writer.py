@@ -1,7 +1,7 @@
 """Drain a run's FIFO and serialize blocking sink calls on its owner.
 
 The daemon in _bounded_delivery runs this loop to keep sink I/O off the
-event loop. It takes _DeliveryItem records from _delivery_payload's shared
+event loop. It takes _DeliveryItem records from _delivery_queue's shared
 _DeliveryQueue, resolves byte or text payloads and serializes write and
 flush using the sink bracket's lock. The queue condition orders each operation
 against abandonment without holding up settlement during a blocked call.
@@ -12,18 +12,17 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum._delivery_payload import _bind_write, _DeliveryFailure, _resolve_payload
+from cuprum._delivery_payload import _bind_write, _resolve_payload
+from cuprum._delivery_report import _DeliveryFailure
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import threading
 
     from cuprum._bounded_delivery import _DeliveryDestination
-    from cuprum._delivery_payload import (
-        _DeliveryCloseResult,
-        _DeliveryItem,
-        _DeliveryQueue,
-    )
+    from cuprum._delivery_payload import _DeliveryItem
+    from cuprum._delivery_queue import _DeliveryQueue
+    from cuprum._delivery_report import _DeliveryCloseResult
     from cuprum.echo_events import EchoStream
 
 

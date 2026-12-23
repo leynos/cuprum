@@ -29,7 +29,7 @@ Python program.
 | Model action               | Production boundary                                                        |
 | -------------------------- | -------------------------------------------------------------------------- |
 | Reserve and Start          | `_WorkerPool.start` calls `_reserve` before construction and thread launch |
-| FailedStart                | `_ThreadRegistry.undo_failed_start` confirms refusal before record removal |
+| FailedStart                | `_undo_failed_start` confirms refusal before record removal                |
 | OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization                      |
 | AuthorizeSpawn             | Timely session claim and the final pre-spawn budget check                  |
 | RetireLateOpening          | Worker retires an unclaimed result without spawning                        |

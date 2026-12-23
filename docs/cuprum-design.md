@@ -1832,11 +1832,14 @@ before checking the execution budget again so expiry still has a close owner.
 The private `_DeliveryResources` bundle supplies the delivery worker with a
 pool and factories for a fresh FIFO, writer and settlement state. The default
 `_DELIVERY_POOL` is a deliberate interpreter-wide singleton so independent runs
-cannot bypass the worker cap. Tests can inject an isolated pool and observe the
-writer at dequeue without changing worker accounting. Construction does not
-start a thread. Opening and the first enqueue call `start()` to reserve
-capacity explicitly. The bracket schedules the finalizer before awaiting drain
-so cancellation cannot strand an unclaimed terminal operation.
+cannot bypass the worker cap. Tests and internal embeddings can supply a pool
+through `_DeliveryResources` and pass its `sample` method as
+`EchoMetricsHook(delivery_sampler=...)` to measure the same population. Tests
+can inject an isolated pool and observe the writer at dequeue without changing
+worker accounting. Construction does not start a thread. Opening and the first
+enqueue call `start()` to reserve capacity explicitly. The bracket schedules
+the finalizer before awaiting drain so cancellation cannot strand an unclaimed
+terminal operation.
 
 The bracket retains the resolved policy. The preparation caller starts the
 worker and reports capacity refusal before asking the opening coordinator to

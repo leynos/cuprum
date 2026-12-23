@@ -286,23 +286,18 @@ def test_registry_controls_failed_start_credit(*, confirmed: bool) -> None:
     failure = InterruptedError()
     attempted: list[threading.Thread] = []
 
-    class Registry(_ThreadRegistry):
-        """Decide whether the interrupted start can still run."""
-
-        def undo_failed_start(
-            self, thread: threading.Thread, error: BaseException
-        ) -> bool:
-            """Check that the pool consulted the registry for this launch."""
-            assert error is failure, "preserve the interrupted start exception"
-            assert attempted == [thread], "only the attempted launch may be retired"
-            return confirmed
+    def registered() -> list[threading.Thread]:
+        """Expose only the launch still waiting to bootstrap."""
+        return [] if confirmed else attempted
 
     def interrupt(thread: threading.Thread) -> None:
         """Expose a pending launch without registering a real thread."""
         attempted.append(thread)
         raise failure
 
-    pool = _WorkerPool(1, registry=Registry({}), start_thread=interrupt)
+    pool = _WorkerPool(
+        1, registry=_ThreadRegistry({}, registered), start_thread=interrupt
+    )
     with pytest.raises(InterruptedError):
         pool.start(lambda: None)
     assert pool.sample() == (int(not confirmed), 0, 0), (

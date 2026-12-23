@@ -11,7 +11,11 @@ import dataclasses as dc
 import threading
 import typing as typ
 
-from cuprum._delivery_bootstrap import _runtime_registry, _ThreadRegistry
+from cuprum._delivery_bootstrap import (
+    _runtime_registry,
+    _ThreadRegistry,
+    _undo_failed_start,
+)
 from cuprum._delivery_counters import _DELIVERY_COUNTER_MAX
 from cuprum._echo_truncation import _ASCII_TRUNCATION_MARKER_TEMPLATE
 
@@ -100,8 +104,8 @@ class _WorkerPool:
             # A normal start confirms bootstrap even if a trace hook prevents run.
             state.bootstrapped.set()
         except BaseException as error:
-            if state.thread is not None and not self._registry.undo_failed_start(
-                state.thread, error
+            if state.thread is not None and not _undo_failed_start(
+                self._registry, state.thread, error
             ):
                 # An ambiguous launch might still enter its target. Keep its slot.
                 raise

@@ -4,7 +4,8 @@ One daemon writes prepared stdout and stderr to blocking destinations in shared
 FIFO order. On close the run receives categorical failures and lost byte counts.
 
 _delivery_admission.py supplies interpreter-wide permits and admission rules.
-_delivery_payload.py owns chunks and the FIFO. Its report uses saturating loss
+_delivery_payload.py owns chunks and _delivery_queue.py owns the FIFO.
+_delivery_report.py freezes diagnostics with saturating loss
 counters from _delivery_counters.py. _bounded_opening.py opens the sink.
 _delivery_lifecycle.py drives closure from the run side. Drain and close share
 the deadline in _delivery_settlement.py.
@@ -23,12 +24,14 @@ from cuprum._delivery_admission import (
 from cuprum._delivery_options import BoundedDelivery
 from cuprum._delivery_payload import (
     _ACCEPTED,
-    _DeliveryCloseResult,
-    _DeliveryFailure,
     _DeliveryItem,
     _DeliveryOffer,
     _DeliveryPayload,
-    _DeliveryQueue,
+)
+from cuprum._delivery_queue import _DeliveryQueue
+from cuprum._delivery_report import (
+    _DeliveryCloseResult,
+    _DeliveryFailure,
     _DeliveryReport,
     _UndeliveredBytes,
 )

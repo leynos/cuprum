@@ -49,6 +49,8 @@
       'cuprum/_delivery_lifecycle.py',
       'cuprum/_delivery_options.py',
       'cuprum/_delivery_payload.py',
+      'cuprum/_delivery_queue.py',
+      'cuprum/_delivery_report.py',
       'cuprum/_delivery_settlement.py',
       'cuprum/_delivery_startup.py',
       'cuprum/_delivery_writer.py',
