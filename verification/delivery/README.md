@@ -39,7 +39,7 @@ Python program.
 | EnterWrite                 | `_DeliveryWriter._next_item` and `_admit_operation` before sink entry      |
 | WriteReturn and EnterFlush | Writer return and abandonment check                                        |
 | Terminal and Tick          | First settlement expiry and advancing monotonic time                       |
-| Abandon                    | Drain expiry discards pending presentation                                 |
+| Abandon                    | Caller stops waiting at expiry and discards any pending presentation       |
 | EnterClose and CloseReturn | Worker-owned take-once terminal callback                                   |
 | ActualExit and Reap        | `_Launch.exited` and `_retire_workers` during the next reservation         |
 | Recycle                    | A new generation after confirmed worker exit                               |
@@ -78,14 +78,25 @@ Permits remain charged through opening, data operations and closing.
 
 ## Progress and assumptions
 
-Every Cuprum-owned runnable action uses role-local weak fairness. The Tick
-action is weakly fair and consumes a two-tick allowance once. The sink return
-actions have no fairness assumption. A sink can remain in opening, writing,
-flushing or closing forever. SettlementProgress still requires eventual
-abandonment of every terminal run. FinalizationProgress requires leaving
-opened, written and closed phases, where only Cuprum actions remain. This is
-the conditional progress claim after an arbitrary call returns. It does not
-require sink recovery.
+Only actions marked `fair` use role-local weak fairness. Neither `Reserve` nor
+`Recycle` is fair, so admission and reuse are not guaranteed. The Tick action
+is weakly fair and consumes a two-tick allowance once. The sink return actions
+have no fairness assumption. A sink can remain in opening, writing, flushing or
+closing forever. SettlementProgress requires eventual abandonment of the public
+wait or worker exit for every terminal run.
+
+The model's `abandoned` flag records the caller's decision to stop waiting. For
+a drained writer with a stalled finalizer, Abandon represents expiry of
+`_DeliverySettlement.await_close` or `wait_close`. The queue is empty, the
+worker remains charged and no loss follows from that expiry. Production sets
+`usage.abandoned` only for outstanding opening or delivery work. A drained
+finalizer therefore remains reserved without incrementing the abandoned worker
+gauge. That gauge and eventual return of a stalled finalizer are outside the
+SettlementProgress claim.
+
+FinalizationProgress requires leaving opened, written and closed phases, where
+only Cuprum actions remain. This is the conditional progress claim after an
+arbitrary call returns. It does not require sink recovery.
 
 Recycle requires exit and resets per-generation state. Generation parity
 distinguishes successive uses, while old outstanding work prevents recycling.

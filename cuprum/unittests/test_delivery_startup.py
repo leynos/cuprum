@@ -14,6 +14,7 @@ from cuprum._bounded_delivery import BoundedDelivery, _DeliveryWorker
 from cuprum._delivery_startup import _DeliveryStartup
 from cuprum._line_stream import spawn as line_spawn
 from cuprum._process_handle import tasks as handle_tasks
+from cuprum.events import TerminalOutcome
 
 if typ.TYPE_CHECKING:
     from cuprum.sh import Pipeline, RunOutputOptions, SafeCmd
@@ -270,9 +271,14 @@ def test_session_property_failure_is_closed_by_opening_worker() -> None:
     worker = _attach_delivery_worker(
         BoundedDelivery(128), (destination, destination), bracket=bracket
     )
-    with pytest.raises(ValueError, match="routing"):
-        asyncio.run(_prepare_presentation(bracket, None, 0.0, lambda: 0.0))
-    worker.require_thread().join(2)
+    try:
+        with pytest.raises(ValueError, match="routing"):
+            asyncio.run(_prepare_presentation(bracket, None, 0.0, lambda: 0.0))
+    finally:
+        bracket.close_bounded(SessionOutcome(TerminalOutcome.CANCELLED), grace=0.0)
+        worker.close(0)
+        if worker.has_worker:
+            worker.require_thread().join(2)
     assert closed_on == [worker.require_thread().ident], (
         "routing failure must close on its opening worker"
     )

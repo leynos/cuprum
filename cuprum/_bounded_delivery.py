@@ -208,8 +208,10 @@ class _DeliveryWorker:
         if self._thread is not None:
             self._wait_drain(grace)
         with self._condition:
-            pending = self._thread is not None and not self._budget.completion.done()
-            if pending or self._writer.active is not None:
+            # A drained writer can still be waking up to observe closure.
+            opening = self._thread is not None and self._startup is not None
+            pending_output = bool(self._queue.items) or self._writer.active is not None
+            if opening or pending_output:
                 self._queue.usage.abandoned = True
                 if self._writer.active is not None:
                     self._report.record_loss(

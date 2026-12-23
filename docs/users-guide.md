@@ -434,7 +434,7 @@ assert captured.stdout == "out\n" and captured.stderr == "err\n"
 # Echo to a sink of our choosing, without keeping a copy.
 terminal = io.StringIO()
 echoed = command.run_sync(
-    output=RunOutputOptions(capture=False, echo=True),
+    output=RunOutputOptions(capture=False, echo=True, delivery=None),
     context=ExecutionContext(stdout_sink=terminal, stderr_sink=terminal),
 )
 assert echoed.stdout is None and echoed.stderr is None

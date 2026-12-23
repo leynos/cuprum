@@ -163,8 +163,12 @@ these modules.
 
 - [`_delivery_admission.py`](../cuprum/_delivery_admission.py) reserves the
   interpreter-wide pool of 16 permits shared across runs and event loops. It
-  rolls back failed starts and reclaims permits for started workers only after
-  observing exit.
+  rolls back confirmed pre-launch failures and reclaims permits for started
+  workers only after observing exit.
+- [`_delivery_bootstrap.py`](../cuprum/_delivery_bootstrap.py) recovers only a
+  proven pre-launch interruption of CPython's `Thread.start`. It checks
+  `threading._limbo` under the registry lock `threading._active_limbo_lock`.
+  Unknown layouts and ambiguous interruptions retain the reservation.
 - [`_delivery_settlement.py`](../cuprum/_delivery_settlement.py) carries one
   absolute drain and finalization allowance.
 - [`_delivery_counters.py`](../cuprum/_delivery_counters.py) implements

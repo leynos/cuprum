@@ -302,3 +302,35 @@ def test_status_reads_leave_admission_and_delivery_unchanged() -> None:
         worker.close()
         worker.require_thread().join(2)
     assert sink.getvalue() == "a", "only the already entered operation can complete"
+
+
+def test_idle_close_does_not_report_loss(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Hold an empty worker before drain completion to expose false abandonment."""
+    from cuprum._delivery_writer import _DeliveryWriter
+
+    entered, release = threading.Event(), threading.Event()
+    run = _DeliveryWriter.run
+
+    def pause(writer: _DeliveryWriter) -> None:
+        """Delay the first queue inspection until after zero-grace settlement."""
+        entered.set()
+        release.wait(5)
+        run(writer)
+
+    monkeypatch.setattr(_DeliveryWriter, "run", pause)
+    pool = _WorkerPool(1)
+    worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
+    worker.start()
+    try:
+        assert entered.wait(2), "the idle writer must be live during close"
+        result = worker.close(0)
+        assert not result.undelivered_bytes, "an empty queue loses no payload"
+        assert pool.sample() == (1, 0, 0), "idle retirement is not abandonment"
+    finally:
+        release.set()
+        worker.close(0)
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), "check warnings after retirement"
+    assert "presentation_delivery_failed" not in caplog.messages, "no loss to report"

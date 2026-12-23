@@ -10929,11 +10929,12 @@ changing the 256 KiB queue or 50 ms settlement default. Use
 exercise the [inline compatibility route](v0-2-0-migration-guide.md).
 
 When testing admission, exhaust all 16 permits in `_delivery_admission`. Verify
-that a failed start rolls back immediately and a successful start remains
-charged until observed thread exit. Follow the routes bound by
-`_delivery_factory` before spawn. If cancellation wins during
-`_bounded_opening`, the claim in `_delivery_startup` must fail and the original
-worker must retire the late session without spawning a child.
+that only confirmed pre-launch failures roll back immediately. An uncertain
+start retains its reservation. A started worker remains charged until observed
+thread exit. Follow the routes bound by `_delivery_factory` before spawn. If
+cancellation wins during `_bounded_opening`, the claim in `_delivery_startup`
+must fail and the original worker must retire the late session without spawning
+a child.
 
 When changing defaults in `_delivery_options`, check both streams against one
 FIFO. Compare the source and retained charges in `_delivery_payload` with the
@@ -10942,7 +10943,16 @@ completion and verify that `_delivery_drain` and `_ScheduledClose` consume one
 absolute deadline from `_delivery_settlement`. Only the original worker may
 finalize an adopted session after delivery settles.
 
+`_delivery_writer` serializes writes and flushes. Check loss reporting in
+`_delivery_lifecycle` and finalization in `_sink_session_operations` whenever
+changing the drain boundary.
+
 ### Delivery verification tools
+
+When supported CPython versions change, recheck the private thread registry and
+bytecode assumptions in `_delivery_bootstrap`. Run
+`uv run pytest -q cuprum/unittests/test_bounded_delivery_bootstrap.py` to
+verify interrupted launches.
 
 `make delivery-bench` runs public command workloads and emits JSON
 measurements. Set `DELIVERY_BENCH_BACKEND` to `python` or `rust` to choose the

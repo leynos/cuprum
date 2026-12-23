@@ -571,7 +571,7 @@ command = sh.make(Program(sys.executable), catalogue=catalogue)("-c", "print('hi
 # 0.1: command.run_sync(capture=False, echo=True)
 terminal = io.StringIO()
 result = command.run_sync(
-    output=RunOutputOptions(capture=False, echo=True),
+    output=RunOutputOptions(capture=False, echo=True, delivery=None),
     context=ExecutionContext(stdout_sink=terminal),
 )
 assert result.stdout is None and terminal.getvalue() == "hi\n"
