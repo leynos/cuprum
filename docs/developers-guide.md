@@ -10701,17 +10701,18 @@ completed `CommandResult` through `LineStream.result`. The
 carry the stream name, decoded text without its terminator, and monotonic
 seconds measured from the subprocess start; per-stream order is preserved.
 
-For synchronous text runs with an `on_line` hook, `cuprum/sh/_sync_entry.py`
-delegates loop ownership to `cuprum/_sync_callbacks.py`. The latter scopes
-callback tasks to the private loop. `cuprum/_line_callbacks.py` uses that scope
-only for awaitable hook results. It checks for reader cancellation before
-invoking another hook. Keep this policy out of shared drain settlement, where
-an asynchronous caller owns the event loop.
+For synchronous text runs, keep awaitable line hooks on a private loop.
+Preserve any event loop already installed on the caller's thread. Check for
+reader cancellation before invoking another hook. Keep this policy out of
+shared drain settlement, where an asynchronous caller owns the event loop.
 
-`cuprum/_sync_callback_shutdown.py` owns the task and executor deadlines. The
-loop owner supplies the callback tasks, failure reporter and Python version.
-The shutdown module classifies both spellings of CPython's executor join
-warning for the applicable allowance. It propagates unrelated warnings.
+At shutdown, take a snapshot of the private loop's remaining tasks, including
+work spawned by hooks. Skip cancellation for tasks already handling a request
+so they can finish cooperative cleanup. Use one monotonic deadline for task
+settlement and asynchronous generator finalization. Observe the deadline
+without waiting for stalled work to acknowledge cancellation. Report the
+outcomes at the loop boundary. Recognize both spellings of CPython's executor
+join warning for the applicable allowance and propagate unrelated warnings.
 
 Shutdown warnings describe the private loop. A pipeline can have several stage
 execution IDs, and a task left on the loop may belong to none of them. The loop

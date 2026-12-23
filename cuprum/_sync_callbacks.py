@@ -10,11 +10,14 @@ loop instead of holding the calling thread forever.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
-import sys
+import dataclasses as dc
+import logging
 import typing as typ
 
 from cuprum import _sync_callback_shutdown as shutdown
+from cuprum._fail_open_logging import _emit_record
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -96,34 +99,151 @@ def _report_shutdown_failure(
     })
 
 
-def _run_with_sync_callbacks[T](
-    factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
-) -> T:
-    """Run one synchronous text command and close its callback scope."""
+_LOGGER = logging.getLogger(__name__)
+
+
+def _report_abandoned(
+    count: int, allowance_s: float, *, generators: bool = False
+) -> None:
+    """Report abandoned private-loop work without replacing the command outcome."""
+    action = (
+        "sync_asyncgen_shutdown_abandoned"
+        if generators
+        else "sync_callback_shutdown_abandoned"
+    )
+    _emit_record(
+        _LOGGER,
+        logging.WARNING,
+        (
+            "synchronous line callback shutdown abandoned pending tasks count=%s",
+            (count,),
+        ),
+        extra={
+            "cuprum_action": action,
+            "cuprum_outcome": "abandoned",
+            "cuprum_pending_tasks": count,
+            "cuprum_callback_allowance_s": allowance_s,
+        },
+    )
+
+
+def _report_executor_expiry(allowance_s: float) -> None:
+    """Report an expired executor allowance at the lifecycle boundary."""
+    _emit_record(
+        _LOGGER,
+        logging.WARNING,
+        ("synchronous callback executor shutdown allowance expired", ()),
+        extra={
+            "cuprum_action": "sync_executor_shutdown_expired",
+            "cuprum_outcome": "expired",
+            "cuprum_executor_allowance_s": allowance_s,
+        },
+    )
+
+
+async def _settle_callbacks(
+    callbacks: set[asyncio.Future[None]], *, deadline: float, allowance_s: float
+) -> None:
+    """Snapshot all tasks owned by this private loop and report their settlement."""
+    pending = asyncio.all_tasks() - {asyncio.current_task()}
+    result = await shutdown._shutdown_callbacks(pending, deadline=deadline)
+    for task in result.done - callbacks:
+        _report_shutdown_failure(task, callbacks)
+    if result.pending:
+        _report_abandoned(len(result.pending), allowance_s)
+
+
+async def _settle_generators(
+    loop: asyncio.AbstractEventLoop, *, deadline: float, allowance_s: float
+) -> None:
+    """Share the callback deadline with async generator finalization."""
+    task = asyncio.create_task(loop.shutdown_asyncgens())
+    result = await shutdown._settle_tasks({task}, deadline=deadline)
+    for completed in result.done:
+        _report_shutdown_failure(completed, set())
+    if result.pending:
+        _report_abandoned(len(result.pending), allowance_s, generators=True)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _ShutdownPolicy:
+    """Version and independent settle allowances for one private loop."""
+
+    python_version: tuple[int, int, int]
+    callback_allowance_s: float = shutdown._CALLBACK_SETTLE_S
+    executor_allowance_s: float = shutdown._EXECUTOR_SETTLE_S
+
+
+def _shutdown_sequence(
+    loop: asyncio.BaseEventLoop,
+    callbacks: set[asyncio.Future[None]],
+    *,
+    policy: _ShutdownPolicy,
+) -> None:
+    """Compose callback, generator and executor settlement before loop close."""
+    deadline = loop.time() + policy.callback_allowance_s
+    loop.run_until_complete(
+        _settle_callbacks(
+            set(callbacks), deadline=deadline, allowance_s=policy.callback_allowance_s
+        )
+    )
+    loop.run_until_complete(
+        _settle_generators(
+            loop, deadline=deadline, allowance_s=policy.callback_allowance_s
+        )
+    )
+    outcome = loop.run_until_complete(
+        shutdown._shutdown_executor(
+            loop, policy.python_version, allowance_s=policy.executor_allowance_s
+        )
+    )
+    if outcome is shutdown._ExecutorOutcome.EXPIRED:
+        _report_executor_expiry(policy.executor_allowance_s)
+
+
+@contextlib.contextmanager
+def _callback_scope() -> cabc.Iterator[set[asyncio.Future[None]]]:
+    """Own the callback registry for one synchronous invocation."""
     tasks: set[asyncio.Future[None]] = set()
     token = _CALLBACK_TASKS.set(tasks)
-    runner = asyncio.Runner()
+    try:
+        yield tasks
+    finally:
+        tasks.clear()
+        _CALLBACK_TASKS.reset(token)
+
+
+def _run_private_loop[T](
+    factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
+    tasks: set[asyncio.Future[None]],
+    *,
+    policy: _ShutdownPolicy,
+    loop_factory: cabc.Callable[[], asyncio.AbstractEventLoop],
+) -> T:
+    """Run and close a private loop without changing the thread's current loop."""
+    runner = asyncio.Runner(loop_factory=loop_factory)
     try:
         return runner.run(factory())
     finally:
-        loop = runner.get_loop()
+        loop = typ.cast("asyncio.BaseEventLoop", runner.get_loop())
         try:
-            loop.run_until_complete(
-                shutdown._shutdown_callbacks(set(tasks), _report_shutdown_failure)
-            )
-            loop.run_until_complete(loop.shutdown_asyncgens())
-            # The standard runner loop supports this public timeout on Python
-            # 3.12 and later. AbstractEventLoop still omits that parameter in
-            # some type stubs, so name the concrete standard loop contract.
-            loop.run_until_complete(
-                shutdown._shutdown_executor(
-                    typ.cast("asyncio.BaseEventLoop", loop), tuple(sys.version_info[:3])
-                )
+            _shutdown_sequence(
+                loop,
+                tasks,
+                policy=policy,
             )
         finally:
-            try:
-                loop.close()
-            finally:
-                tasks.clear()
-                asyncio.set_event_loop(None)
-                _CALLBACK_TASKS.reset(token)
+            loop.close()
+
+
+def _run_with_sync_callbacks[T](
+    factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
+    *,
+    policy: _ShutdownPolicy,
+    loop_factory: cabc.Callable[[], asyncio.AbstractEventLoop] = asyncio.new_event_loop,
+) -> T:
+    """Run a command inside a callback scope with explicit shutdown policy."""
+    with _callback_scope() as tasks:
+        return _run_private_loop(
+            factory, tasks, policy=policy, loop_factory=loop_factory
+        )

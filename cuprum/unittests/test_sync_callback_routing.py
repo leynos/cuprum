@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from unittest import mock
 
 import pytest
@@ -49,9 +50,9 @@ def test_sync_entry_routes_by_line_callback_presence(has_line_callback: bool) ->
     )
     if has_line_callback:
         assert run.call_args is None, "callback route must bypass asyncio.run"
-        assert callback_runner.call_args == mock.call(operation), (
-            "callback runner must receive the factory without constructing a coroutine"
-        )
+        assert callback_runner.call_args == mock.call(
+            operation, policy=_sync_entry._ShutdownPolicy(tuple(sys.version_info[:3]))
+        ), "callback runner must receive the factory without constructing a coroutine"
     else:
         assert callback_runner.call_args is None, (
             "plain route must bypass the callback runner"

@@ -4492,9 +4492,11 @@ enforced. When a timeout expires, Cuprum terminates the subprocess, waits for
 
 `on_line` expects a synchronous callback. If a callback nevertheless returns an
 awaitable that suppresses cancellation, `run_sync()` can stop waiting for it
-and raise `TimeoutExpired`. The callback may leave its own cleanup unfinished.
-A callback that blocks the event-loop thread prevents the deadline from running
-at all.
+and raise `TimeoutExpired`. At shutdown, callback tasks and asynchronous
+generator finalizers share 250 ms for cleanup. Cuprum lets tasks that are
+already handling cancellation continue within that allowance. Cleanup can
+remain unfinished when the allowance expires. A callback that blocks the
+event-loop thread prevents the deadline from running at all.
 
 A reader cancelled while finalizing captured text skips any remaining line hook
 and keeps the text it already captured. When a hook uses `asyncio.to_thread()`,
@@ -4503,11 +4505,14 @@ up to 250 ms for its default executor. Python can warn if workers are still
 running. Arrange for those workers to stop, as they can otherwise delay
 interpreter exit.
 
-The `cuprum._sync_callbacks` logger reports two private-loop warnings. Filter on
-`cuprum_action` and `cuprum_outcome` to count them across runs:
+The `cuprum._sync_callbacks` logger reports three private-loop warnings. Filter
+on `cuprum_action` and `cuprum_outcome` to count them across runs:
 
 - `sync_callback_shutdown_abandoned` with outcome `abandoned` reports
   `cuprum_pending_tasks` and `cuprum_callback_allowance_s`.
+- `sync_asyncgen_shutdown_abandoned` with outcome `abandoned` reports the same
+  fields. The pending count refers to the single generator shutdown task, which
+  can cover several generators.
 - `sync_executor_shutdown_expired` with outcome `expired` reports
   `cuprum_executor_allowance_s` when the early Python 3.12 deadline expires or
   Python promotes the executor timeout warning to an exception.
