@@ -94,6 +94,12 @@ finalizer therefore remains reserved without incrementing the abandoned worker
 gauge. That gauge and eventual return of a stalled finalizer are outside the
 SettlementProgress claim.
 
+The implementation trace `test_claim_before_startup_returns` holds the worker
+after the caller claims an accepted or declined session. Zero-grace settlement
+must retain the permit without reporting abandonment. The Open trace in
+`test_abandonment_trace` checks the converse while opening is still blocked.
+These tests cover the callback handover that the model abstracts.
+
 FinalizationProgress requires leaving opened, written and closed phases, where
 only Cuprum actions remain. This is the conditional progress claim after an
 arbitrary call returns. It does not require sink recovery.

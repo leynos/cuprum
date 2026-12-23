@@ -187,7 +187,7 @@ class _SinkBracket:
         else:
             self._closer = _SinkBracket.close_bounded
         if self.session is not None:
-            worker.adopt_session(worker.destinations)
+            worker.adopt_opening(worker.destinations)
 
     def adopt_opening(
         self,
@@ -202,8 +202,7 @@ class _SinkBracket:
             (source, typ.cast("typ.IO[str]", destinations[stream]))
             for stream, source in worker.destinations.items()
         )
-        if self.session is not None:
-            worker.adopt_session(destinations)
+        worker.adopt_opening(destinations if self.session is not None else None)
 
     def resolve_destination(self, fallback: typ.IO[str]) -> typ.IO[str]:
         """Return the active session's log destination, or *fallback*.

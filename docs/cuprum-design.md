@@ -1806,10 +1806,15 @@ Call `EchoMetricsHook.sample_delivery()` from a metrics scrape to update
 optional gauges. `cuprum_delivery_workers` counts live reservations with
 `state="reserved"`, including starts, and abandoned drain owners still alive
 with `state="stranded"`. The latter is a subset. A stalled close after a
-successful drain counts only as reserved. `cuprum_delivery_queued_bytes`
-samples queued source bytes across those workers, excluding active writes.
-Concurrent updates can span a sample. Collector calls run outside accounting
-locks. A framed setup refusal emits `capacity_exhausted` on stderr.
+successful drain counts only as reserved. The bracket records a claimed opening
+under the worker's queue condition, including when a sink declines the session.
+The startup callback can still be returning at zero-grace close. That delay
+alone counts only as reserved and produces no loss warning.
+
+`cuprum_delivery_queued_bytes` samples queued source bytes across those
+workers, excluding active writes. Concurrent updates can span a sample.
+Collector calls run outside accounting locks. A framed setup refusal emits
+`capacity_exhausted` on stderr.
 
 The `cuprum.delivery` logger reports failed late retirement and warns about
 delivery failure or abandonment on worker exit. A permanently stalled worker

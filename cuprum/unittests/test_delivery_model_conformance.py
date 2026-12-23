@@ -19,6 +19,7 @@ from cuprum._bounded_delivery import (
 from cuprum._bounded_opening import _prepare_presentation
 from cuprum._delivery_admission import _DeliveryCapacityError, _WorkerPool
 from cuprum._delivery_lifecycle import _close_delivery_worker
+from cuprum._delivery_startup import _DeliveryStartup
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.echo_events import EchoErrorCategory, EchoStream
 from cuprum.events import TerminalOutcome
@@ -150,6 +151,10 @@ def test_abandonment_trace(blocked: str) -> None:
         bracket.close(outcome=outcome)
         bracket.close(outcome=outcome)
         assert sink.entered.wait(2), "the selected operation must still be held"
+        expected_abandoned = int(blocked != "Close")
+        assert pool.sample() == (1, expected_abandoned, 0), (
+            "only outstanding opening or data delivery counts as abandoned"
+        )
         with pytest.raises(_DeliveryCapacityError):
             pool.start(lambda: None)
     finally:
@@ -175,3 +180,44 @@ def test_abandonment_trace(blocked: str) -> None:
     replacement = pool.start(lambda: None)
     replacement.join(2)
     assert not replacement.is_alive(), "exit must permit the next generation"
+
+
+@pytest.mark.parametrize("decline", [False, True])
+@pytest.mark.timeout(20)
+def test_claim_before_startup_returns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, decline: bool
+) -> None:
+    """Hold the owner after claim, before its startup callback returns."""
+    pool = _WorkerPool(1)
+    sink = _TraceSink("Handoff")
+    run = _DeliveryStartup.run
+
+    def hold_claim(startup: _DeliveryStartup[object]) -> bool:
+        """Expose the interval between a successful claim and writer entry."""
+        claimed = run(startup)
+        if claimed:
+            sink.step("Handoff")
+        return claimed
+
+    monkeypatch.setattr(_DeliveryStartup, "run", hold_claim)
+    if decline:
+        monkeypatch.setattr(sink, "open_session", lambda _start: None)
+    bracket, worker = _owner(sink, pool)
+    outcome = SessionOutcome(TerminalOutcome.CANCELLED)
+    try:
+        asyncio.run(_prepare_presentation(bracket, None, 0.0, time.monotonic))
+        assert sink.entered.wait(2), "hold the worker after the caller claims opening"
+        result = worker.close(0)
+        bracket.close(outcome=outcome)
+        assert not result.undelivered_bytes, "nothing was queued during opening"
+        assert pool.sample() == (1, 0, 0), "a claimed opening is no longer pending"
+    finally:
+        sink.release.set()
+        bracket.close(outcome=outcome)
+        worker.close(0)
+        if worker.has_worker:
+            worker.require_thread().join(2)
+    assert pool.sample() == (0, 0, 0), "the worker must exit after handoff"
+    closes = [op for op, _ in sink.trace if op == "EnterClose"]
+    assert len(closes) == int(not decline), "only an accepted session closes"
+    assert "presentation_delivery_failed" not in caplog.messages, "no loss to report"

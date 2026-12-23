@@ -83,6 +83,7 @@ class _DeliveryWorker:
     _writer: _DeliveryWriter
     _budget: _DeliverySettlement
     _settlement: _DeliverySettlement | None
+    _opening_pending: bool
     _startup: cabc.Callable[[], bool] | None
 
     def __init__(
@@ -106,6 +107,7 @@ class _DeliveryWorker:
         )
         self._budget = resources.settlement()
         self._settlement = None
+        self._opening_pending = startup is not None
         self._startup = startup
         self._pool = resources.pool
         self._thread = None
@@ -115,11 +117,15 @@ class _DeliveryWorker:
         """The routes selected for this run."""
         return self._writer.destinations
 
-    def adopt_session(self, routes: dict[EchoStream, _DeliveryDestination]) -> None:
-        """Transfer resolved session routes and finalization as one decision."""
+    def adopt_opening(
+        self, routes: dict[EchoStream, _DeliveryDestination] | None
+    ) -> None:
+        """Record a claimed opening even when the adapter declined a session."""
         with self._condition:
-            self._writer.destinations = routes
-            self._settlement = self._budget
+            self._opening_pending = False
+            if routes is not None:
+                self._writer.destinations = routes
+                self._settlement = self._budget
 
     def begin_drain(self, grace: float) -> tuple[futures.Future[None] | None, float]:
         """Stop admission and hand the asynchronous waiter its remaining time."""
@@ -209,7 +215,7 @@ class _DeliveryWorker:
             self._wait_drain(grace)
         with self._condition:
             # A drained writer can still be waking up to observe closure.
-            opening = self._thread is not None and self._startup is not None
+            opening = self._thread is not None and self._opening_pending
             pending_output = bool(self._queue.items) or self._writer.active is not None
             if opening or pending_output:
                 self._queue.usage.abandoned = True
@@ -251,6 +257,8 @@ class _DeliveryWorker:
                 self._startup = None
                 self._writer.run()
         finally:
+            with self._condition:
+                self._opening_pending = False
             self._startup = None
             self._budget.finish_drain(owns_session=self._settlement is not None)
             self._report.warn_on_exit(abandoned=self._queue.usage.abandoned)
