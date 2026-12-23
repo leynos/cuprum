@@ -2127,16 +2127,18 @@ a scoped `bind_executable()` chooses the file a permitted program executes.
 Those are separate decisions: the allowlist authorizes the logical `Program`
 before a binding is resolved, and the binding never widens the allowlist. A
 binding that names an explicit path is never looked up on `PATH`, including a
-relative `./tool` anchored at `ExecutionContext.cwd`; a bare name such as
-`tool` is an intentional platform lookup. Where a bare name is located without
-an explicit `cwd` follows the platform's own `PATH` search rules and executable
-extensions, while supplying `ExecutionContext.cwd` anchors a bare name under
-that directory rather than leaving it to `PATH`. A resolver runs once per
-execution at spawn time and a registration, resolver, or launch failure is
-reported at the stage where it happens. Catalogue membership and executable
-binding are policy and selection, not authentication: neither proves who wrote
-a file on `PATH`, and the filesystem can change between resolution and launch.
-See:
+relative `./tool` anchored at `ExecutionContext.cwd`; an absolute path is used
+as written. A static binding to a bare name such as `tool` is an intentional
+platform lookup: with `ExecutionContext.cwd` it is anchored under that
+directory, and without one the platform's own `PATH` search rules and
+executable extensions apply. A resolver runs once per execution at spawn time,
+its returned string is used verbatim without `cwd` anchoring, and an unbound
+program retains its catalogued name for platform lookup even when `cwd` is set
+— the CmdMox recipe relies on that last case. `cwd` is therefore not a `PATH`
+trust boundary, and a registration, resolver, or launch failure is reported at
+the stage where it happens. Catalogue membership and executable binding are
+policy and selection, not authentication: neither proves who wrote a file on
+`PATH`, and the filesystem can change between resolution and launch. See:
 
 - [Two enforcement points](#two-enforcement-points)
 - [the executable-binding reference](#bind-a-catalogued-program-to-a-specific-executable)
@@ -2951,8 +2953,11 @@ artefacts and qualify the examples against those installed artefacts; that
 published-artefact qualification remains outstanding until then. The following
 PEP 723 script is illustrative rather than executed:
 
-- `plumbum-cmdmox-pep723`: requires a uv-managed environment with external
-  `cuprum` and `cmd-mox` pins and an application script to import.
+- `plumbum-cmdmox-pep723`: is a standalone `uv run --script` PEP 723 example
+  whose external `cuprum==0.2.0b3` and `cmd-mox==0.3.0b1` pins uv would resolve
+  and install in a separate environment instead of exercising the checkout
+  candidate. Its beta4 pins must be qualified after release before the example
+  can be run in the gate.
 
 [cmd-mox-pypi]: https://pypi.org/project/cmd-mox/
 

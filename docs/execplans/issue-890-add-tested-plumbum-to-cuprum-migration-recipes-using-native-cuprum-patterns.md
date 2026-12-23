@@ -198,6 +198,12 @@ candidate, and the guide states the beta4 default in prose.
   the capability-probe status classifier and the direct-run start boundary and
   inline/shielded write limitation, and run full JSON stdout with an
   independent bounded stderr tail diagnostic.
+- [x] Repair the follow-up CodeRabbit ExecPlan assessment
+  `execplan-890-70997cddf-20261223-assess02`: distinguish static bare-name
+  anchoring under `cwd` from verbatim resolver results and unbound catalogued
+  names, so `cwd` is not read as a `PATH` trust boundary, and state the actual
+  standalone PEP 723 dependency-qualification reason for excluding the
+  illustrative script.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -416,6 +422,16 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   controlled producers that close stdout, and the byte-mode cases cover
   complete, malformed, empty, valid-looking truncated, and failed-retention
   data.
+- The follow-up CodeRabbit ExecPlan assessment
+  (`execplan-890-70997cddf-20261223-assess02`) confirmed those three repairs
+  and found two documentation points: the bare-name/`cwd` wording could be read
+  as anchoring every bare name, when only a static binding is anchored (a
+  resolver result is used verbatim and an unbound catalogued name keeps its
+  platform lookup, as the CmdMox recipe relies on), and the illustrative PEP
+  723 bullet named an application script to import when the displayed script is
+  standalone. Both are now stated explicitly, with the standalone script's
+  external dependency-resolution reason for exclusion and its post-release
+  beta4 qualification recorded.
 
 ## Decision log
 
@@ -468,6 +484,15 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   alone uses a bounded tail and reports truncation. Add the absolute binding
   run and capability-probe classification so the coding-plan details are
   exercised, not only described in linked reference sections.
+- Distinguish the three executable-selection cases explicitly rather than
+  saying `cwd` anchors every bare name: a static bare-name binding is anchored
+  under `ExecutionContext.cwd`, a resolver result is used verbatim, and an
+  unbound program keeps its catalogued name for platform lookup. State that
+  `cwd` is not a `PATH` trust boundary and name the CmdMox recipe as the
+  unbound case. Give the illustrative PEP 723 script its actual exclusion
+  reason: uv would resolve its external release pins in a separate environment
+  rather than test the checkout candidate, so the beta4 pins wait for
+  post-release qualification.
 
 ## Outcomes & retrospective
 
