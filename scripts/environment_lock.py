@@ -226,7 +226,7 @@ def _validate_timeout(bound: float) -> None:
 def _lock_descriptor(
     lock_path: pth.Path,
     hooks: ExecutionHooks = _EXECUTION,
-) -> cabc.Iterator[int]:
+) -> cabc.Generator[int, None, None]:
     """Own the lock descriptor for acquisition and supervision."""
     fd = hooks.open_lock(lock_path)
     try:

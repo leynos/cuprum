@@ -228,7 +228,7 @@ def test_a_failing_drain_still_releases_the_capture_sink(
         scenario = _Scenario(_SinkWitness())
         scenario.fail_next_drain()
 
-        with pytest.raises(BaseExceptionGroup) as exc_info:
+        with pytest.RaisesGroup(RuntimeError, _ObserveTaskError) as exc_info:
             await finalize(scenario, RuntimeError("active"))
 
         _assert_drain_failure_preserved(exc_info.value)

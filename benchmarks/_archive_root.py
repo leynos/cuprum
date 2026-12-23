@@ -81,7 +81,7 @@ def _open_or_create_root_component(
 
 
 @contextmanager
-def create_output_root(output_root: pth.Path) -> cabc.Iterator[int]:
+def create_output_root(output_root: pth.Path) -> cabc.Generator[int, None, None]:
     """Create the output-root chain relative to verified directory descriptors.
 
     The walk starts at the filesystem root, opens each existing component

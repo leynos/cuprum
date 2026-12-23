@@ -387,3 +387,10 @@ Makefile default and a workflow-level `env` literal is superseded.
   `uv.lock` validation but no longer treat the Makefile or workflow as derived
   Ruff sites. `$(RUFF)` still invokes `uv tool run --from 'ruff==...' ruff`
   under the guarded, isolated environment.
+- The shared Ruff configuration stays valid across the 0.16 to 0.17 rule
+  renames: rule selectors use stable rule codes where the two releases spell
+  names differently, and `RUF101` / `RUF201` are ignored until the manifest pin
+  is 0.17, so the Dependabot update needs no hand edit to lint policy. The
+  0.17-only rules `UP052` and `ASYNC401` are satisfied by the source changes
+  (`Generator`/`AsyncGenerator` annotations for context managers and
+  `pytest.RaisesGroup` for exception-group assertions) rather than suppressed.

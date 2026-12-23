@@ -125,7 +125,7 @@ def _launch(
 def _launched(
     tmp_path: pathlib.Path,
     options: _LaunchOptions | None = None,
-) -> cabc.Iterator[tuple[Receipt, WorkerReport]]:
+) -> cabc.Generator[tuple[Receipt, WorkerReport], None, None]:
     """Yield a launched worker and stop it however the case ends."""
     try:
         yield _launch(tmp_path, options)

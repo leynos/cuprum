@@ -74,7 +74,8 @@ default, removes the workflow Ruff pin, updates `scripts/tool_pins.py` and its
 tests, and updates documentation and an ADR addendum. Phase 4 exercises each
 Dependabot diff separately.
 
-The comparison base is `f09b86aac1d658e7ac82ad17b7d232ea0c26e2a0` on branch
+The PR comparison base is `5a289c21e7da56a9d7a757fb6b9207f5167a1dc2`
+(`origin/main` when the branch was rebased) on branch
 `issue-888-tests-that-repeat-pinned-versions-block-every-dependabot-update`.
 Budget limits exclude this ExecPlan file.
 
@@ -102,14 +103,18 @@ Budget limits exclude this ExecPlan file.
 ## Tolerances (exception triggers)
 
 - Scope: stop if Phase 1-3 requires more than 12 non-ExecPlan files or 900 net
-  code/config lines (excluding documentation and this ExecPlan). The branch
-  diff touches 23 non-ExecPlan paths: 21 counted code, test, and configuration
-  files (net +427 lines, within the line limit) plus the 2 documentation files
-  excluded by this tolerance (`docs/developers-guide.md` and
-  `docs/adrs/adr-0003-two-tier-python-linting.md`). The implementation exceeded
-  the file-count limit: 21 counted files against 12. The overage is the new pin
-  model split (`scripts/tool_pin_sites.py`, `scripts/read_tool_pin.py`) and
-  their tests; recorded in `Decision log` below.
+  code/config lines (excluding documentation and this ExecPlan). Against the PR
+  base `5a289c21e`, the branch diff touches 78 non-ExecPlan paths: 76 counted
+  code, test, and configuration files (1,033 additions and 505 deletions, net
+  +528 lines, within the 900-line limit) plus the 2 documentation files
+  excluded by this tolerance (`docs/developers-guide.md` +78/-36 and
+  `docs/adrs/adr-0003-two-tier-python-linting.md` +29/-0). The implementation
+  exceeded the file-count limit: 76 counted files against 12. The first overage
+  was the pin model split (`scripts/tool_pin_sites.py`,
+  `scripts/read_tool_pin.py`) and their tests at EP-M3 (21 files); the rest is
+  the EP-M4 Ruff 0.17 migration (62 context-manager annotations across 52
+  Python files plus four raised-group test sites in three files and lint
+  configuration). Both are recorded in `Decision log` below.
 - Scope: stop if the upstream `shared-actions` change needs a public input or
   caller contract change beyond excluding pull-request events from baseline
   saves.
@@ -185,13 +190,32 @@ Budget limits exclude this ExecPlan file.
     pre-rebase `make test` passed (594s). After the assessment repairs, the
     full `make test` passed again at `0d70d0e54` (551s: 315 Rust tests passed
     with 40 skipped, doctests ok, and the full Python suite green).
-  - A later `#880`-equivalent exercise with `RUFF_VERSION=0.17.7` passed
-    `make check-fmt` but `make lint` reported 424 Ruff errors, mostly renamed
-    rule selectors and suppression comments plus 62
-    `context-manager-iterator` and 4 `pytest-raises-exception-group` findings.
-    Those are genuine Ruff 0.17 migration work that belongs to `#880`'s
-    refreshed head after this base change lands, not to this change, which
-    keeps Ruff 0.16.4 as the manifest pin.
+  - A later `#880`-equivalent exercise with `RUFF_VERSION=0.17.7` exposed 424
+    Ruff findings, mostly renamed rule selectors and suppression comments plus
+    62 `context-manager-iterator` (UP052) and four
+    `pytest-raises-exception-group` (ASYNC401) findings. Those migration
+    changes are now completed in this branch under Phase 4 Task 2 while keeping
+    Ruff 0.16.4 as the manifest pin: `pyproject.toml` uses stable numeric rule
+    codes with `RUF101`/`RUF201` ignored, suppression comments keep the rule
+    names Ruff 0.16.4 understands, 62 `@contextmanager` and
+    `@asynccontextmanager` helpers across 52 files return
+    `cabc.Generator[T, None, None]` or `cabc.AsyncGenerator[T, None]`, and
+    four raised-group test sites in three files use
+    `pytest.RaisesGroup(...)`. `ruff check --no-cache .` and
+    `ruff format --check .` both pass under `ruff==0.16.4` and
+    `ruff==0.17.7` (1,789 files already formatted); the focused migration
+    pytest run passed 300 tests in 7.73s.
+  - The `#880` manifest and lock overlay (this branch's `pyproject.toml` with
+    `ruff==0.17.7` plus `#880`'s `uv.lock`) passed `make check-tool-pins`,
+    resolved `ruff==0.17.7` from `make -n check-fmt`, passed `make check-fmt`
+    under Ruff 0.17.7, and passed its focused pytest suite with 157 tests in
+    6.49s after the migration.
+  - Full gates on the migrated branch: `make check-fmt`, `make typecheck`,
+    `make markdownlint`, `make check-tool-pins`, `make test-workflow-contracts`,
+    and `make lint` all exited 0, and `make test` exited 0 (Rust nextest 315
+    passed, 40 skipped; doctests ok; full Python suite green). `make -n
+    check-fmt lint` selects `ruff==0.16.4` by default and `ruff==9.9.9` under
+    `RUFF_VERSION=9.9.9`.
   - `coderabbit review --agent` on PR #897 raised five minor items, all
     repaired: assertion messages in `cuprum/unittests/test_uses_shared_action.py`,
     GFM footnotes and the corrected `../adrs/` link in this plan, a structured
@@ -242,6 +266,22 @@ Budget limits exclude this ExecPlan file.
 - The developers' guide previously said the coverage workflow could keep a
   different `generate-coverage` pin from its other shared actions, which
   contradicted that CV-005 rule; the paragraph now names the exception.
+- Ruff 0.17.7 renamed rule selectors and suppression-comment names and added
+  two preview rules, while the manifest pin remains 0.16.4 until `#880` merges.
+  Probes showed no single suppression syntax is accepted by both versions:
+  rule-code suppression comments fail `RUF106`, new rule names fail `RUF102`
+  and are not applied by 0.16.4, and `# noqa` is rejected by `RUF105`. The
+  portable combination is numeric rule codes in `pyproject.toml` selectors with
+  `RUF101` (renamed suppression-name) and `RUF201` (rule-code selector) ignored
+  while both versions are supported, plus keeping the old rule names in
+  suppression comments, which 0.17.7 accepts through redirects.
+- Ruff 0.17.7 preview rules also required source changes that 0.16.4 accepts:
+  UP052 (`context-manager-iterator`) wants `Generator[T, None, None]` and
+  `AsyncGenerator[T, None]` for `@contextmanager`/`@asynccontextmanager`
+  helpers, and ASYNC401 (`pytest-raises-exception-group`) wants
+  `pytest.RaisesGroup(...)` instead of `pytest.raises(BaseExceptionGroup)`. The
+  installed pytest 9.2.0 provides `RaisesGroup`, and its value exposes
+  `.message` and `.exceptions` identically for the updated assertions.
 
 ## Decision log
 
@@ -271,9 +311,16 @@ Budget limits exclude this ExecPlan file.
   selector renames, suppression-comment renames, `context-manager-iterator`, and
   `pytest-raises-exception-group`). These are not defects of the single-source
   design: the manifest-derived pin resolved `ruff==0.17.7` and the guarded
-  command ran it. Fixing them belongs to the refreshed Dependabot head for
-  `#880`, per Phase 4 Task 2, and is recorded as the post-merge verification
-  work.
+  command ran it. Phase 4 Task 2 makes fixing them part of this change, so the
+  migration is completed here rather than deferred to a refreshed `#880` head:
+  the tree must pass Ruff 0.16.4 (current pin) and 0.17.7 (the `#880`
+  candidate) at the same time. The approach keeps 0.16-compatible suppression
+  names and numeric selectors with `RUF101`/`RUF201` ignored until the manifest
+  pin moves to 0.17, and fixes UP052/ASYNC401 in source (annotations and
+  `pytest.RaisesGroup`) rather than suppressing them. This raises the counted
+  file overage from 21 to 76 files and the net line count to +528, still under
+  the 900-line limit; the largest part is the mechanical annotation update
+  across 62 context-manager helpers.
 
 ## Verification plan
 
@@ -313,6 +360,13 @@ Budget limits exclude this ExecPlan file.
   and detects Ruff manifest and lock drift without literal Ruff sites. Method:
   updated `scripts/tests/test_sync_tool_pins.py` fixtures and the simulated
   `#880` Ruff-only bump.
+- Invariant EP-M4-I1: the single tree passes Ruff under both the manifest pin
+  and the `#880` candidate without a second version literal, and the `#880`
+  overlay passes focused contracts. Method: `ruff check --no-cache .` and
+  `ruff format --check .` under `0.16.4` and `0.17.7`, plus
+  `make check-tool-pins`, `make -n check-fmt`, `make check-fmt`, and focused
+  pytest with the `#880` manifest and lock overlay. Evidence: both Ruff
+  versions pass, and the overlay run passed 157 focused tests.
 - Final verification: focused pytest command from the Coding Plan, then
   `make check-fmt`, `make lint`, `make typecheck`, `make test`,
   `make test-workflow-contracts`, and `make markdownlint`, recorded with actual
@@ -320,11 +374,13 @@ Budget limits exclude this ExecPlan file.
 
 ## Outcomes & retrospective
 
-EP-M1, EP-M2, and EP-M3 are complete. Upstream `leynos/shared-actions#789`
-merged as `0c0b782314c1d5a9f610c874cb169135d80dcc9b`; the Cuprum coverage
-callers consume that revision and no longer hold a revision allowlist. EP-M4
-local implementation and verification are complete; the post-merge refresh of
-the Dependabot heads remains open in Progress.
+EP-M1, EP-M2, EP-M3, and the EP-M4 local implementation are complete. Upstream
+`leynos/shared-actions#789` merged as
+`0c0b782314c1d5a9f610c874cb169135d80dcc9b`; the Cuprum coverage callers consume
+that revision and no longer hold a revision allowlist. The Ruff 0.17 migration
+is also complete, so the branch passes the Ruff pinned in `pyproject.toml` and
+the `#880` Ruff candidate. The post-merge refresh and check verification of the
+Dependabot heads remains open in Progress.
 
 ## Revision note
 

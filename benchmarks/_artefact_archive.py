@@ -146,7 +146,7 @@ def _resolved_output_root(output_dir: pth.Path) -> pth.Path:
 @contextmanager
 def _prepared_output_root(
     output_root: pth.Path,
-) -> cabc.Iterator[int]:
+) -> cabc.Generator[int, None, None]:
     """Create the already-resolved output root, yielding its descriptor."""
     # The created root stays open until the lock context takes over, so no
     # path lookup can substitute a different directory in between.
@@ -233,7 +233,7 @@ def _publish_archive(
 @contextmanager
 def _validated_contents(
     archive_bytes: bytes, limits: ArchiveLimits
-) -> cabc.Iterator[StagingContents]:
+) -> cabc.Generator[StagingContents, None, None]:
     """Yield validated contents after every archive-side check."""
     layout = preflight_archive(archive_bytes, max_members=limits.max_members)
     try:

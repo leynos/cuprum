@@ -327,7 +327,7 @@ def test_pipeline_cleanup_drain_failure_preserves_active_error() -> None:
         pending_tasks.append(asyncio.create_task(failing_observe_task()))
         timeout_error = sh.TimeoutExpired(cmd=("echo",), timeout=0.2)
 
-        with pytest.raises(BaseExceptionGroup) as exc_info:
+        with pytest.RaisesGroup(sh.TimeoutExpired, _ObserveTaskError) as exc_info:
             await _drain_tasks_during_cleanup(
                 pending_tasks,
                 timeout_error,

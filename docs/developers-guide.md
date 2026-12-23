@@ -9461,14 +9461,22 @@ The canonical lint configuration lives in `pyproject.toml`:
 - `[tool.ruff]` sets line length, preview mode, and target Python version.
 - `[tool.ruff.lint]` selects the active Ruff rule families; the selection
   mirrors the `episodic` repository's configuration, including `TD` (require
-  authors and issue links on TODO comments).
+  authors and issue links on TODO comments). Individual rules that Ruff 0.17
+  renamed (`PLR0202`, `PLR0203`, `PLR6301`, and the `per-file-ignores` entries
+  for `PLR0913`, `PLR0917`, `FBT001`, and `ASYNC240`) are selected or ignored
+  by stable rule code so the same configuration lints cleanly under both
+  `ruff==0.16.4` and the 0.17.7 Dependabot candidate. `extend-ignore` also
+  silences 0.17's `RUF101` (renamed rule in a suppression comment) and `RUF201`
+  (rule code used as a selector) style diagnostics while the manifest pin
+  remains on 0.16; suppression comments keep the rule names 0.16 understands,
+  which 0.17 still accepts as redirects.
 - `[tool.ruff.lint.per-file-ignores]` records test-specific exceptions,
   including:
-  - `boolean-type-hint-positional-argument` is ignored for `**/test_*.py`
-    because parameters bound by `@pytest.mark.parametrize` or Hypothesis
-    `@given` are data rows, not API flags, and pytest's signature-based
-    binding rules out keyword-only parameters.
-  - `scripts/tests/conftest.py` carries `assert` and `no-self-use`
+  - `FBT001` (`boolean-type-hint-positional-argument`) is ignored for
+    `**/test_*.py` because parameters bound by `@pytest.mark.parametrize` or
+    Hypothesis `@given` are data rows, not API flags, and pytest's
+    signature-based binding rules out keyword-only parameters.
+  - `scripts/tests/conftest.py` carries `assert` and `PLR6301` (`no-self-use`)
     exemptions because it is test-support code outside the test globs,
     whose stub opener must keep the `OpenerDirector` instance-method
     shape.
@@ -9536,6 +9544,23 @@ family:
 
 When changing either suppression, keep the `pyproject.toml` comments and this
 section in step.
+
+### Ruff 0.17 compatibility
+
+Ruff 0.17 renames several rule names (for example
+`docstring-extraneous-exception` to `extraneous-docstring-exception`,
+`no-self-use` to `unused-self`, and `blocking-path-method-in-async-function` to
+`blocking-path-call-in-async-function`) and adds `UP052`
+(`context-manager-iterator`) and `ASYNC401` (`pytest-raises-exception-group`).
+To keep one configuration linting cleanly under both the manifest pin
+`ruff==0.16.4` and the Dependabot 0.17.7 update: generator-based context
+managers annotate their return type with `cabc.Generator[T, None, None]` or
+`cabc.AsyncGenerator[T, None]`; tests that assert on exception groups match
+them with `pytest.RaisesGroup(...)`; and `pyproject.toml` uses stable rule
+codes in `select`, `extend-ignore`, and `per-file-ignores` with `RUF101` and
+`RUF201` ignored as described above. Once the manifest pin moves to 0.17,
+remove those two ignores and rename the suppression comments and selectors to
+the 0.17 spellings.
 
 ### Docstring consistency gate
 

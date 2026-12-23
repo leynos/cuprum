@@ -94,7 +94,7 @@ def drain_blocking_payload_size() -> int:
 
 
 @contextlib.contextmanager
-def _pipe_pair() -> cabc.Iterator[tuple[int, int, int, int]]:
+def _pipe_pair() -> cabc.Generator[tuple[int, int, int, int], None, None]:
     """Manage pipe creation and cleanup for stream tests."""
     in_read, in_write = os.pipe()
     out_read, out_write = os.pipe()
@@ -144,7 +144,7 @@ def feed_source_pipe(
     payload: bytes,
     *,
     cancel_fd: int,
-) -> cabc.Iterator[None]:
+) -> cabc.Generator[None, None, None]:
     """Feed ``payload`` into ``write_fd`` from a background thread.
 
     The writer runs concurrently with the ``with`` body so a synchronous

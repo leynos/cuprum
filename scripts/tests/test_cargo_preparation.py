@@ -228,7 +228,7 @@ def test_run_cargo_bounds_the_process_and_admits_only_cargo(
         return _BoundCommand
 
     @contextlib.contextmanager
-    def record_scope(config: ScopeConfig) -> cabc.Iterator[None]:
+    def record_scope(config: ScopeConfig) -> cabc.Generator[None, None, None]:
         """Record the requested scope without entering the real one."""
         observed["allowlist"] = config.allowlist
         yield

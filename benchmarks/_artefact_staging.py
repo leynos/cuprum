@@ -111,7 +111,7 @@ def staging_area(
     root_fd: int,
     *,
     token_factory: TokenFactory = secrets.token_hex,
-) -> cabc.Iterator[StagingArea]:
+) -> cabc.Generator[StagingArea, None, None]:
     """Create a private staging tree under the pinned output root.
 
     Parameters

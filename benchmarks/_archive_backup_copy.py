@@ -96,7 +96,7 @@ def _discard_partial_backup(
 
 
 @contextmanager
-def _closing_sink(sink: typ.IO[bytes]) -> cabc.Iterator[None]:
+def _closing_sink(sink: typ.IO[bytes]) -> cabc.Generator[None, None, None]:
     """Close the buffered sink without replacing an active failure."""
     try:
         yield

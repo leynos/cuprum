@@ -127,7 +127,7 @@ class _StopCommandLeases:
     def _locked_entry(
         self,
         destination: typ.IO[str],
-    ) -> cabc.Iterator[_DestinationLease]:
+    ) -> cabc.Generator[_DestinationLease, None, None]:
         """Yield a live entry with its lock held, retrying one that retired."""
         while True:
             entry = self._entry_for(destination)

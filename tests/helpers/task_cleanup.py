@@ -23,7 +23,7 @@ if typ.TYPE_CHECKING:
 
 
 @contextlib.contextmanager
-def loop_task_exception_recorder() -> cabc.Iterator[list[str]]:
+def loop_task_exception_recorder() -> cabc.Generator[list[str], None, None]:
     """Record the running loop's task-exception reports for one scope.
 
     ``Task.__del__`` reports a never-retrieved exception through the loop's

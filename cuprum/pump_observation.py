@@ -42,7 +42,7 @@ _pump_event_exec_id: ContextVar[ExecId | None] = ContextVar(
 
 
 @contextlib.contextmanager
-def _correlate_pump_events(exec_id: ExecId) -> cabc.Iterator[None]:
+def _correlate_pump_events(exec_id: ExecId) -> cabc.Generator[None, None, None]:
     """Scope native-pump events to one upstream pipeline-stage token."""
     token = _pump_event_exec_id.set(exec_id)
     try:
