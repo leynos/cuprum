@@ -211,7 +211,7 @@ class LoggerCapture(typ.NamedTuple):
 
 
 @contextlib.contextmanager
-def capturing_logger(name: str) -> cabc.Iterator[LoggerCapture]:
+def capturing_logger(name: str) -> cabc.Generator[LoggerCapture, None, None]:
     """Capture every record emitted through the named logger.
 
     The logger is detached from its ancestors and set to ``DEBUG`` — the hooks

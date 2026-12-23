@@ -254,7 +254,7 @@ def owned_process(
     process: subprocess.Popen[bytes],
     *,
     kill_group: bool,
-) -> cabc.Iterator[subprocess.Popen[bytes]]:
+) -> cabc.Generator[subprocess.Popen[bytes], None, None]:
     """Own a fixture process and terminate it if the test fails early."""
     try:
         yield process

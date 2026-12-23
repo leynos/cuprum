@@ -49,7 +49,7 @@ def output_directory_lock_handle(
     output_root: pth.Path,
     *,
     prepared: int,
-) -> cabc.Iterator[LockedOutput]:
+) -> cabc.Generator[LockedOutput, None, None]:
     """Hold the publication lock and pin the locked output directory.
 
     The caller must create the output directory before entering the lock. The

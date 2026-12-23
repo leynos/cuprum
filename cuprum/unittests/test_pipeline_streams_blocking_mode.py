@@ -32,7 +32,7 @@ _UNIX_ONLY = pytest.mark.skipif(
 
 
 @contextlib.contextmanager
-def _pipe_fds() -> cabc.Iterator[tuple[int, int]]:
+def _pipe_fds() -> cabc.Generator[tuple[int, int], None, None]:
     """Yield a fresh ``(reader_fd, writer_fd)`` pipe pair and close both."""
     reader_fd, writer_fd = os.pipe()
     try:

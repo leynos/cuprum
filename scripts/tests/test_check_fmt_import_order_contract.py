@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from cuprum.unittests._tool_pin_support import read_makefile_pin
+from cuprum.unittests._tool_pin_support import read_pyproject_pin
 
 ROOT = Path(__file__).resolve().parents[2]
 MAKEFILE = ROOT / "Makefile"
@@ -75,8 +75,8 @@ def _recipe_lines(target: str) -> list[str]:
 
 
 def _ruff_pin() -> str:
-    """Return the Ruff version the Makefile's ``RUFF_VERSION`` default pins."""
-    return read_makefile_pin(ROOT, "RUFF_VERSION")
+    """Return the canonical Ruff pin the Makefile resolves at run time."""
+    return read_pyproject_pin(ROOT, "ruff")
 
 
 def _ruff_argv() -> list[str]:
@@ -110,11 +110,11 @@ def _run_ruff(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
 def test_the_contract_runs_the_ruff_release_the_makefile_pins() -> None:
     """The Ruff this module executes is the release the Makefile selects.
 
-    ``_ruff_argv`` builds its command from the same ``RUFF_VERSION`` line the
-    gate reads, and this test proves the resolution actually lands on that
-    release. Without it the ordering check could certify a linter resolved
-    from somewhere else — an unrelated ``ruff`` earlier on ``PATH``, or a
-    stale ``uv tool`` environment.
+    ``_ruff_argv`` builds its command from the canonical ``pyproject.toml``
+    pin, which is the same pin the Makefile reads at recipe expansion, and
+    this test proves the resolution actually lands on that release. Without it
+    the ordering check could certify a linter resolved from somewhere else — an
+    unrelated ``ruff`` earlier on ``PATH``, or a stale ``uv tool`` environment.
     """
     declared = _ruff_pin()
     result = _run_ruff(["--version"], ROOT)

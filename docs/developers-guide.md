@@ -1443,18 +1443,20 @@ entry in `pyproject.toml` (`ruff==X.Y.Z`, and so on) is that declaration and
 the only one a contributor edits by hand. Several executable inputs cannot read
 it — the Makefile defaults, the workflow-level `env` selectors, and the
 composite action's `maturin-version` default are plain Make or YAML text — so
-each of them repeats the literal:
+each of them that needs a literal repeats it:
 
-- `Makefile`: the `RUFF_VERSION` and `TY_VERSION` defaults.
-- `.github/workflows/ci.yml`: the `RUFF_VERSION` and `TY_VERSION` `env`
-  selectors.
+- `Makefile`: the `RUFF_VERSION` default is resolved from the manifest at
+  runtime (see below), and the `TY_VERSION` default is a literal.
+- `.github/workflows/ci.yml`: the `TY_VERSION` `env` selector. Ruff has no
+  workflow literal.
 - `.github/workflows/build-wheels.yml`: `MATURIN_VERSION`.
 - `.github/actions/build-wheels/action.yml`: the `maturin-version` input
   default.
 
 Dependabot cannot rewrite any of those literals; it updates the manifest and
-the lock. Two Make targets keep them in step, and `scripts/tool_pins.py` owns
-the site table and the structural rules:
+the lock. Two Make targets keep them in step; `scripts/tool_pins.py` exposes
+the canonical pin readers and validation, while `scripts/tool_pin_sites.py`
+owns the site table and the structural rules:
 
 - `make check-tool-pins` reads every site, writes nothing, and exits non-zero
   with the file and value named for each drifted site. Continuous Integration
@@ -9265,12 +9267,13 @@ bump of the workflows needs no edit there. The shared predicate is
 `uses_shared_action(uses, name)` in `tests/helpers/ci_shared_actions.py`; the
 action constants (`SETUP_RUST`, `GENERATE_COVERAGE`, `INSTALL_ACTION`) are bare
 action names, and `cuprum/unittests/test_uses_shared_action.py` holds its
-accept and reject cases and property tests. The coverage action is the
-exception to the shape-only rule: its pin must also appear in
-`GENERATE_COVERAGE_GUARDED_REVISIONS`, because a revision before the guard can
-publish a pull request's baseline. Append each reviewed bump to that list. It
-also refuses any other route that fetches or builds makeutil, and any job-level
-copy of a pin.
+accept and reject cases and property tests. The coverage action is covered by
+the same shape-only rule: the guarantee that a pull request never publishes a
+baseline, including under `publish-baseline: always`, is owned and tested in
+`leynos/shared-actions` where the save decision lives, and
+`tests/test_ci_ratchet_publication.py` keeps only the caller-side contract. The
+makeutil contract also refuses any other route that fetches or builds makeutil,
+and any job-level copy of a pin.
 
 For local test runs, put `makeutil` on `PATH` before running `make test`:
 download `makeutil-x86_64-unknown-linux-musl` (or the `aarch64` build) from the
@@ -9322,15 +9325,24 @@ Ruff and ty are invoked through pinned `uv tool run` commands rather than
 floating host tools. `RUFF` expands to
 `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run`, followed by
 `--from 'ruff==$(RUFF_VERSION)' ruff`; `TY` expands to
-`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`. The
-Makefile defaults are `RUFF_VERSION ?= 0.16.4` and `TY_VERSION ?= 0.0.74`; the
-workflow-level `RUFF_VERSION: '0.16.4'` and `TY_VERSION: '0.0.74'` environment
-values in `.github/workflows/ci.yml` override those defaults, and the
-pin-parity contract test keeps all three sites aligned with the
-`pyproject.toml` dev dependencies. The `typecheck` recipe passes
-`--python .venv` so the tool-run ty process checks the project environment.
-`interrogate` runs through `$(GUARDED_UV) run` in the `lint` recipe, as `RUFF`
-and `TY` do.
+`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`.
+`RUFF_VERSION` is a lazy `?=` default resolved through the host interpreter
+already selected for the environment guard (`scripts/read_tool_pin.py`,
+standard library only), which reads the exact `ruff==` requirement from the
+`pyproject.toml` dev group. That host interpreter must be Python 3.11 or later
+because the reader uses `tomllib`; an older interpreter fails with a diagnostic
+naming the required version and the `UV_GUARD_PYTHON` override rather than a
+bare import error. No uv invocation or environment sync happens during Make
+expansion, a target that does not expand `$(RUFF)` never performs the lookup,
+and a command-line `RUFF_VERSION` override bypasses it. If the manifest
+declaration is missing or malformed, Make fails with the reader's diagnostic
+before invoking Ruff. `TY_VERSION` remains a Makefile default of `0.0.74`; the
+workflow-level `TY_VERSION: '0.0.74'` environment value in
+`.github/workflows/ci.yml` overrides that default, and the pin-parity contract
+test keeps the literal sites, the canonical manifest pins, and `uv.lock`
+aligned. The `typecheck` recipe passes `--python .venv` so the tool-run ty
+process checks the project environment. `interrogate` runs through
+`$(GUARDED_UV) run` in the `lint` recipe, as `RUFF` and `TY` do.
 
 Because `interrogate` requires a docstring on every documentable node,
 documenting a large module can take it over the project's 400-line ceiling
@@ -9359,7 +9371,7 @@ Table: Lint-related Makefile variables and their defaults.
 | Variable                | Default                                                                                | Purpose                                                                                                                                                   |
 | ----------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VENV_TOOLS`            | `pytest ruff`                                                                          | Tools checked in the project virtualenv; Ruff uses its pinned command.                                                                                    |
-| `RUFF_VERSION`          | `0.16.4`                                                                               | Ruff release supplied to `uv tool run --from`.                                                                                                            |
+| `RUFF_VERSION`          | Resolved from `pyproject.toml`                                                         | Exact Ruff release read at recipe expansion; override on the command line for diagnosis.                                                                  |
 | `RUFF_ENV`              | `RAYON_NUM_THREADS=1`                                                                  | Keeps Ruff parallelism deterministic for the lint and format gates.                                                                                       |
 | `RUFF`                  | `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ruff==$(RUFF_VERSION)' ruff` | Pinned Ruff command used by `fmt`, `check-fmt`, and `lint`.                                                                                               |
 | `TY_VERSION`            | `0.0.74`                                                                               | ty release supplied to `uv tool run --from`.                                                                                                              |
@@ -9465,22 +9477,31 @@ The canonical lint configuration lives in `pyproject.toml`:
 - `[dependency-groups] dev` pins `ruff==0.16.4`. The pin exists so that Ruff's
   version — and therefore its rule set and preview-rule behaviour — is
   reproducible between developer machines and CI; an unpinned Ruff could
-  silently gain or lose findings when a new release ships. The same version is
-  pinned as `RUFF_VERSION` in the Makefile and in `.github/workflows/ci.yml`;
-  the pin-parity contract test in `cuprum/unittests/test_toolchain_pins.py`
-  keeps the three sites aligned (alongside the matching `ty` pins) without
-  asserting any specific version.
+  silently gain or lose findings when a new release ships. The Makefile resolves
+  `RUFF_VERSION` from this declaration at recipe expansion, so there is no
+  second Ruff version literal to update; the pin-parity contract test in
+  `cuprum/unittests/test_toolchain_pins.py` keeps the manifest pin and
+  `uv.lock` aligned (alongside the literal `ty` pins) without asserting any
+  specific version.
 - `[tool.ruff]` sets line length, preview mode, and target Python version.
 - `[tool.ruff.lint]` selects the active Ruff rule families; the selection
   mirrors the `episodic` repository's configuration, including `TD` (require
-  authors and issue links on TODO comments).
+  authors and issue links on TODO comments). Individual rules that Ruff 0.17
+  renamed (`PLR0202`, `PLR0203`, `PLR6301`, and the `per-file-ignores` entries
+  for `PLR0913`, `PLR0917`, `FBT001`, and `ASYNC240`) are selected or ignored
+  by stable rule code so the same configuration lints cleanly under both
+  `ruff==0.16.4` and the 0.17.7 Dependabot candidate. `extend-ignore` also
+  silences 0.17's `RUF101` (renamed rule in a suppression comment) and `RUF201`
+  (rule code used as a selector) style diagnostics while the manifest pin
+  remains on 0.16; suppression comments keep the rule names 0.16 understands,
+  which 0.17 still accepts as redirects.
 - `[tool.ruff.lint.per-file-ignores]` records test-specific exceptions,
   including:
-  - `boolean-type-hint-positional-argument` is ignored for `**/test_*.py`
-    because parameters bound by `@pytest.mark.parametrize` or Hypothesis
-    `@given` are data rows, not API flags, and pytest's signature-based
-    binding rules out keyword-only parameters.
-  - `scripts/tests/conftest.py` carries `assert` and `no-self-use`
+  - `FBT001` (`boolean-type-hint-positional-argument`) is ignored for
+    `**/test_*.py` because parameters bound by `@pytest.mark.parametrize` or
+    Hypothesis `@given` are data rows, not API flags, and pytest's
+    signature-based binding rules out keyword-only parameters.
+  - `scripts/tests/conftest.py` carries `assert` and `PLR6301` (`no-self-use`)
     exemptions because it is test-support code outside the test globs,
     whose stub opener must keep the `OpenerDirector` instance-method
     shape.
@@ -9548,6 +9569,23 @@ family:
 
 When changing either suppression, keep the `pyproject.toml` comments and this
 section in step.
+
+### Ruff 0.17 compatibility
+
+Ruff 0.17 renames several rule names (for example
+`docstring-extraneous-exception` to `extraneous-docstring-exception`,
+`no-self-use` to `unused-self`, and `blocking-path-method-in-async-function` to
+`blocking-path-call-in-async-function`) and adds `UP052`
+(`context-manager-iterator`) and `ASYNC401` (`pytest-raises-exception-group`).
+To keep one configuration linting cleanly under both the manifest pin
+`ruff==0.16.4` and the Dependabot 0.17.7 update: generator-based context
+managers annotate their return type with `cabc.Generator[T, None, None]` or
+`cabc.AsyncGenerator[T, None]`; tests that assert on exception groups match
+them with `pytest.RaisesGroup(...)`; and `pyproject.toml` uses stable rule
+codes in `select`, `extend-ignore`, and `per-file-ignores` with `RUF101` and
+`RUF201` ignored as described above. Once the manifest pin moves to 0.17,
+remove those two ignores and rename the suppression comments and selectors to
+the 0.17 spellings.
 
 ### Docstring consistency gate
 
@@ -10261,14 +10299,19 @@ manual chore.
 Contract tests may still verify the *shape* of a reusable-workflow caller. Each
 call into `leynos/shared-actions` must use an immutable, lowercase 40-character
 commit SHA. Tests must not prescribe a particular SHA value: Dependabot owns
-revision updates. The same shape rule covers third-party actions pinned in
-workflow steps, such as `actions/upload-artifact`: a contract test asserts the
+revision updates. A behaviour that a caller relies on from a shared action is
+guaranteed and tested in `leynos/shared-actions`, where the code lives; Cuprum
+keeps no revision allowlist. For example, the coverage action's save decision
+excludes pull-request events, and the regression tests for that live upstream.
+The same shape rule covers third-party actions pinned in workflow steps, such as
+`actions/upload-artifact`: a contract test asserts the
 `actions/<name>@<40 lowercase hex>` form rather than a literal revision, so a
 Dependabot bump does not fail the suite. Calls do not have to share one
 revision; a workflow may pin an action to the commit that provides the
-behaviour and compatibility that workflow needs. For example, the coverage
-workflow can retain a newer `generate-coverage` pin for baseline compatibility
-while its other shared actions use a different validated commit.
+behaviour and compatibility that workflow needs. One exception is enforced
+outside Cuprum: the CV-005 contract requires the coverage publisher's
+`generate-coverage` generator and `upload-codescene-coverage` uploader to share
+one commit pin, so those two must be bumped together.
 
 - Do assert the workflow references the correct reusable workflow path.
 - Do assert that every shared-action call uses a full, lowercase 40-character

@@ -90,7 +90,7 @@ def make_event(phase: str) -> ExecEvent:
 @contextlib.contextmanager
 def _recorded_tasks(
     created: list[asyncio.Task[None]],
-) -> cabc.Iterator[None]:
+) -> cabc.Generator[None, None, None]:
     """Record every task the synchronously running dispatcher creates.
 
     A failing awaitability check escapes unwrapped, so its caller never

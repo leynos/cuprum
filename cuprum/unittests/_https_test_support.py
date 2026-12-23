@@ -156,7 +156,7 @@ def local_https_baseline_server(
     *,
     tmp_path: pth.Path,
     archive_bytes: bytes,
-) -> cabc.Iterator[_HttpsBaselineServer]:
+) -> cabc.Generator[_HttpsBaselineServer, None, None]:
     """Run a controlled HTTPS GitHub Actions endpoint for one test.
 
     Parameters

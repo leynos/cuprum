@@ -8,6 +8,11 @@ defaults, the workflow-level ``env`` pins, and the composite action's
 canonical reader and the site table shared by the ``check`` and ``sync``
 commands, including the structural rules each site must satisfy.
 
+Ruff has no derived site: the Makefile resolves its version from the manifest
+at run time. ``canonical_pin`` serves that lookup and the other single-tool
+readers, while this module still validates Ruff's manifest declaration and its
+``uv.lock`` entry.
+
 ``uv.lock`` is deliberately not rewritten here. uv owns the lockfile and
 resolving it can also move unrelated transitive packages, so the reader only
 reports an outstanding lock entry as drift that ``uv lock`` must resolve.
@@ -15,169 +20,25 @@ reports an outstanding lock entry as drift that ``uv lock`` must resolve.
 
 from __future__ import annotations
 
-import dataclasses
 import re
 import tomllib
 import typing as typ
 
+from scripts.tool_pin_sites import (
+    LOCKFILE,
+    PYPROJECT,
+    TOOLS,
+    Drift,
+    PinError,
+    Site,
+    normalized_name,
+)
+
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     from pathlib import Path
 
-#: Repository-relative files the pin model reads.
-PYPROJECT = "pyproject.toml"
-LOCKFILE = "uv.lock"
-
-#: The leading distribution name of a PEP 508 requirement string.
-_REQUIREMENT_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
-
-
-class PinError(RuntimeError):
-    """A pin declaration is missing, malformed or ambiguous."""
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class Drift:
-    """One site whose value differs from the canonical pin."""
-
-    location: str
-    expected: str
-    found: str
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class Site:
-    """One derived literal that must mirror a canonical pin.
-
-    Attributes
-    ----------
-    relative_path:
-        Repository-relative file holding the literal.
-    label:
-        Human-readable name used in diagnostics.
-    pattern:
-        Multiline pattern whose ``value`` group is the literal to compare.
-    validator:
-        Optional extra structural check run on the one matched declaration.
-    """
-
-    relative_path: str
-    label: str
-    pattern: re.Pattern[str]
-    validator: cabc.Callable[[re.Match[str]], None] | None = None
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class ToolPin:
-    """A canonical tool pin and the derived sites that must follow it."""
-
-    name: str
-    sites: tuple[Site, ...]
-
-
-def _makefile_site(name: str) -> Site:
-    """Return the Makefile ``NAME ?= value`` site for one variable."""
-
-    def _refuse_multi_token(match: re.Match[str]) -> None:
-        """Refuse a multi-token default; Make keeps the first assignment."""
-        value = match.group("value")
-        if any(character.isspace() for character in value):
-            msg = f"Makefile {name}: a default must be one token, found {value!r}"
-            raise PinError(msg)
-
-    return Site(
-        relative_path="Makefile",
-        label=f"Makefile {name}",
-        pattern=re.compile(
-            rf"^(?P<prefix>[ ]*{re.escape(name)}[ \t]*\?=[ \t]*)"
-            rf"(?P<value>[^#\r\n]*?)(?P<suffix>[ \t]*(?:#.*)?\r?)$",
-            re.MULTILINE,
-        ),
-        validator=_refuse_multi_token,
-    )
-
-
-def _workflow_site(name: str) -> Site:
-    """Return the single-quoted workflow ``env`` site for one variable."""
-    return Site(
-        relative_path=".github/workflows/ci.yml",
-        label=f"ci.yml {name}",
-        pattern=re.compile(
-            rf"^(?P<prefix>[ \t]*{re.escape(name)}:\s*')(?P<value>[^']+)"
-            rf"(?P<suffix>'[ \t]*\r?)$",
-            re.MULTILINE,
-        ),
-    )
-
-
-#: The maturin version is a workflow-level ``env`` literal in the wheel
-#: workflow and the default of the composite action's ``maturin-version``
-#: input. Both are bound to the same canonical pin.
-_MATURIN_WORKFLOW_SITE = Site(
-    relative_path=".github/workflows/build-wheels.yml",
-    label="build-wheels.yml MATURIN_VERSION",
-    pattern=re.compile(
-        r'^(?P<prefix>[ \t]*MATURIN_VERSION:\s*")(?P<value>[^"]+)'
-        r'(?P<suffix>"[ \t]*\r?)$',
-        re.MULTILINE,
-    ),
-)
-
-_ACTION_INPUT_BLOCK_RE = re.compile(
-    r"^  maturin-version:\r?\n(?:    [^\n]*\n)*",
-    re.MULTILINE,
-)
-
-
-def _require_one_action_default(match: re.Match[str]) -> None:
-    """Refuse a ``maturin-version`` block carrying more than one default."""
-    block = _ACTION_INPUT_BLOCK_RE.search(match.string)
-    if block is None:
-        return
-    defaults = re.findall(r'^    default: "', block.group(0), re.MULTILINE)
-    if len(defaults) != 1:
-        msg = (
-            ".github/actions/build-wheels/action.yml: the maturin-version "
-            f"default must appear exactly once, found {len(defaults)}"
-        )
-        raise PinError(msg)
-
-
-_MATURIN_ACTION_SITE = Site(
-    relative_path=".github/actions/build-wheels/action.yml",
-    label="build-wheels action maturin-version default",
-    pattern=re.compile(
-        r"^(?P<prefix>  maturin-version:\r?\n(?:    [^\n]*\n)*?    default: \")"
-        r'(?P<value>[^"]+)'
-        r'(?P<suffix>"[ \t]*\r?)$',
-        re.MULTILINE,
-    ),
-    validator=_require_one_action_default,
-)
-
-#: The canonical tool pins and every literal derived from each one.
-TOOLS: tuple[ToolPin, ...] = (
-    ToolPin(
-        name="ruff",
-        sites=(_makefile_site("RUFF_VERSION"), _workflow_site("RUFF_VERSION")),
-    ),
-    ToolPin(
-        name="ty",
-        sites=(_makefile_site("TY_VERSION"), _workflow_site("TY_VERSION")),
-    ),
-    ToolPin(
-        name="maturin",
-        sites=(_MATURIN_WORKFLOW_SITE, _MATURIN_ACTION_SITE),
-    ),
-)
-
-
-def _normalized_name(requirement: str) -> str | None:
-    """Return the normalized distribution name of a requirement string."""
-    match = _REQUIREMENT_NAME_RE.match(requirement)
-    if match is None:
-        return None
-    return re.sub(r"[-_.]+", "-", match.group(1)).lower()
+#: Every tool whose declaration and lock entry this module validates.
+CANONICAL_TOOLS: tuple[str, ...] = ("ruff", "ty", "maturin")
 
 
 def _read_utf8(path: Path) -> str:
@@ -215,6 +76,34 @@ def _dev_group(root: Path) -> list[str]:
     return typ.cast("list[str]", dev)
 
 
+def canonical_pin(root: Path, tool: str) -> str:
+    """Read one tool's exact pin from the repository manifest.
+
+    Parameters
+    ----------
+    root:
+        Repository root holding ``pyproject.toml``.
+    tool:
+        Distribution name, one of :data:`CANONICAL_TOOLS`.
+
+    Returns
+    -------
+    str
+        The exact version declared for *tool* in the dev group.
+
+    Raises
+    ------
+    PinError
+        If *tool* is not a canonical tool, is declared zero times or more than
+        once, or its declaration is not an exact ``name==X.Y.Z`` requirement.
+    """
+    if tool not in CANONICAL_TOOLS:
+        msg = f"{PYPROJECT}: {tool!r} is not a canonical tool pin"
+        raise PinError(msg)
+    requirements = _dev_group(root)
+    return _exact_pin(tool, requirements)
+
+
 def canonical_pins(root: Path) -> dict[str, str]:
     """Read the exact Ruff, ty and maturin pins from the dev group.
 
@@ -235,7 +124,7 @@ def canonical_pins(root: Path) -> dict[str, str]:
         is not an exact ``name==X.Y.Z`` requirement.
     """  # ruff: ignore[docstring-extraneous-exception] - raised by the pin readers this delegates to
     requirements = _dev_group(root)
-    return {tool.name: _exact_pin(tool.name, requirements) for tool in TOOLS}
+    return {tool: _exact_pin(tool, requirements) for tool in CANONICAL_TOOLS}
 
 
 def _exact_pin(tool: str, requirements: list[str]) -> str:
@@ -243,7 +132,7 @@ def _exact_pin(tool: str, requirements: list[str]) -> str:
     declarations = [
         requirement
         for requirement in requirements
-        if _normalized_name(requirement) == tool
+        if normalized_name(requirement) == tool
     ]
     if len(declarations) != 1:
         msg = (
@@ -366,10 +255,10 @@ def lock_drift(root: Path, pins: dict[str, str]) -> list[Drift]:
         msg = f"{LOCKFILE} must declare a package list"
         raise PinError(msg)
     drifts: list[Drift] = []
-    for tool in TOOLS:
-        locked = _locked_version(packages, tool.name)
-        if locked != pins[tool.name]:
-            drifts.append(Drift(f"{LOCKFILE} {tool.name}", pins[tool.name], locked))
+    for tool in CANONICAL_TOOLS:
+        locked = _locked_version(packages, tool)
+        if locked != pins[tool]:
+            drifts.append(Drift(f"{LOCKFILE} {tool}", pins[tool], locked))
     return drifts
 
 

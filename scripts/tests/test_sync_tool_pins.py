@@ -4,6 +4,8 @@ The command's whole job is to make a small, deterministic edit, so these tests
 drive it against a scratch copy of the six pin-bearing files rather than
 asserting on its source text. Each case advances only the canonical
 ``pyproject.toml`` pin and then checks what the command reports and writes.
+Ruff has no derived literal site, so a Ruff bump only has the manifest and lock
+to check.
 The fixture edits and their versions live in :mod:`tool_pin_support`, which
 derives them from the copied files, so a live pin bump does not leave a case
 failing in its setup before it has exercised anything.
@@ -111,70 +113,36 @@ def test_a_maturin_bump_rewrites_both_derived_literals(repository: Path) -> None
     assert _snapshot(repository) == after, "a second sync must not rewrite any file"
 
 
-def test_a_ruff_bump_rewrites_the_makefile_and_ci_pins(repository: Path) -> None:
-    """Both Ruff selectors follow the canonical bump."""
-    old, new = pins.bump(repository, "ruff")
-    status, output = _check(repository)
-    assert status == 1, output
-    assert "Makefile RUFF_VERSION" in output, (
-        f"drift must name the Makefile site, got {output!r}"
-    )
-    assert "ci.yml RUFF_VERSION" in output, (
-        f"drift must name the ci.yml site, got {output!r}"
-    )
-
-    _sync(repository)
-    assert f"RUFF_VERSION ?= {new}" in pins.text(repository, "Makefile"), (
-        "sync must rewrite the Makefile Ruff default"
-    )
-    assert f"RUFF_VERSION: '{new}'" in pins.text(
-        repository, ".github/workflows/ci.yml"
-    ), "sync must rewrite the ci.yml Ruff pin"
-    assert f"RUFF_VERSION ?= {old}" not in pins.text(repository, "Makefile"), (
-        "the old Ruff default must not survive in the Makefile"
-    )
-
-
-def test_a_commented_makefile_default_is_still_synchronized(
+def test_a_ruff_bump_needs_no_literal_sync_and_passes(
     repository: Path,
 ) -> None:
-    """A trailing comment is preserved while the value is rewritten."""
-    old = pins.pin(repository, "ruff")
-    new = pins.next_patch(old)
-    pins.replace(
-        repository,
-        "Makefile",
-        f"RUFF_VERSION ?= {old}\n",
-        f"RUFF_VERSION ?= {old}  # keep in step with the dev group\n",
+    """Ruff has no derived literal site: a manifest and lock bump is complete."""
+    old, new = pins.bump(repository, "ruff")
+    before = _snapshot(repository)
+    status, output = _check(repository)
+    assert status == 0, f"a Ruff-only manifest and lock bump must pass: {output!r}"
+    assert "match" in output, output
+    assert pins.text(repository, "pyproject.toml").count(f"ruff=={new}") == 1, (
+        "the canonical Ruff pin must appear exactly once"
     )
-    status, output = _check(repository)
-    assert status == 0, f"a commented default must still match, got {output!r}"
-
-    pins.bump(repository, "ruff")
-    status, output = _check(repository)
-    assert status == 1, output
-    assert "Makefile RUFF_VERSION" in output, (
-        f"drift must name the commented site, got {output!r}"
+    assert f"ruff=={old}" not in pins.text(repository, "pyproject.toml"), (
+        "the superseded Ruff pin must be gone from the manifest"
     )
+    assert _snapshot(repository) == before, "check must not write any file"
+    changed, _ = _sync(repository)
+    assert not changed, f"a Ruff bump must have no literal to sync: {changed}"
+    assert _snapshot(repository) == before, "sync must not rewrite any file"
 
-    _sync(repository)
-    assert f"RUFF_VERSION ?= {new}  # keep in step with the dev group" in pins.text(
-        repository, "Makefile"
-    ), "sync must rewrite the value and keep the comment"
 
-
-def test_an_empty_makefile_default_is_drift_and_is_repaired(repository: Path) -> None:
-    """Make defines the variable on an empty ``?=``, so it must not be skipped."""
-    pins.empty_makefile_declaration(repository)
+def test_a_ruff_lock_mismatch_is_still_reported(repository: Path) -> None:
+    """The lock entry remains validated even though no literal mirrors Ruff."""
+    pins.bump(repository, "ruff", lock=False)
     status, output = _check(repository)
-    assert status == 1, output
-    assert "Makefile RUFF_VERSION" in output, (
-        f"an empty default must be reported as drift, got {output!r}"
+    assert status == 1, f"a stale Ruff lock entry must fail: {output!r}"
+    assert "uv.lock ruff" in output, (
+        f"drift must name the Ruff lock entry, got {output!r}"
     )
-
-    _sync(repository)
-    status, output = _check(repository)
-    assert status == 0, f"sync must repair the empty default, got {output!r}"
+    assert "uv lock" in output, f"drift must direct the lock to uv: {output!r}"
 
 
 def test_a_ty_bump_rewrites_the_makefile_and_ci_pins(repository: Path) -> None:
@@ -216,19 +184,19 @@ def test_a_stale_lock_is_reported_for_uv_and_left_alone(repository: Path) -> Non
         (pins.range_ruff_requirement, "exact 'ruff==X.Y.Z' release"),
         (pins.suffix_ruff_requirement, "exact 'ruff==X.Y.Z' release"),
         (pins.duplicate_ruff_requirement, "exactly one ruff requirement"),
-        (pins.remove_makefile_declaration, "Makefile RUFF_VERSION"),
+        (pins.remove_makefile_declaration, "Makefile TY_VERSION"),
         (pins.duplicate_makefile_declaration, "exactly one Makefile TY_VERSION"),
-        (pins.empty_leading_makefile_declaration, "exactly one Makefile RUFF_VERSION"),
+        (pins.empty_leading_makefile_declaration, "exactly one Makefile TY_VERSION"),
         (
             pins.indented_leading_makefile_declaration,
-            "exactly one Makefile RUFF_VERSION",
+            "exactly one Makefile TY_VERSION",
         ),
         (
             pins.malformed_leading_makefile_declaration,
-            "exactly one Makefile RUFF_VERSION",
+            "exactly one Makefile TY_VERSION",
         ),
         (pins.multi_token_makefile_declaration, "must be one token"),
-        (pins.unquoted_workflow_declaration, "ci.yml RUFF_VERSION"),
+        (pins.unquoted_workflow_declaration, "ci.yml TY_VERSION"),
         (pins.ambiguous_action_default, "maturin-version default"),
     ],
     ids=lambda value: getattr(value, "__name__", str(value)),
@@ -277,11 +245,11 @@ def test_a_crlf_checkout_is_repaired_with_its_terminators_intact(
 ) -> None:
     """Sync rewrites the value and leaves every CRLF line ending alone."""
     pins.to_crlf(repository)
-    _, new = pins.bump(repository, "ruff")
+    _, new = pins.bump(repository, "ty")
     _sync(repository)
 
     body = (repository / "Makefile").read_bytes()
-    assert f"RUFF_VERSION ?= {new}\r\n".encode() in body, (
+    assert f"TY_VERSION ?= {new}\r\n".encode() in body, (
         "sync must rewrite the value and keep the CRLF terminator"
     )
     assert b"\n" not in body.replace(b"\r\n", b""), (

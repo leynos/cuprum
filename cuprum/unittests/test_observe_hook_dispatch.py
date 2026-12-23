@@ -251,7 +251,7 @@ class _RecordSink(logging.Handler):
 
 
 @contextlib.contextmanager
-def _captured_records() -> cabc.Iterator[list[logging.LogRecord]]:
+def _captured_records() -> cabc.Generator[list[logging.LogRecord], None, None]:
     """Capture cuprum's records without formatting an unformattable error."""
     sink = _RecordSink()
     previous_propagate = _LOGGER.propagate

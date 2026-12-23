@@ -102,7 +102,7 @@ def _require_verified_parent(
 def _verified_destination_parent(
     rollback: _RollbackPass,
     destination: pth.Path,
-) -> cabc.Iterator[int]:
+) -> cabc.Generator[int, None, None]:
     """Open *destination*'s parent below the pinned root and verify its identity."""
     relative = _relative_destination(rollback.output_root, destination)
     expected = _published_parent_identity(rollback, destination)

@@ -24,7 +24,9 @@ pytestmark = ANCHORED_ONLY
 
 
 @contextmanager
-def _directory_identity(directory: pth.Path) -> cabc.Iterator[tuple[int, int]]:
+def _directory_identity(
+    directory: pth.Path,
+) -> cabc.Generator[tuple[int, int], None, None]:
     """Yield the identity of *directory* while its descriptor is open."""
     with parent_descriptor(directory) as descriptor:
         yield rollback_sync.identity(descriptor)
@@ -33,8 +35,10 @@ def _directory_identity(directory: pth.Path) -> cabc.Iterator[tuple[int, int]]:
 @contextmanager
 def _sync_scenario(
     output_root: pth.Path,
-) -> cabc.Iterator[
-    tuple[_PublishRecord, _RollbackState, _RecoveryContext, pth.Path, pth.Path]
+) -> cabc.Generator[
+    tuple[_PublishRecord, _RollbackState, _RecoveryContext, pth.Path, pth.Path],
+    None,
+    None,
 ]:
     """Yield a rollback state with one conflict and one unrelated parent."""
     conflicting_parent = output_root / "conflict"

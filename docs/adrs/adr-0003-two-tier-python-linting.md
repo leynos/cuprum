@@ -365,3 +365,32 @@ release tag carries the fix yet, so `DF12_PYTHON_LINTS_REF` and the
 addendum, that both references select the controlled `v0.3.0` release tag, is
 kept above as history and is superseded until a release tag carries the fix.
 The tag test is replaced by a test that both references are full commit SHAs.
+
+## Addendum (2026-12-23): Ruff reads its version from the manifest
+
+Ruff's version has one maintained declaration: the exact `ruff==X.Y.Z`
+requirement in the `pyproject.toml` `[dependency-groups] dev` group. The
+2026-08-31 addendum's requirement that `RUFF_VERSION` be synchronized across a
+Makefile default and a workflow-level `env` literal is superseded.
+
+- `RUFF_VERSION` in the Makefile is now a lazy `?=` default. When a recipe
+  expands `$(RUFF)`, the host interpreter already selected for the environment
+  guard runs `scripts/read_tool_pin.py`, a standard-library-only reader that
+  delegates to the same exact-requirement parser the synchronization gate uses.
+  No uv invocation or environment sync occurs during Make expansion.
+- The workflow-level `RUFF_VERSION` literal in `.github/workflows/ci.yml` is
+  removed. `TY_VERSION` remains a Makefile default and workflow literal.
+- A target that does not expand `$(RUFF)` never performs the lookup, and a
+  command-line `RUFF_VERSION` override bypasses it. A missing or malformed
+  manifest pin fails Make with a named diagnostic before Ruff runs.
+- `make check-tool-pins` and `make sync-tool-pins` retain Ruff's canonical and
+  `uv.lock` validation but no longer treat the Makefile or workflow as derived
+  Ruff sites. `$(RUFF)` still invokes `uv tool run --from 'ruff==...' ruff`
+  under the guarded, isolated environment.
+- The shared Ruff configuration stays valid across the 0.16 to 0.17 rule
+  renames: rule selectors use stable rule codes where the two releases spell
+  names differently, and `RUF101` / `RUF201` are ignored until the manifest pin
+  is 0.17, so the Dependabot update needs no hand edit to lint policy. The
+  0.17-only rules `UP052` and `ASYNC401` are satisfied by the source changes
+  (`Generator`/`AsyncGenerator` annotations for context managers and
+  `pytest.RaisesGroup` for exception-group assertions) rather than suppressed.

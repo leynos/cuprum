@@ -289,7 +289,7 @@ def _suppressed_teardown_failure(
     logger: logging.Logger,
     site: str,
     *errors: type[Exception],
-) -> cabc.Iterator[None]:
+) -> cabc.Generator[None, None, None]:
     """Suppress a teardown failure at ``site``, recording it at DEBUG first.
 
     Suppresses exactly what ``contextlib.suppress(*errors)`` would; the only

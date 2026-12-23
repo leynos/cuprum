@@ -52,7 +52,7 @@ def python(python_catalogue_env: PythonCatalogue) -> cabc.Callable[..., SafeCmd]
 
 
 @contextlib.contextmanager
-def _allowlisted(env: PythonCatalogue) -> cabc.Iterator[None]:
+def _allowlisted(env: PythonCatalogue) -> cabc.Generator[None, None, None]:
     """Authorize the interpreter for the pipeline about to run."""
     with scoped(ScopeConfig(allowlist=frozenset([env.program]))):
         yield

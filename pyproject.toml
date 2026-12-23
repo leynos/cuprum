@@ -35,9 +35,9 @@ dev = [
     "pytest-benchmark",
     "pytest-bdd>=9.0.1",
     # This group is the single authoritative declaration of the ruff, ty and
-    # maturin versions. `make sync-tool-pins` derives the Makefile defaults,
-    # the ci.yml env pins and the wheel workflow/action literals from it, and
-    # `make check-tool-pins` fails when one has drifted.
+    # maturin versions. The Makefile resolves Ruff from this pin at runtime;
+    # `make sync-tool-pins` derives the ty and maturin literals from it, and
+    # `make check-tool-pins` fails when any declaration or lock entry drifts.
     "ruff==0.16.4",
     "pyright",
     "pytest-timeout",
@@ -99,14 +99,14 @@ select = [
     "C90",
     "PLR",
     "modified-iterating-set",
-    "no-classmethod-decorator",
-    "no-staticmethod-decorator",
+    "PLR0202",  # no-classmethod-decorator (renamed non-decorator-classmethod in Ruff 0.17)
+    "PLR0203",  # no-staticmethod-decorator (renamed non-decorator-staticmethod in Ruff 0.17)
     "too-many-locals",
     "too-many-boolean-expressions",
     "too-many-nested-blocks",
     "non-augmented-assignment",
     "literal-membership",
-    "no-self-use",
+    "PLR6301",  # no-self-use (renamed unused-self in Ruff 0.17)
     "unnecessary-lambda",
     "none-not-at-end-of-union",
     "class-with-mixed-type-vars",
@@ -115,40 +115,49 @@ select = [
     "property-without-return",
 ]
 extend-ignore = [
-    "incorrect-blank-line-before-class",  # Conflicts with D211; prefer enforcing no blank line before class docstring.
-    "multi-line-summary-second-line",  # Conflicts with D212; keep summary on the first line.
+    "D203",  # incorrect-blank-line-before-class; conflicts with D211, prefer enforcing no blank line before class docstring.
+    "D213",  # multi-line-summary-second-line; conflicts with D212, keep summary on the first line.
+    # Ruff 0.17 renamed several rule names in suppression comments and
+    # selectors, and renamed rule codes back to names in selectors. The
+    # codebase must lint under both the pinned Ruff 0.16.4 and the 0.17.7
+    # Dependabot candidate, so selectors use stable rule codes and
+    # suppression comments keep the names 0.16 understands (0.17 accepts
+    # them as redirects). Silence the two style diagnostics about those
+    # choices until the manifest pin carries 0.17 and the names can migrate.
+    "RUF101",  # renamed-rule-in-suppression-comment
+    "RUF201",  # rule-codes-in-selectors
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "**/test_*.py" = [
     "assert",
-    "too-many-arguments",
-    "too-many-positional-arguments",
+    "PLR0913",  # too-many-arguments (renamed too-many-parameters in Ruff 0.17)
+    "PLR0917",  # too-many-positional-arguments (renamed too-many-positional-parameters in Ruff 0.17)
     "magic-value-comparison",
-    "no-self-use",
+    "PLR6301",  # no-self-use (renamed unused-self in Ruff 0.17)
     # Test parameters fed by @pytest.mark.parametrize or Hypothesis @given
     # are data rows, not API flags; pytest's signature-based binding rules
     # out keyword-only parameters, so the boolean-trap rule does not apply.
-    "boolean-type-hint-positional-argument",
+    "FBT001",  # boolean-type-hint-positional-argument (renamed in Ruff 0.17)
 ]
 # ASYNC109/ASYNC240 are ignored only for the two modules whose async
 # scaffolding polls a PID/marker file with asyncio-only helpers, so a
 # ``timeout`` parameter and blocking ``pathlib`` calls are acceptable there
 # (trio/anyio async paths are not in use). Scoped to these paths so unrelated
 # and future async tests do not silently inherit the exemption.
-"cuprum/unittests/test_observe_stdin_early_close.py" = ["async-function-with-timeout", "blocking-path-method-in-async-function"]
-"tests/behaviour/_execution_runtime_support.py" = ["async-function-with-timeout", "blocking-path-method-in-async-function"]
+"cuprum/unittests/test_observe_stdin_early_close.py" = ["async-function-with-timeout", "ASYNC240"]  # blocking-path-method-in-async-function before Ruff 0.17
+"tests/behaviour/_execution_runtime_support.py" = ["async-function-with-timeout", "ASYNC240"]
 # The handle scenarios poll for a readiness marker and for a process's
 # disappearance, neither of which an asyncio primitive can observe, so a
 # default timeout parameter and blocking pathlib calls are acceptable here.
 # The marker poll lives with the children it waits on.
-"tests/behaviour/_running_command_children.py" = ["async-function-with-timeout", "blocking-path-method-in-async-function"]
+"tests/behaviour/_running_command_children.py" = ["async-function-with-timeout", "ASYNC240"]
 # Same rationale as above: the teardown test polls a cross-process marker
 # file that no asyncio primitive can observe.
-"cuprum/unittests/test_pipeline_teardown_cancellation.py" = ["blocking-path-method-in-async-function"]
-"cuprum/unittests/*_test_helpers.py" = ["assert", "too-many-arguments", "too-many-positional-arguments", "magic-value-comparison", "no-self-use"]
-"cuprum/unittests/*_support.py" = ["assert", "too-many-arguments", "too-many-positional-arguments", "magic-value-comparison", "no-self-use"]
-"tests/steps/*.py" = ["assert", "too-many-arguments", "too-many-positional-arguments", "magic-value-comparison", "no-self-use"]
+"cuprum/unittests/test_pipeline_teardown_cancellation.py" = ["ASYNC240"]
+"cuprum/unittests/*_test_helpers.py" = ["assert", "PLR0913", "PLR0917", "magic-value-comparison", "PLR6301"]
+"cuprum/unittests/*_support.py" = ["assert", "PLR0913", "PLR0917", "magic-value-comparison", "PLR6301"]
+"tests/steps/*.py" = ["assert", "PLR0913", "PLR0917", "magic-value-comparison", "PLR6301"]
 # The documentation-example parser enforces the published-document contract on
 # behalf of the behaviour tests that call it, so its failures are test
 # assertions just as they were before the parser moved out of the test module.

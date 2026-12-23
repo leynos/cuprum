@@ -91,7 +91,7 @@ class _RaisingHandler(logging.Handler):
 
 
 @contextlib.contextmanager
-def _raising_handler() -> cabc.Iterator[None]:
+def _raising_handler() -> cabc.Generator[None, None, None]:
     """Attach a handler that fails every debug and warning record."""
     logger = logging.getLogger(_LOGGER)
     handler = _RaisingHandler()

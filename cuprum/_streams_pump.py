@@ -84,7 +84,7 @@ def _current_read_size() -> int:
 
 
 @contextlib.contextmanager
-def _override_read_size(read_size: int) -> cabc.Iterator[None]:
+def _override_read_size(read_size: int) -> cabc.Generator[None, None, None]:
     """Use ``read_size`` for one benchmark worker without shared mutation."""
     token = _ACTIVE_READ_SIZE.set(read_size)
     try:

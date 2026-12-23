@@ -12,7 +12,11 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from tests.helpers.ci_shared_actions import SHARED_ACTIONS_PREFIX, uses_shared_action
+from tests.helpers.ci_shared_actions import (
+    SHARED_ACTIONS_PREFIX,
+    pins_action,
+    uses_shared_action,
+)
 
 _SHA = "0123456789abcdef0123456789abcdef01234567"
 _ACTION = "generate-coverage"
@@ -84,4 +88,75 @@ def test_no_other_revision_text_is_accepted(revision: str) -> None:
     """Property: anything that is not a 40-digit lower-case hex revision fails."""
     assert not uses_shared_action(
         f"{SHARED_ACTIONS_PREFIX}{_ACTION}@{revision}", _ACTION
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "uses"),
+    [
+        ("actions/download-artifact", f"actions/download-artifact@{_SHA}"),
+        ("actions/upload-artifact", f"actions/upload-artifact@{'a' * 40}"),
+        ("actions/checkout", f"actions/checkout@{'0' * 40}"),
+        (
+            "leynos/shared-actions/.github/actions/setup-rust",
+            f"{SHARED_ACTIONS_PREFIX}setup-rust@{_SHA}",
+        ),
+    ],
+    ids=["download", "upload", "checkout", "shared-action"],
+)
+def test_the_generic_predicate_accepts_any_full_sha_for_its_exact_action(
+    action: str, uses: str
+) -> None:
+    """The same shape rule serves marketplace and shared actions."""
+    assert pins_action(uses, action), f"{uses} must be accepted for {action}"
+
+
+@pytest.mark.parametrize(
+    ("action", "uses"),
+    [
+        ("actions/download-artifact", "actions/download-artifact@v4"),
+        ("actions/download-artifact", "actions/download-artifact@main"),
+        ("actions/download-artifact", f"actions/download-artifact@{_SHA[:39]}"),
+        ("actions/download-artifact", f"actions/download-artifact@{_SHA}0"),
+        ("actions/download-artifact", f"actions/download-artifact@{_SHA.upper()}"),
+        ("actions/download-artifact", f"actions/download-artifact@{_SHA[:39]}g"),
+        ("actions/download-artifact", "actions/download-artifact"),
+        ("actions/checkout", f"actions/checkout-extra@{_SHA}"),
+        ("actions/download-artifact", f"actions/upload-artifact@{_SHA}"),
+        ("actions/checkout", f"checkout@{_SHA}"),
+        ("actions/download-artifact", None),
+        ("", f"@{_SHA}"),
+    ],
+    ids=[
+        "tag",
+        "branch",
+        "short-sha",
+        "long-sha",
+        "upper-case-sha",
+        "non-hex-sha",
+        "unpinned",
+        "name-with-suffix",
+        "different-action",
+        "missing-owner",
+        "not-a-string",
+        "empty-action",
+    ],
+)
+def test_the_generic_predicate_rejects_anything_but_a_full_sha_pin(
+    action: str, uses: object
+) -> None:
+    """Tags, malformed revisions and similarly named actions are refused."""
+    assert not pins_action(uses, action), f"{uses!r} must be rejected for {action}"
+
+
+@given(
+    action=st.from_regex(r"[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)+", fullmatch=True),
+    revision=st.text(alphabet="0123456789abcdef", min_size=40, max_size=40),
+)
+def test_the_generic_predicate_accepts_generated_full_sha_pins(
+    action: str, revision: str
+) -> None:
+    """Property: any generated action and 40-digit lowercase hex revision passes."""
+    assert pins_action(f"{action}@{revision}", action), (
+        f"{action}@{revision} must be accepted"
     )
