@@ -9,6 +9,7 @@ lookup.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import stat
 import typing as typ
@@ -121,6 +122,38 @@ def _apply_mode(path: pth.Path, descriptor: int, mode: int) -> None:
         os.fchmod(descriptor, mode)
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _RecordedMetadata:
+    """Mode and nanosecond timestamps transferred from a recorded source."""
+
+    mode: int
+    atime_ns: int
+    mtime_ns: int
+
+    @classmethod
+    def from_source_stat(cls, source_stat: os.stat_result) -> _RecordedMetadata:
+        """Build metadata from a source file's status."""
+        return cls(
+            mode=stat.S_IMODE(source_stat.st_mode),
+            atime_ns=source_stat.st_atime_ns,
+            mtime_ns=source_stat.st_mtime_ns,
+        )
+
+
+def apply_metadata(
+    path: pth.Path,
+    descriptor: int,
+    metadata: _RecordedMetadata,
+) -> None:
+    """Apply recorded mode and timestamps to an open file."""
+    _apply_mode(path, descriptor, metadata.mode)
+    times = (metadata.atime_ns, metadata.mtime_ns)
+    if os.name == "nt":
+        os.utime(path, ns=times)
+    else:
+        os.utime(descriptor, ns=times)
+
+
 def apply_source_metadata(
     path: pth.Path,
     descriptor: int,
@@ -145,9 +178,8 @@ def apply_source_metadata(
     OSError
         If the mode or timestamps cannot be applied.
     """  # ruff: ignore[docstring-extraneous-exception] - delegated metadata calls raise.
-    _apply_mode(path, descriptor, stat.S_IMODE(source_stat.st_mode))
-    times = (source_stat.st_atime_ns, source_stat.st_mtime_ns)
-    if os.name == "nt":
-        os.utime(path, ns=times)
-    else:
-        os.utime(descriptor, ns=times)
+    apply_metadata(
+        path,
+        descriptor,
+        _RecordedMetadata.from_source_stat(source_stat),
+    )

@@ -10,7 +10,9 @@ Extraction-level guards live in
 
 from __future__ import annotations
 
+import dataclasses as dc
 import os
+import stat
 import typing as typ
 
 import pytest
@@ -26,6 +28,7 @@ from benchmarks._archive_rollback import (
     _RollbackPass,
     _UndoTarget,
 )
+from benchmarks._archive_snapshot import _SnapshotEvidence
 from benchmarks._archive_state import (
     _file_signature,
     _FileSignature,
@@ -47,25 +50,91 @@ if typ.TYPE_CHECKING:
     from benchmarks._archive_restore import _BackupRead
 
 
+def _snapshot_evidence(backup: pth.Path) -> _SnapshotEvidence:
+    """Build snapshot evidence for the fixture backup's current bytes."""
+    import hashlib
+
+    content = backup.read_bytes()
+    status = backup.stat()
+    return _SnapshotEvidence(
+        length=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+        mode=stat.S_IMODE(status.st_mode),
+        atime_ns=status.st_atime_ns,
+        mtime_ns=status.st_mtime_ns,
+    )
+
+
 def _restore_pass(
     state: _RollbackState,
     parent_fd: int,
     *,
     destination: pth.Path,
-    backup_signatures: dict[pth.Path, _FileSignature] | None = None,
+    backup: pth.Path | None = None,
 ) -> _RollbackPass:
     """Build a rollback pass for a direct restore test."""
+    signature = (
+        _file_signature(backup, follow_symlinks=False) if backup is not None else None
+    )
+    if backup is not None:
+        assert signature is not None, "the backup fixture must be inspectable"
     return _RollbackPass(
         published={},
         previous={},
-        backups={},
+        backups={destination: backup} if backup is not None else {},
         state=state,
         output_root=destination.parent,
         output_fd=parent_fd,
         token_factory=lambda _length: "rollback-token",
-        backup_signatures=backup_signatures or {},
+        backup_signatures=(
+            {destination: signature}
+            if backup is not None and signature is not None
+            else {}
+        ),
+        snapshot_evidence=(
+            {destination: _snapshot_evidence(backup)} if backup is not None else {}
+        ),
         published_parents={destination.parent: identity(parent_fd)},
         backup_parents={destination: identity(parent_fd)},
+    )
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _PublishedTarget:
+    """Identify one published destination for a direct rollback pass."""
+
+    destination: pth.Path
+    published: _FileSignature | None
+
+
+def _direct_pass(
+    state: _RollbackState,
+    output_fd: int,
+    target: _PublishedTarget,
+    backup: pth.Path | None,
+) -> _RollbackPass:
+    """Build a pass that publishes one destination, with an optional backup."""
+    destination = target.destination
+    pass_ = _restore_pass(
+        state,
+        output_fd,
+        destination=destination,
+        backup=backup,
+    )
+    return _RollbackPass(
+        published={destination: target.published},
+        previous=pass_.previous,
+        backups=pass_.backups,
+        state=state,
+        output_root=destination.parent,
+        output_fd=output_fd,
+        token_factory=pass_.token_factory,
+        backup_signatures=pass_.backup_signatures,
+        snapshot_evidence=pass_.snapshot_evidence,
+        published_parents=pass_.published_parents,
+        backup_parents=(
+            {destination: identity(output_fd)} if backup is not None else {}
+        ),
     )
 
 
@@ -78,8 +147,6 @@ def test_restore_abandons_when_final_revalidation_fails(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
-    backup_signature = _file_signature(backup, follow_symlinks=False)
-    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_copy = _copy_with_metadata
 
@@ -110,7 +177,7 @@ def test_restore_abandons_when_final_revalidation_fails(
                 state,
                 parent_fd,
                 destination=destination,
-                backup_signatures={destination: backup_signature},
+                backup=backup,
             ),
         )
 
@@ -220,8 +287,6 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
-    backup_signature = _file_signature(backup, follow_symlinks=False)
-    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_open = os.open
 
@@ -247,7 +312,7 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
                 state,
                 parent_fd,
                 destination=destination,
-                backup_signatures={destination: backup_signature},
+                backup=backup,
             ),
         )
 
@@ -270,8 +335,6 @@ def _run_rollback_with_racing_writer(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
-    backup_signature = _file_signature(backup, follow_symlinks=False)
-    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_signature = ownership.leaf_signature
 
@@ -287,21 +350,11 @@ def _run_rollback_with_racing_writer(
 
     with _parent_descriptor(tmp_path) as output_fd:
         _rollback_outputs(
-            _RollbackPass(
-                published={destination: published},
-                previous={},
-                backups={destination: backup} if with_backup else {},
-                state=state,
-                output_root=tmp_path,
-                output_fd=output_fd,
-                token_factory=lambda _length: "rollback-token",
-                backup_signatures=(
-                    {destination: backup_signature} if with_backup else {}
-                ),
-                published_parents={tmp_path: identity(output_fd)},
-                backup_parents=(
-                    {destination: identity(output_fd)} if with_backup else {}
-                ),
+            _direct_pass(
+                state,
+                output_fd,
+                _PublishedTarget(destination, published),
+                backup if with_backup else None,
             )
         )
     return destination, state
@@ -343,8 +396,6 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
-    backup_signature = _file_signature(backup, follow_symlinks=False)
-    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_unlink = temporary_cleanup._unlink_restore_entry
 
@@ -380,7 +431,7 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
                 state,
                 parent_fd,
                 destination=destination,
-                backup_signatures={destination: backup_signature},
+                backup=backup,
             ),
         )
 
@@ -400,8 +451,6 @@ def test_replaced_restore_temporary_is_not_renamed(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
-    backup_signature = _file_signature(backup, follow_symlinks=False)
-    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_copy = _copy_with_metadata
 
@@ -428,7 +477,7 @@ def test_replaced_restore_temporary_is_not_renamed(
                 state,
                 parent_fd,
                 destination=destination,
-                backup_signatures={destination: backup_signature},
+                backup=backup,
             ),
         )
 

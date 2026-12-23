@@ -11,12 +11,10 @@ from __future__ import annotations
 import dataclasses as dc
 import errno
 import os
-import shutil
 import typing as typ
 from contextlib import contextmanager
 
-from benchmarks._archive_backup_copy import _COPY_CHUNK_BYTES
-from benchmarks._archive_exclusive import apply_source_metadata
+from benchmarks._archive_exclusive import _RecordedMetadata, apply_metadata
 from benchmarks._archive_fs import (
     closing_descriptor,
     identity,
@@ -25,6 +23,12 @@ from benchmarks._archive_fs import (
 )
 from benchmarks._archive_leaf import open_regular_at
 from benchmarks._archive_naming import random_sibling_name
+from benchmarks._archive_snapshot import (
+    _copy_exact_bytes,
+    _require_file_unchanged,
+    _SnapshotReadError,
+    _SnapshotVerificationError,
+)
 from benchmarks._archive_state import _signature_of
 from benchmarks._archive_walk import open_existing_parent
 
@@ -34,6 +38,7 @@ if typ.TYPE_CHECKING:
 
     from benchmarks._archive_naming import TokenFactory
     from benchmarks._archive_rollback import _RollbackPass
+    from benchmarks._archive_snapshot import _SnapshotEvidence
     from benchmarks._archive_state import _FileSignature
 
 
@@ -123,12 +128,17 @@ class _BackupRead:
         Backup path used in diagnostics.
     expected : _FileSignature or None
         Signature recorded when the backup was prepared.
+    evidence : _SnapshotEvidence or None
+        Recorded length, SHA-256 digest, and metadata of the snapshot bytes.
+        ``None`` means the snapshot cannot be verified and must not be
+        installed.
     """
 
     parent_fd: int
     name: str
     path: pth.Path
     expected: _FileSignature | None
+    evidence: _SnapshotEvidence | None = None
 
 
 def _vacant_restore_name(
@@ -163,18 +173,113 @@ def _require_restore_name(
     return temporary
 
 
+def _require_snapshot_evidence(source: _BackupRead) -> _SnapshotEvidence:
+    """Return recorded snapshot evidence or reject a missing record."""
+    if source.expected is None:
+        msg = f"backup signature unavailable for restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    if source.evidence is None:
+        msg = f"backup snapshot evidence unavailable for restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    return source.evidence
+
+
+def _require_snapshot_length(
+    source: _BackupRead,
+    source_stat: os.stat_result,
+    evidence: _SnapshotEvidence,
+) -> None:
+    """Reject a backup whose byte length differs from its snapshot evidence."""
+    if source_stat.st_size != evidence.length:
+        msg = f"backup length does not match its snapshot: {source.path}"
+        raise _SnapshotVerificationError(msg)
+
+
+def _require_recorded_snapshot(
+    source: _BackupRead,
+    source_stat: os.stat_result,
+) -> _SnapshotEvidence:
+    """Return snapshot evidence after checking the opened backup identity."""
+    evidence = _require_snapshot_evidence(source)
+    if _signature_of(source_stat) != source.expected:
+        msg = f"backup changed before restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    _require_snapshot_length(source, source_stat, evidence)
+    return evidence
+
+
+def _copy_snapshot_bytes(
+    source: _BackupRead,
+    stream: typ.IO[bytes],
+    sink: typ.IO[bytes],
+    evidence: _SnapshotEvidence,
+) -> str:
+    """Copy exactly the recorded snapshot bytes and return their digest."""
+    try:
+        return _copy_exact_bytes(
+            stream,
+            sink,
+            length=evidence.length,
+            subject=f"backup {source.path}",
+        )
+    except _SnapshotReadError as exc:
+        msg = f"backup snapshot could not be read for restore: {source.path}"
+        raise _SnapshotVerificationError(msg) from exc
+    except ValueError as exc:
+        raise _SnapshotVerificationError(str(exc)) from exc
+
+
+def _require_restore_source_unchanged(
+    source: _BackupRead,
+    source_stat: os.stat_result,
+    descriptor: int,
+) -> None:
+    """Reject a snapshot that changed while its bytes were copied."""
+    try:
+        _require_file_unchanged(
+            source_stat,
+            os.fstat(descriptor),
+            path=source.path,
+            message="backup changed during restore copy: {path}",
+        )
+    except OSError as exc:
+        msg = f"backup snapshot could not be inspected during restore: {source.path}"
+        raise _SnapshotVerificationError(msg) from exc
+    except ValueError as exc:
+        raise _SnapshotVerificationError(str(exc)) from exc
+
+
+def _verify_and_copy_snapshot(
+    source: _BackupRead,
+    stream: typ.IO[bytes],
+    sink: typ.IO[bytes],
+    opened: tuple[int, os.stat_result],
+) -> _SnapshotEvidence:
+    """Copy recorded snapshot bytes into *sink* and verify the exact digest."""
+    descriptor, source_stat = opened
+    evidence = _require_recorded_snapshot(source, source_stat)
+    digest = _copy_snapshot_bytes(source, stream, sink, evidence)
+    sink.flush()
+    if digest != evidence.sha256:
+        msg = f"backup bytes changed before restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    _require_restore_source_unchanged(source, source_stat, descriptor)
+    return evidence
+
+
 def _copy_with_metadata(
     source: _BackupRead,
     sink: typ.IO[bytes],
     *,
     temporary: pth.Path,
 ) -> None:
-    """Copy *source* into *sink*, then apply and flush the source's metadata.
+    """Copy a verified snapshot into *sink*, then apply and flush metadata.
 
     Parameters
     ----------
     source : _BackupRead
-        Verified backup descriptor anchor, name, and recorded signature.
+        Verified backup descriptor anchor, name, recorded signature, and
+        snapshot evidence.
     sink : typing.IO[bytes]
         Open restore temporary stream that borrows the caller's descriptor.
     temporary : pathlib.Path
@@ -182,29 +287,45 @@ def _copy_with_metadata(
 
     Raises
     ------
-    ValueError
-        If *expected* is unavailable or does not match the opened backup's
-        signature.
+    _SnapshotVerificationError
+        If the backup cannot be opened, is not a regular file, lacks recorded
+        evidence, or its length, digest, signature, or metadata no longer
+        match the snapshot.
     """
-    descriptor, source_stat = open_regular_at(
-        source.parent_fd,
-        source.name,
-        destination=source.path,
-    )
-    with (
-        closing_descriptor(descriptor),
-        open_file_descriptor(descriptor, mode="rb") as stream,
-    ):
-        if source.expected is None:
-            msg = f"backup signature unavailable for restore: {source.path}"
-            raise ValueError(msg)
-        if _signature_of(source_stat) != source.expected:
-            msg = f"backup changed before restore: {source.path}"
-            raise ValueError(msg)
-        shutil.copyfileobj(stream, sink, length=_COPY_CHUNK_BYTES)
-        sink.flush()
-        apply_source_metadata(temporary, sink.fileno(), source_stat)
-        os.fsync(sink.fileno())
+    try:
+        descriptor, source_stat = open_regular_at(
+            source.parent_fd,
+            source.name,
+            destination=source.path,
+        )
+    except (OSError, ValueError) as exc:
+        msg = f"cannot open backup for verification: {source.path}"
+        raise _SnapshotVerificationError(msg) from exc
+    with closing_descriptor(descriptor):
+        try:
+            stream = open_file_descriptor(descriptor, mode="rb")
+        except OSError as exc:
+            msg = (
+                f"backup snapshot stream could not be opened for restore: {source.path}"
+            )
+            raise _SnapshotVerificationError(msg) from exc
+        with stream:
+            evidence = _verify_and_copy_snapshot(
+                source,
+                stream,
+                sink,
+                (descriptor, source_stat),
+            )
+            apply_metadata(
+                temporary,
+                sink.fileno(),
+                _RecordedMetadata(
+                    mode=evidence.mode,
+                    atime_ns=evidence.atime_ns,
+                    mtime_ns=evidence.mtime_ns,
+                ),
+            )
+            os.fsync(sink.fileno())
 
 
 def _require_backup_parent(

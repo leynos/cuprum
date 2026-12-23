@@ -36,10 +36,12 @@ from benchmarks._archive_restore import (
     _verified_destination_parent,
 )
 from benchmarks._archive_rollback_sync import _sync_rollback_directories
+from benchmarks._archive_snapshot import _SnapshotVerificationError
 from benchmarks._archive_state import (
     _FileSignature,
     _PublishRecord,
     _RecoveryContext,
+    _RollbackPass,
     _RollbackState,
     _signature_of,
 )
@@ -54,32 +56,9 @@ __all__ = [
 ]
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import pathlib as pth
 
     from benchmarks._archive_naming import TokenFactory
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _RollbackPass:
-    """Inputs and outcomes for one rollback pass."""
-
-    published: cabc.Mapping[pth.Path, _FileSignature | None]
-    previous: cabc.Mapping[pth.Path, _FileSignature | None]
-    backups: cabc.Mapping[pth.Path, pth.Path]
-    state: _RollbackState
-    output_root: pth.Path
-    output_fd: int
-    token_factory: TokenFactory
-    backup_signatures: cabc.Mapping[pth.Path, _FileSignature] = dc.field(
-        default_factory=dict
-    )
-    published_parents: cabc.Mapping[pth.Path, tuple[int, int]] = dc.field(
-        default_factory=dict
-    )
-    backup_parents: cabc.Mapping[pth.Path, tuple[int, int]] = dc.field(
-        default_factory=dict
-    )
 
 
 def _record_lost_ownership(
@@ -179,6 +158,7 @@ class _RestoreAttempt:
                 name=backup.name,
                 path=backup,
                 expected=self.rollback.backup_signatures.get(target.destination),
+                evidence=self.rollback.snapshot_evidence.get(target.destination),
             )
             _copy_with_metadata(source, sink, temporary=temporary_path)
             self.temporary_signature = _signature_of(os.fstat(sink_fd))
@@ -223,6 +203,10 @@ def _restore_backup(target: _UndoTarget, rollback: _RollbackPass) -> None:
     attempt = _RestoreAttempt(target=target, rollback=rollback)
     try:
         attempt.run()
+    except _SnapshotVerificationError as exc:
+        rollback.state.failures.append(exc)
+        rollback.state.failed.add(target.destination)
+        rollback.state.unknown.add(target.destination)
     except (OSError, ValueError) as exc:
         if attempt.temporary is not None and attempt.temporary.expected is None:
             exc.add_note(
@@ -381,6 +365,7 @@ def recover_publication(
         output_fd=context.output_root_fd,
         token_factory=context.token_factory,
         backup_signatures=record.backup_signatures,
+        snapshot_evidence=record.snapshot_evidence,
         published_parents=record.published_parents,
         backup_parents=record.backup_parents,
     )

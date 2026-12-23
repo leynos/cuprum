@@ -267,6 +267,8 @@ and the content boundary.
   - [Import-time cost plan][execplan-823] - attribution of the beta2-to-beta3
     import regression and the lazy package-root facade it justified, with the
     measured evidence under `profiling/issue-823-import-time/`.
+  - [Snapshot backups plan][execplan-855] - implementation notes for replacing
+    hard-linked backups with bounded, digest-verified independent snapshots.
 - [Tee hot-path profiling baseline (2026-06-12)][tee-baseline] - measured
   hotspot verdicts from the tee profiling harness, gating ADR-002 Phase 2.
 - [Tee hot-path read-size sweep (2026-08-29)][tee-read-size-sweep] - the
@@ -339,6 +341,7 @@ and the content boundary.
 [adr-038]: adrs/adr-0038-containment-and-workload-lifetime-boundaries.md
 [adr-039]: adrs/adr-0039-isolate-structured-idle-observation.md
 [execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
+[execplan-855]: execplans/issue-855-snapshot-hard-linked-backups-against-in-place-writes.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md
 [rstest-bdd-guide]: rstest-bdd-users-guide.md

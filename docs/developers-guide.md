@@ -5075,18 +5075,32 @@ step fails.
   rollback is ownership-checked and best-effort, and a destination whose
   ownership changed or whose restore fails is reported as unresolved rather
   than claimed restored.
-- An existing destination is hard-linked (or copied where hard links are
-  unsupported) into a backup beside itself through the destination parent's
-  verified descriptor, so a directory replaced after preflight cannot redirect
-  the backup. Backup allocation excludes every planned destination in that
-  directory. Preparation checks the original file's identity and metadata. A
-  copied backup can still contain different bytes if a writer changes the
-  source in place while preserving the checked metadata. A hard-linked backup
-  shares the original inode and remains subject to in-place writes, as tracked
-  in issue #855. The leaf type is rechecked immediately before each backup, and
-  backup reads use non-blocking, no-follow opens that require a regular file,
-  because the preflight and the backup are separate system calls and linking or
+- An existing destination is copied into an independent snapshot beside itself
+  through the destination parent's verified descriptor, so a directory replaced
+  after preflight cannot redirect the snapshot. Snapshot allocation excludes
+  every planned destination in that directory. Preparation checks the original
+  file's identity, metadata, and byte length, streams exactly that many bytes
+  in chunks of at most 64 KiB, probes for trailing bytes, and compares the
+  opened source's identity, size, mtime, mode, and ctime before and after the
+  copy. The copy is not point-in-time atomic: a writer that changes bytes
+  during the copy while preserving every checked field can still produce a
+  mixed snapshot. The leaf type is rechecked immediately before each snapshot,
+  and snapshot reads use non-blocking, no-follow opens that require a regular
+  file, because the preflight and the backup are separate system calls and
   reading a FIFO swapped in between would block.
+- Snapshot storage is bounded by the extraction's `ArchiveLimits`: each
+  snapshot's logical size is charged against `max_member_bytes` and the running
+  total against `max_total_bytes` before the snapshot is created. At the
+  default ceilings (64 MiB per member and 256 MiB aggregate), backups can add
+  at most 256 MiB of logical bytes plus one restore temporary of up to 64 MiB,
+  on top of staged payloads. Limits bound logical bytes per attempt and do not
+  bound filesystem overhead or leftovers from earlier attempts. An oversized
+  pre-existing destination aborts preparation before any destination is
+  replaced. This extra copy I/O and disk use is the trade-off for snapshots
+  that are independent of the destination inode: unlike a hard link, a writer
+  holding a descriptor opened before publication cannot mutate the saved bytes
+  after the snapshot completes, and its later in-place writes reach only the
+  replaced destination inode.
 - `backup/manifest.json` is written once every backup exists, before the first
   rename, through a descriptor pinned to the staging directory. It maps each
   backup to its output-relative destination and lives in the staging directory,
@@ -5120,16 +5134,23 @@ step fails.
   `benchmarks/_archive_disposal.py`. This is the strongest durability the
   platform file API offers: directory syncing is skipped on Windows, and macOS
   `fsync` does not flush the drive cache, so it is not an absolute power-loss
-  guarantee. A hard-link backup shares its inode with the destination, so a
-  writer holding a descriptor opened before publication can mutate the backup
-  in place and those bytes would be restored; closing that needs an independent
-  snapshot, tracked in [#855](https://github.com/leynos/cuprum/issues/855). The
-  copy fallback has a separate limit: its validation compares size,
-  modification time, and mode, not file contents. An in-place writer that
-  changes bytes during the copy but preserves those recorded metadata values
-  can pass validation, and rollback can later restore the altered copy. A
-  restored destination keeps its backup until the restore's directory sync
-  succeeds, so an incomplete restore still has a separate recovery copy.
+  guarantee. Each completed snapshot records its byte length, SHA-256 digest,
+  mode, atime, and mtime in transaction state. Restore copies the snapshot into
+  the restore temporary while hashing the exact bytes written, then requires
+  the copied length and digest to match the recorded evidence, the snapshot
+  entry's signature and metadata to be unchanged, and the source to be
+  unchanged across the copy before installing the temporary. The restored
+  temporary receives the snapshot's recorded mode, access time, and
+  modification time rather than whatever metadata the retained snapshot holds
+  at restore time, so a later read of the snapshot cannot change the restored
+  timestamp. A snapshot that is missing, unreadable, not a regular file, or
+  mismatched is never installed: the destination is left untouched and recorded
+  as both failed and unknown so it appears in `RollbackIncompleteError` and the
+  unresolved manifest, while other owned destinations still roll back and the
+  restore temporary is removed. A restored destination keeps its backup until
+  the restore's directory sync succeeds, so an incomplete restore still has a
+  separate recovery copy. Retained manifests remain diagnostic records for
+  manual inspection; Cuprum provides no recovery command that consumes them.
 
 The [repository layout](repository-layout.md) is the module-responsibility
 inventory. Transaction APIs follow the staging and publication sequence.
@@ -5214,7 +5235,10 @@ The transaction's generated properties live in
 `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
 they cover ownership classification, backup inspection outcomes,
 single-component validation, and commit/rollback invariants under generated
-failure points.
+failure points. The snapshot-specific regressions live in
+`cuprum/unittests/test_fetch_main_benchmark_snapshot_backups.py`, covering
+writes through a pre-publication descriptor, corrupted and missing snapshots,
+and snapshot storage limits.
 
 Leading-underscore helpers may be shared among modules inside this one archive
 component when their owner module and command/query boundary are respected.
