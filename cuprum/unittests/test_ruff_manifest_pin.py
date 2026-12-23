@@ -180,8 +180,8 @@ def test_the_reader_names_the_host_interpreter_it_cannot_use(
     assert not captured.out, "no pin must be printed by an unsupported host"
 
 
-def test_the_make_default_resolves_the_manifest_pin_without_uv() -> None:
-    """``make -n check-fmt`` selects the manifest pin without invoking uv."""
+def test_the_make_default_selects_the_manifest_pin() -> None:
+    """``make -n check-fmt`` selects the manifest pin."""
     root = repo_root()
     completed = _make(root, "check-fmt")
 
@@ -191,14 +191,28 @@ def test_the_make_default_resolves_the_manifest_pin_without_uv() -> None:
     )
 
 
-def test_the_reader_script_does_not_import_uv_or_third_party_packages() -> None:
-    """The lookup must remain standard-library only during Make expansion."""
-    source = (repo_root() / "scripts" / "read_tool_pin.py").read_text(encoding="utf-8")
+def test_the_reader_script_runs_without_site_packages_or_path_tools() -> None:
+    """The Make-time lookup needs only the isolated standard library."""
+    root = repo_root()
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(root / "scripts" / "read_tool_pin.py"),
+            "--root",
+            str(root),
+            "ruff",
+        ],
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+        env={"PATH": ""},
+    )
 
-    assert "import uv" not in source, "the Make-time pin reader must not depend on uv"
-    assert "from uv" not in source, "the Make-time pin reader must not depend on uv"
-    assert "subprocess" not in source, (
-        "the Make-time pin reader must not launch another process"
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == read_pyproject_pin(root, "ruff"), (
+        "the stdlib-only reader must print the canonical Ruff pin"
     )
 
 

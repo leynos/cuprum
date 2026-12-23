@@ -1454,8 +1454,9 @@ each of them that needs a literal repeats it:
   default.
 
 Dependabot cannot rewrite any of those literals; it updates the manifest and
-the lock. Two Make targets keep them in step, and `scripts/tool_pins.py` owns
-the site table and the structural rules:
+the lock. Two Make targets keep them in step; `scripts/tool_pins.py` exposes
+the canonical pin readers and validation, while `scripts/tool_pin_sites.py`
+owns the site table and the structural rules:
 
 - `make check-tool-pins` reads every site, writes nothing, and exits non-zero
   with the file and value named for each drifted site. Continuous Integration

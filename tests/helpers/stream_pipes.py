@@ -1,4 +1,22 @@
-"""Internal helpers for stream pipe tests."""
+"""Shared helpers for driving real OS pipes in stream tests.
+
+The module provides the pipe plumbing used by the stream and pump test suites:
+
+- ``INVALID_FD_ERRNOS`` and ``INVALID_FD_MESSAGE_RE`` identify and match the
+  invalid-descriptor errors reported by the Rust stream extension and stdio
+  tests on POSIX and Windows.
+- :func:`drain_blocking_payload_size` returns a stdin payload large enough to
+  block an asyncio writer's ``drain()``.
+- :func:`feed_source_pipe` feeds a payload into a pipe from a background thread
+  while the caller's ``with`` body consumes it.
+- :func:`pump_payload_through_pipes` runs a pump callback over two pipes with
+  concurrent writer and reader threads, closing every descriptor and joining
+  both threads even when the pump fails.
+
+It builds on ``cuprum.unittests._rust_stream_test_support`` for the
+invalid-descriptor constants and the ``_safe_close`` helper, so the stream
+tests share that support module's platform behaviour.
+"""
 
 from __future__ import annotations
 

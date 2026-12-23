@@ -7,9 +7,10 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 proceeds.
 
 Status: COMPLETE for this branch. All planned implementation, documentation,
-and local verification have landed; the refreshed Dependabot heads and their
-required checks are a post-merge rollout observation tracked on `#669`, `#880`,
-and `#893` (see "Post-merge rollout boundary" in `Progress`).
+and local verification have landed. Post-merge verification of the refreshed
+Dependabot heads is a later rollout task owned by the existing follow-up pull
+requests `#669`, `#880`, and `#893`; it is not an acceptance criterion of this
+branch (see "Post-merge rollout (out of scope)").
 
 ## Purpose / big picture
 
@@ -37,10 +38,7 @@ remains.
 Observable success: the three focused contract groups pass against each
 Dependabot diff without editing a test, `make check-tool-pins` passes after a
 Ruff-only manifest and lock update, and the merged-tree exercises for `#669`,
-`#880`, and `#893` pass their focused contracts. After this branch merges,
-Dependabot refreshes the three open pull requests against the new base; their
-required checks are a post-merge rollout observation owned by those pull
-requests, not an implementation step of this branch.
+`#880`, and `#893` pass their focused contracts.
 
 ## Conformance basis
 
@@ -48,7 +46,10 @@ requests, not an implementation step of this branch.
 - The issue's coding plan (Phases 1-4): action identity plus SHA shape, upstream
   shared-actions publication guarantee before retiring the Cuprum allowlist,
   manifest-derived Ruff default, and verification against `#669`, `#875`, and
-  `#880`.
+  `#880`. Branch-level verification is recorded in `Progress`; the plan's
+  post-merge check of refreshed Dependabot heads is the later rollout task
+  recorded as out of scope and owned by the existing follow-ups `#669`, `#880`,
+  and `#893`.
 - `AGENTS.md`, "Change quality & committing" and "Rust specific guidance":
   tests must protect observable behaviour and must not pin workflow text.
 - [ADR-0003][^2]: two-tier Python linting and the tool-pin duplication the
@@ -62,7 +63,7 @@ requests, not an implementation step of this branch.
 Trace chain:
 
 ```plaintext
-ISSUE-888 -> CODING-PLAN-1..4 -> EP-M1..EP-M4 -> focused pytest and upstream checks
+ISSUE-888 -> CODING-PLAN-1..4 -> EP-M1..EP-M4 -> focused pytest, merged-tree exercises, and upstream checks
 ```
 
 ## Context and orientation
@@ -250,14 +251,19 @@ Budget limits exclude this ExecPlan file.
 - [x] Aligned `upload-codescene-coverage` to the same `0c0b7823` commit pin
       as `generate-coverage`, as the CV-005 `coverage.selection-parity` contract
       requires; `make test-workflow-contracts` now passes.
+- [x] CodeRabbit pre-merge check repair: expanded the
+      `tests/helpers/stream_pipes.py` module docstring, replaced the source-text
+      reader guard with an isolated `-I -S` standard-library run, renamed the
+      Make-default test to match its assertion, and named
+      `scripts/tool_pin_sites.py` as the site-table owner in the developers'
+      guide.
 
-Post-merge rollout boundary: after PR #897 merges, Dependabot refreshes `#669`,
-`#880`, and `#893` against the new base. Verifying the refreshed heads'
-required checks individually is a rollout step owned by those pull requests,
-not a deliverable of this branch, and is recorded as a boundary rather than a
-planned milestone (see `Decision log`, 2026-12-23). The local merged-tree
-exercises above are the branch-level evidence; `#893`'s inclusion of `0c0b7823`
-is already confirmed above.
+Post-merge rollout (out of scope): after PR #897 merges, Dependabot refreshes
+`#669`, `#880`, and `#893` against the new base. Verifying the refreshed heads'
+required checks individually is a later rollout task owned by those existing
+follow-up pull requests, not a deliverable of this branch; it cannot run until
+this branch merges. The branch-level evidence is the local diff and merged-tree
+exercises above; `#893`'s current head already includes the guarded `0c0b7823`.
 
 ## Surprises & discoveries
 
@@ -359,6 +365,14 @@ is already confirmed above.
   "currently" allowed `publish-baseline: always` on pull requests to a pre-fix
   observation: upstream `0c0b7823` and the current upstream head contain the
   guard.
+- 2026-12-23: Repaired the CodeRabbit pre-merge and review findings on
+  `09df4b30c`: expanded the `tests/helpers/stream_pipes.py` module docstring to
+  state purpose, exported helpers, and its support-module relationship; renamed
+  `test_the_make_default_selects_the_manifest_pin` to match what the dry-run
+  assertion checks; and replaced the source-text `read_tool_pin.py` import
+  check with an isolated `python -I -S` execution under an empty `PATH` that
+  proves the stdlib-only lookup behaviourally. Also corrected the developers'
+  guide to name `scripts/tool_pin_sites.py` as the site-table owner.
 
 ## Verification plan
 
@@ -419,9 +433,10 @@ that revision and no longer hold a revision allowlist. The Ruff 0.17 migration
 is also complete, so the branch passes the Ruff pinned in `pyproject.toml` and
 the `#880` Ruff candidate. Local diff and merged-tree exercises cover the
 `#669`, `#880`, and `#893` candidates without a hand edit to a test, and
-`#893`'s current head already pins the guarded `0c0b7823`. The refreshed
-Dependabot heads and their required checks are a post-merge rollout observation
-owned by `#669`, `#880`, and `#893`, recorded as a boundary in `Progress`.
+`#893`'s current head already pins the guarded `0c0b7823`. Post-merge
+verification of refreshed Dependabot heads is a later rollout task owned by the
+existing follow-up pull requests `#669`, `#880`, and `#893`, recorded as out of
+scope in `Progress`.
 
 ## Revision note
 
