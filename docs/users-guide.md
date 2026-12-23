@@ -4305,19 +4305,16 @@ terminal state is published, which keeps that state — so read what is wanted
 before closing. `FAILED` outranks pending chunks, so a protocol consumer sees
 the failure rather than a silently shortened stream.
 
-A stream ends when every handle to its pipe is closed, not when the original
-`sys.stdout` stream object is closed. `sys.stdout.close()` in a Python child
-leaves descriptor 1 open on every platform, so the reader sees `EOF` only when
-that child exits; a child that wants to end stdout early must close the
-descriptor itself, with `os.close(1)` or by redirecting it with `os.dup2()`,
-after flushing buffered output or closing `sys.stdout`. A descendant that
-inherited the pipe keeps it open in the same way, and can delay `EOF` past the
-direct child's exit.
+A reader can observe `EOF` once it has read the buffered bytes and every
+_write_ handle to the pipe has closed. Closing the original Python `sys.stdout`
+object alone can leave descriptor 1 open. To end stdout early, flush the
+buffered output and close the descriptor with `os.close(1)` or redirect it with
+`os.dup2()`. A duplicate write handle or a descendant that inherited the pipe
+can delay `EOF` even past the direct child's exit.
 
-Early closure works on Windows as it does on POSIX. A running child that closed
-descriptor 1 produced `EOF` at once there, about three seconds before it
-exited, on CPython 3.12, 3.13, and 3.14 on a Windows Server 2022 runner, and
-stderr stayed live throughout.
+A running child that closed descriptor 1 produced `EOF` at once there, about
+three seconds before it exited, on CPython 3.12, 3.13, and 3.14 on a Windows
+Server 2022 runner, and stderr stayed live throughout.
 
 While a reader is live, delivery is lossless: a consumer that stops reading
 applies backpressure to the child rather than losing a byte. This is the
