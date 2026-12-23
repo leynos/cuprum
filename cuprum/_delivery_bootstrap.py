@@ -44,25 +44,44 @@ def _confirmed_prelaunch(thread: threading.Thread, error: BaseException) -> bool
     return trace is not None
 
 
-def _undo_pending_start(thread: threading.Thread, error: BaseException) -> bool:
-    """Undo only this CPython start's registration on proven pre-launch failure."""
-    if not _confirmed_prelaunch(thread, error):
-        return False
-    # Mirror Thread.start's own exception cleanup under its registry lock.
-    # Never touch another thread or a registration that advanced to bootstrap.
-    return _remove_registration(thread, vars(threading))
+class _ThreadRegistry:
+    """Isolate CPython's pending launches from worker admission policy."""
 
+    def __init__(self, namespace: dict[str, typ.Any]) -> None:
+        """Read the current registry at use time, including after fork."""
+        self._namespace = namespace
 
-def _remove_registration(
-    thread: threading.Thread, namespace: dict[str, typ.Any]
-) -> bool:
-    """Remove only a matching unlaunched registration under its registry lock."""
-    registry = namespace.get("_limbo")
-    lock = namespace.get("_active_limbo_lock")
-    if not isinstance(registry, dict) or lock is None:
-        return False
-    with lock:
-        if registry.get(thread) is not thread or thread.ident is not None:
+    def pending_after_registration(self, thread: threading.Thread) -> bool:
+        """Exclude an interruption inside the registration critical section."""
+        lock = self._namespace.get("_active_limbo_lock")
+        owned = getattr(lock, "_is_owned", None)
+        if owned is None or owned():
             return False
-        del registry[thread]
-    return True
+        return thread in threading.enumerate()
+
+    def undo_failed_start(self, thread: threading.Thread, error: BaseException) -> bool:
+        """Return true only when the failed launch cannot enter its target."""
+        if thread not in threading.enumerate():
+            return thread.ident is None
+        if not _confirmed_prelaunch(
+            thread, error
+        ) or not self.pending_after_registration(thread):
+            return False
+        return self.remove_pending(thread)
+
+    def remove_pending(self, thread: threading.Thread) -> bool:
+        """Remove only a matching unlaunched registration under its registry lock."""
+        registry = self._namespace.get("_limbo")
+        lock = self._namespace.get("_active_limbo_lock")
+        if not isinstance(registry, dict) or lock is None:
+            return False
+        with lock:
+            if registry.get(thread) is not thread or thread.ident is not None:
+                return False
+            del registry[thread]
+        return True
+
+
+def _runtime_registry() -> _ThreadRegistry:
+    """Bind the interpreter registry only at the production boundary."""
+    return _ThreadRegistry(vars(threading))

@@ -215,21 +215,8 @@ class _DeliveryWorker:
         if self._thread is not None:
             self._wait_drain(grace)
         with self._condition:
-            # A drained writer can still be waking up to observe closure.
             opening = self._thread is not None and self._opening_pending
-            pending_output = bool(self._queue.items) or self._writer.active is not None
-            if opening or pending_output:
-                self._queue.usage.abandoned = True
-                if self._writer.active is not None:
-                    self._report.record_loss(
-                        self._writer.active.stream,
-                        self._writer.active.payload.loss_bytes,
-                        self._writer.active.diagnostics,
-                    )
-                    self._writer.active = None
-            self._queue.discard()
-            self._condition.notify_all()
-            return self._report.freeze()
+            return self._writer.settle_locked(opening=opening)
 
     def _wait_drain(self, grace: float) -> None:
         """Share the drain allowance with any outstanding session close."""

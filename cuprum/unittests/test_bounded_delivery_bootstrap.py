@@ -10,6 +10,7 @@ import typing as typ
 import pytest
 
 from cuprum._delivery_admission import _WorkerPool
+from cuprum._delivery_bootstrap import _runtime_registry, _ThreadRegistry
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -218,13 +219,13 @@ def _interrupt_registration() -> None:
     interrupted: list[threading.Thread] = []
     # A line event on the with-statement exit can interrupt the interpreter's
     # lock release itself. Exercise the gap after registration has completed.
-    registry_lock = vars(threading)["_active_limbo_lock"]
+    registry = _runtime_registry()
 
     def trace(frame: types.FrameType, event: str, _arg: object) -> object:
         """Interrupt after registration while the thread still lacks an identity."""
         if frame.f_code is threading.Thread.start.__code__ and event == "line":
             thread = frame.f_locals["self"]
-            if not registry_lock._is_owned() and thread in threading.enumerate():
+            if registry.pending_after_registration(thread):
                 interrupted.append(thread)
                 raise KeyboardInterrupt
         return trace
@@ -258,8 +259,6 @@ def test_interrupted_registration_restores_capacity() -> None:
 
 def test_registration_cleanup_requires_exact_pending_owner() -> None:
     """An injected registry permits removal of only the interrupted launch."""
-    from cuprum._delivery_bootstrap import _remove_registration
-
     owner = threading.Thread(target=lambda: None)
     other = threading.Thread(target=lambda: None)
     registry = {owner: other, other: other}
@@ -267,9 +266,63 @@ def test_registration_cleanup_requires_exact_pending_owner() -> None:
         "_limbo": registry,
         "_active_limbo_lock": threading.RLock(),
     }
-    assert not _remove_registration(owner, {}), "unknown layouts retain the charge"
-    assert not _remove_registration(owner, namespace), "a different owner must survive"
+    assert not _ThreadRegistry({}).remove_pending(owner), (
+        "unknown layouts retain the charge"
+    )
+    assert not _ThreadRegistry(namespace).remove_pending(owner), (
+        "a different owner must survive"
+    )
     assert registry[owner] is other, "a refused removal must preserve registration"
     registry[owner] = owner
-    assert _remove_registration(owner, namespace), "the matching launch can roll back"
+    assert _ThreadRegistry(namespace).remove_pending(owner), (
+        "the matching launch can roll back"
+    )
     assert registry == {other: other}, "no unrelated launch may be disturbed"
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_registry_controls_failed_start_credit(*, confirmed: bool) -> None:
+    """A refused rollback holds the reservation even when the thread looks idle."""
+    failure = InterruptedError()
+    attempted: list[threading.Thread] = []
+
+    class Registry(_ThreadRegistry):
+        """Decide whether the interrupted start can still run."""
+
+        def undo_failed_start(
+            self, thread: threading.Thread, error: BaseException
+        ) -> bool:
+            """Check that the pool consulted the registry for this launch."""
+            assert error is failure, "preserve the interrupted start exception"
+            assert attempted == [thread], "only the attempted launch may be retired"
+            return confirmed
+
+    def interrupt(thread: threading.Thread) -> None:
+        """Expose a pending launch without registering a real thread."""
+        attempted.append(thread)
+        raise failure
+
+    pool = _WorkerPool(1, registry=Registry({}), start_thread=interrupt)
+    with pytest.raises(InterruptedError):
+        pool.start(lambda: None)
+    assert pool.sample() == (int(not confirmed), 0, 0), (
+        "only proven refusal returns credit"
+    )
+
+
+def test_registration_guard_requires_released_lock() -> None:
+    """Check the trace boundary independently of the interrupted-start probe."""
+    owner = threading.current_thread()
+    assert owner in threading.enumerate(), "the test needs a registered thread"
+    assert not _ThreadRegistry({}).pending_after_registration(owner), (
+        "an unknown registry lock must prevent rollback"
+    )
+    lock = threading.RLock()
+    registry = _ThreadRegistry({"_active_limbo_lock": lock})
+    with lock:
+        assert not registry.pending_after_registration(owner), (
+            "never interrupt the registration critical section"
+        )
+    assert registry.pending_after_registration(owner), (
+        "the registered owner becomes observable after release"
+    )

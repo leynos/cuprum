@@ -11,7 +11,7 @@ import dataclasses as dc
 import threading
 import typing as typ
 
-from cuprum._delivery_bootstrap import _undo_pending_start
+from cuprum._delivery_bootstrap import _runtime_registry, _ThreadRegistry
 from cuprum._delivery_counters import _DELIVERY_COUNTER_MAX
 from cuprum._echo_truncation import _ASCII_TRUNCATION_MARKER_TEMPLATE
 
@@ -59,17 +59,6 @@ class _Launch:
 
         return run
 
-    def try_undo_registration(self, error: BaseException) -> bool:
-        """Roll back registration only after a confirmed failure before launch."""
-        thread = self.thread
-        if thread is None:
-            return True
-        # CPython registers starting threads before native launch and removes
-        # failed starts. Check membership first so a racing exit retains its ident.
-        if thread not in threading.enumerate():
-            return thread.ident is None
-        return _undo_pending_start(thread, error)
-
     def exited(self) -> bool:
         """Require bootstrap confirmation before interpreting a liveness sample."""
         if not self.bootstrapped.is_set():
@@ -84,12 +73,14 @@ class _WorkerPool:
         self,
         capacity: int,
         *,
+        registry: _ThreadRegistry | None = None,
         thread_factory: cabc.Callable[
             [cabc.Callable[[], None]], threading.Thread
         ] = _delivery_thread,
         start_thread: cabc.Callable[[threading.Thread], None] = threading.Thread.start,
     ) -> None:
         """Create a shared pool with no outstanding reservations."""
+        self._registry = _runtime_registry() if registry is None else registry
         self._thread_factory = thread_factory
         self._start_thread = start_thread
         self._capacity = capacity
@@ -109,9 +100,13 @@ class _WorkerPool:
             # A normal start confirms bootstrap even if a trace hook prevents run.
             state.bootstrapped.set()
         except BaseException as error:
-            if state.try_undo_registration(error):
-                with self._lock:
-                    self._launches.discard(state)
+            if state.thread is not None and not self._registry.undo_failed_start(
+                state.thread, error
+            ):
+                # An ambiguous launch might still enter its target. Keep its slot.
+                raise
+            with self._lock:
+                self._launches.discard(state)
             raise
         return thread
 

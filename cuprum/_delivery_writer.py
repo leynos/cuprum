@@ -19,7 +19,11 @@ if typ.TYPE_CHECKING:
     import threading
 
     from cuprum._bounded_delivery import _DeliveryDestination
-    from cuprum._delivery_payload import _DeliveryItem, _DeliveryQueue
+    from cuprum._delivery_payload import (
+        _DeliveryCloseResult,
+        _DeliveryItem,
+        _DeliveryQueue,
+    )
     from cuprum.echo_events import EchoStream
 
 
@@ -60,6 +64,23 @@ class _DeliveryWriter:
                     return
                 self._condition.notify_all()
             del item
+
+    def settle_locked(self, *, opening: bool) -> _DeliveryCloseResult:
+        """Freeze outstanding work while the caller holds the queue condition."""
+        # A drained writer can still be waking up to observe closure.
+        pending_output = bool(self._queue.items) or self.active is not None
+        if opening or pending_output:
+            self._queue.usage.abandoned = True
+        if self.active is not None:
+            self._queue.report.record_loss(
+                self.active.stream,
+                self.active.payload.loss_bytes,
+                self.active.diagnostics,
+            )
+            self.active = None
+        self._queue.discard()
+        self._condition.notify_all()
+        return self._queue.report.freeze()
 
     def take_next(self) -> _DeliveryItem | None:
         """Take the next FIFO item or stop after a drained close."""

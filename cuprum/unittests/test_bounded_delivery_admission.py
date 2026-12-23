@@ -305,23 +305,26 @@ def test_status_reads_leave_admission_and_delivery_unchanged() -> None:
 
 
 def test_idle_close_does_not_report_loss(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Hold an empty worker before drain completion to expose false abandonment."""
     from cuprum._delivery_writer import _DeliveryWriter
 
     entered, release = threading.Event(), threading.Event()
-    run = _DeliveryWriter.run
 
-    def pause(writer: _DeliveryWriter) -> None:
+    class IdleWriter(_DeliveryWriter):
         """Delay the first queue inspection until after zero-grace settlement."""
-        entered.set()
-        release.wait(5)
-        run(writer)
 
-    monkeypatch.setattr(_DeliveryWriter, "run", pause)
+        def run(self) -> None:
+            """Hold the idle writer without blocking the queue condition."""
+            entered.set()
+            release.wait(5)
+            super().run()
+
     pool = _WorkerPool(1)
-    worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
+    worker = _DeliveryWorker(
+        {}, 1, resources=_DeliveryResources(pool, writer=IdleWriter)
+    )
     worker.start()
     try:
         assert entered.wait(2), "the idle writer must be live during close"
