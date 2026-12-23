@@ -160,6 +160,26 @@ def test_the_ruff_reader_script_prints_the_canonical_pin() -> None:
     )
 
 
+def test_the_reader_names_the_host_interpreter_it_cannot_use(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A host older than Python 3.11 fails clearly before importing tomllib."""
+    from scripts import read_tool_pin
+
+    monkeypatch.setattr(sys, "version_info", (3, 10, 0, "final", 0))
+    status = read_tool_pin.main(["ruff"])
+    captured = capsys.readouterr()
+
+    assert status == 1, "an unsupported host interpreter must fail the lookup"
+    assert "Python 3.11" in captured.err, (
+        f"the diagnostic must name the supported interpreter: {captured.err}"
+    )
+    assert "UV_GUARD_PYTHON" in captured.err, (
+        f"the diagnostic must name the override: {captured.err}"
+    )
+    assert not captured.out, "no pin must be printed by an unsupported host"
+
+
 def test_the_make_default_resolves_the_manifest_pin_without_uv() -> None:
     """``make -n check-fmt`` selects the manifest pin without invoking uv."""
     root = repo_root()
