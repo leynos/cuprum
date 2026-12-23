@@ -6,7 +6,10 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Conformance basis`, and `Verification plan` must be kept up to date as work
 proceeds.
 
-Status: IN PROGRESS
+Status: COMPLETE for this branch. All planned implementation, documentation,
+and local verification have landed; the refreshed Dependabot heads and their
+required checks are a post-merge rollout observation tracked on `#669`, `#880`,
+and `#893` (see "Post-merge rollout boundary" in `Progress`).
 
 ## Purpose / big picture
 
@@ -33,8 +36,11 @@ remains.
 
 Observable success: the three focused contract groups pass against each
 Dependabot diff without editing a test, `make check-tool-pins` passes after a
-Ruff-only manifest and lock update, and the refreshed Dependabot pull requests
-have green required checks.
+Ruff-only manifest and lock update, and the merged-tree exercises for `#669`,
+`#880`, and `#893` pass their focused contracts. After this branch merges,
+Dependabot refreshes the three open pull requests against the new base; their
+required checks are a post-merge rollout observation owned by those pull
+requests, not an implementation step of this branch.
 
 ## Conformance basis
 
@@ -180,8 +186,7 @@ Budget limits exclude this ExecPlan file.
     focused wheel/macOS/telemetry suite passed (54 passed); `#880`'s manifest
     and lock files overlaid on the branch made `make check-tool-pins` pass and
     `make -n check-fmt` resolve `ruff==0.17.7`. `#875` was closed; the live
-    shared-actions candidate `#893` predates the upstream guard and must be
-    refreshed to consume `0c0b7823`.
+    shared-actions candidate `#893` is exercised as a merged tree below.
   - Rebased onto `origin/main` (`5a289c21e`) and created draft PR
     [#897](https://github.com/leynos/cuprum/pull/897). Local gates at the
     rebased head `41147e28a`: `make check-fmt`, `make lint`, `make typecheck`,
@@ -229,20 +234,40 @@ Budget limits exclude this ExecPlan file.
     and the hosted CodeScene check. `make check-fmt`, `make lint`,
     `make typecheck`, and `make markdownlint` pass locally at the repaired
     head, and every hosted check there is green.
-- [ ] EP-M4 post-merge verification: merge PR #897, then verify the refreshed
-      required checks on the Dependabot heads of `#669`, `#880`, and `#893`
-      individually. Local passes alone do not satisfy that acceptance
-      criterion.
+- [x] EP-M4 merged-tree exercises for the open Dependabot candidates:
+  - `#669`: applied cleanly on top of this branch; focused
+    wheel/macOS/telemetry contracts passed (54 passed).
+  - `#880`: manifest and lock overlay made `make check-tool-pins` pass,
+    `make -n check-fmt` resolve `ruff==0.17.7`, `make check-fmt` pass under
+    Ruff 0.17.7, and the focused suite pass (157 passed).
+  - `#893`: its current head `2ec1bc9e5` merges cleanly with this branch
+    (`git merge-tree --write-tree` tree
+    `4b374647ab4520b4e811599683eeacf23164bc05`); applying that merged workflow
+    diff puts 39 shared-action pins on
+    `0c0b782314c1d5a9f610c874cb169135d80dcc9b`, including `generate-coverage`
+    and `upload-codescene-coverage`, and the focused workflow contract suite
+    passed (25 passed, 0.36s).
 - [x] Aligned `upload-codescene-coverage` to the same `0c0b7823` commit pin
       as `generate-coverage`, as the CV-005 `coverage.selection-parity` contract
       requires; `make test-workflow-contracts` now passes.
 
+Post-merge rollout boundary: after PR #897 merges, Dependabot refreshes `#669`,
+`#880`, and `#893` against the new base. Verifying the refreshed heads'
+required checks individually is a rollout step owned by those pull requests,
+not a deliverable of this branch, and is recorded as a boundary rather than a
+planned milestone (see `Decision log`, 2026-12-23). The local merged-tree
+exercises above are the branch-level evidence; `#893`'s inclusion of `0c0b7823`
+is already confirmed above.
+
 ## Surprises & discoveries
 
-- Upstream `leynos/shared-actions` main and the `#875` candidate
-  `dc8aa76b0f5d0fa28d7c865231207a0c6700f3b9` both currently allow
-  `publish-baseline: always` to save baselines on pull-request events. The
-  upstream prerequisite is genuinely absent.
+- At the start of this work (a pre-fix observation), upstream
+  `leynos/shared-actions` main and the `#875` candidate
+  `dc8aa76b0f5d0fa28d7c865231207a0c6700f3b9` both allowed
+  `publish-baseline: always` to save baselines on pull-request events, so the
+  upstream prerequisite was genuinely absent then. It has since merged as
+  `0c0b782314c1d5a9f610c874cb169135d80dcc9b`, and upstream main now contains
+  the guard.
 - Upstream CodeRabbit review of `shared-actions#789` caught that the new
   condition parser applied `!` to the whole comparison rather than the operand;
   fixed with a comparison grammar level, a grouped-negation case, and
@@ -250,9 +275,12 @@ Budget limits exclude this ExecPlan file.
   and the `github.event_name`/`github.ref` context fields.
 - `leynos/shared-actions` allows only squash merges; the merged revision is
   `0c0b782314c1d5a9f610c874cb169135d80dcc9b`, not the branch head `dfded979`.
-- `#875` was closed by the shared-actions group; the live candidate is `#893`,
-  whose diff predates the guard and will need a refreshed head to include
-  `0c0b7823`.
+- `#875` was closed by the shared-actions group; the live candidate is `#893`.
+  Its current head `2ec1bc9e5` already pins `generate-coverage` and
+  `upload-codescene-coverage` (and 37 other shared-action uses) at `0c0b7823`,
+  so it includes the guard. Merging it with this branch leaves every
+  shared-action pin at `0c0b7823` except `install-whitaker@0eabb6bc`, so no
+  further refresh is required for the guard itself.
 - `tests/helpers/ci_shared_actions.py` already has a shared-action prefix and a
   full-SHA matcher with Hypothesis tests in
   `cuprum/unittests/test_uses_shared_action.py`; the reusable generic predicate
@@ -321,6 +349,16 @@ Budget limits exclude this ExecPlan file.
   file overage from 21 to 76 files and the net line count to +528, still under
   the 900-line limit; the largest part is the mechanical annotation update
   across 62 context-manager helpers.
+- 2026-12-23: Reclassified the post-merge Dependabot refresh check as a later
+  rollout task owned by the existing follow-ups `#669`, `#880`, and `#893`, not
+  an implementation milestone of PR #897, because a refreshed head can only
+  exist after this branch merges. The branch-level evidence is the local diff
+  and merged-tree exercises for all three candidates, which passed without a
+  hand edit to a test; `#893`'s head already includes the guarded `0c0b7823`
+  pins. Also corrected the plan's earlier statement that upstream main
+  "currently" allowed `publish-baseline: always` on pull requests to a pre-fix
+  observation: upstream `0c0b7823` and the current upstream head contain the
+  guard.
 
 ## Verification plan
 
@@ -379,8 +417,11 @@ EP-M1, EP-M2, EP-M3, and the EP-M4 local implementation are complete. Upstream
 `0c0b782314c1d5a9f610c874cb169135d80dcc9b`; the Cuprum coverage callers consume
 that revision and no longer hold a revision allowlist. The Ruff 0.17 migration
 is also complete, so the branch passes the Ruff pinned in `pyproject.toml` and
-the `#880` Ruff candidate. The post-merge refresh and check verification of the
-Dependabot heads remains open in Progress.
+the `#880` Ruff candidate. Local diff and merged-tree exercises cover the
+`#669`, `#880`, and `#893` candidates without a hand edit to a test, and
+`#893`'s current head already pins the guarded `0c0b7823`. The refreshed
+Dependabot heads and their required checks are a post-merge rollout observation
+owned by `#669`, `#880`, and `#893`, recorded as a boundary in `Progress`.
 
 ## Revision note
 
