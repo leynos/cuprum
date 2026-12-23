@@ -173,8 +173,13 @@ candidate, and the guide states the beta4 default in prose.
   `make markdownlint` (including spelling), `make nixie`, `make typecheck`,
   `make lint`, and `make test` passed on the candidate worktree. See
   `Outcomes & retrospective` for the gate log paths.
-- [ ] Run full commit gates through `scrutineer`, commit, push, open PR,
-  address review and CI, and merge.
+- [x] Run full local commit gates through `scrutineer`, commit, push, and open
+  draft PR [#896](https://github.com/leynos/cuprum/pull/896).
+- [x] Repair the CI-only CPython 3.12 CmdMox shim failure in the recipe and
+  illustrative script with `PYTHONSAFEPATH=1`, documented against
+  [`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425); rerun
+  focused examples under CPython 3.15 and system CPython 3.12.
+- [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
 
@@ -349,6 +354,17 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   first. Running `.venv/bin/python` directly without `.venv/bin` on `PATH`
   selected the system Python 3.12 instead. The recipe documents the
   development-interpreter requirement for CmdMox shim tests.
+- The first PR CI run's `coverage` job ran under CPython 3.12.16 in
+  `.venv-coverage`, where the `#!/usr/bin/env python3` shim resolved a Python
+  3.12 launcher. CPython 3.12 puts the resolved symlink directory (`cmd_mox/`)
+  on `sys.path`, and `cmd_mox/shim.py` imports `uuid` before its bootstrap runs;
+  `uuid` imported `cmd_mox/platform.py` instead of the standard library and
+  failed with `AttributeError: module 'platform' has no attribute 'system'`.
+  The mocks therefore observed no invocations. This is the existing upstream
+  report [`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425).
+  Passing `PYTHONSAFEPATH=1` in the Cuprum invocation environments avoids the
+  shadowing without changing CmdMox or weakening validation; the recipe and
+  illustrative script now do so.
 
 ## Decision log
 
@@ -371,6 +387,12 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   `uv run` does) so the POSIX shim's `python3` resolves where `cmd_mox` is
   installed. State this in the recipe rather than weakening executable
   validation or writing an absolute shebang.
+- Pass `PYTHONSAFEPATH=1` in the `ExecutionContext.env` of every recipe
+  invocation that resolves a CmdMox shim. CPython 3.12's symlinked shim path
+  exposes `cmd_mox/platform.py` on `sys.path` before CmdMox's bootstrap; the
+  setting is a documented, temporary mitigation for
+  [`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425), not a
+  change to CmdMox or executable validation.
 
 ## Outcomes & retrospective
 
@@ -381,9 +403,12 @@ and the full local gates passed on the candidate worktree: `make check-fmt`,
 `make lint`, and `make test` all exited 0. Logs are under
 `/tmp/*-5731a2b8-4b64-4afe-8281-6618b9f719fa-issue-890-add-tested-plumbum-to-cuprum-migration-recipes-using-native-cuprum-patterns.out`.
 The CmdMox passthrough cwd witness injects the shim path through
-`ExecutionContext` instead of mutating the parent process environment. The PR
-link and the outstanding beta4 published-artefact qualification will be
-recorded before delivery is complete.
+`ExecutionContext` instead of mutating the parent process environment. Draft PR
+[#896](https://github.com/leynos/cuprum/pull/896)
+is open; the first CI run found the CPython 3.12 CmdMox shim shadowing
+documented in `Surprises & Discoveries`, and the `PYTHONSAFEPATH=1` repair is
+being pushed. The published beta4 artefact qualification remains outstanding
+until beta4 is released.
 
 ## Verification commands and expected output
 

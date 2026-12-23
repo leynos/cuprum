@@ -2652,16 +2652,20 @@ rather than relying on the controller's parent `PATH` mutation (the shim still
 uses the `CMOX_IPC_SOCKET` variable that the controller exports for IPC).
 CmdMox's POSIX shim starts with `#!/usr/bin/env python3`, so run these tests
 with the development interpreter active on `PATH` (as `uv run` does) so the
-shim finds the installed `cmd_mox` package. The [`cmd-mox`][cmd-mox-pypi]
-dependency is development-only and is not a Cuprum runtime dependency. The
-currently published `cmd-mox==0.3.0b1` declares no transitive Cuprum pin; its
-`main` branch pins `cuprum==0.2.0b3`, so state both versions explicitly until a
-beta4 pin exists. The examples use the public typed API planned for beta4, but
-its published artefacts are not yet available. After beta4 is published, move
-both pins to the released beta4 artefacts and qualify the examples against
-those installed artefacts; that published-artefact qualification remains
-outstanding until then. The following PEP 723 script is illustrative rather
-than executed:
+shim finds the installed `cmd_mox` package. On CPython 3.12, CmdMox's symlinked
+shim places its `cmd_mox` directory on `sys.path` before its bootstrap runs, so
+a standard-library import such as `uuid` can resolve `platform` to
+`cmd_mox/platform.py`; pass `PYTHONSAFEPATH=1` in the invocation environment
+until [`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425) is
+resolved. The [`cmd-mox`][cmd-mox-pypi] dependency is development-only and is
+not a Cuprum runtime dependency. The currently published `cmd-mox==0.3.0b1`
+declares no transitive Cuprum pin; its `main` branch pins `cuprum==0.2.0b3`, so
+state both versions explicitly until a beta4 pin exists. The examples use the
+public typed API planned for beta4, but its published artefacts are not yet
+available. After beta4 is published, move both pins to the released beta4
+artefacts and qualify the examples against those installed artefacts; that
+published-artefact qualification remains outstanding until then. The following
+PEP 723 script is illustrative rather than executed:
 
 - `plumbum-cmdmox-pep723`: requires a uv-managed environment with external
   `cuprum` and `cmd-mox` pins and an application script to import.
@@ -2693,7 +2697,7 @@ def run_deploy(workdir: str) -> None:
         )
         mox.replay()
         result = sh.make(DEPLOY, catalogue=CATALOGUE)("--env", "staging").run_sync(
-            context=ExecutionContext(cwd=workdir)
+            context=ExecutionContext(cwd=workdir, env={"PYTHONSAFEPATH": "1"})
         )
         mox.verify()
     if not result.ok:
@@ -2751,13 +2755,21 @@ with tempfile.TemporaryDirectory() as scratch:
             first = prepare("--check").run_sync(
                 context=ExecutionContext(
                     cwd=work,
-                    env={"CUPRUM_TOKEN": "synthetic", "CUPRUM_STAGE": "prepare"},
+                    env={
+                        "CUPRUM_TOKEN": "synthetic",
+                        "CUPRUM_STAGE": "prepare",
+                        "PYTHONSAFEPATH": "1",
+                    },
                 )
             )
             second = deploy("--env", "staging").run_sync(
                 context=ExecutionContext(
                     cwd=work,
-                    env={"CUPRUM_TOKEN": "synthetic", "CUPRUM_STAGE": "deploy"},
+                    env={
+                        "CUPRUM_TOKEN": "synthetic",
+                        "CUPRUM_STAGE": "deploy",
+                        "PYTHONSAFEPATH": "1",
+                    },
                 )
             )
         mox.verify()
@@ -2802,7 +2814,9 @@ with tempfile.TemporaryDirectory() as scratch:
             scoped(ScopeConfig(allowlist=frozenset([bound]))),
             bind_executable(bound, shim),
         ):
-            shimmed = sh.make(bound, catalogue=bound_catalogue)("--shimmed").run_sync()
+            shimmed = sh.make(bound, catalogue=bound_catalogue)("--shimmed").run_sync(
+                context=ExecutionContext(env={"PYTHONSAFEPATH": "1"})
+            )
         mox.verify()
         assert shimmed.stdout == "through shim\n"
         assert shimmed.resolved_path == str(shim)
@@ -2845,7 +2859,11 @@ with tempfile.TemporaryDirectory() as scratch:
         ).run_sync(
             context=ExecutionContext(
                 cwd=witness_work,
-                env={"PATH": witness_path, "CUPRUM_TOKEN": "synthetic"},
+                env={
+                    "PATH": witness_path,
+                    "CUPRUM_TOKEN": "synthetic",
+                    "PYTHONSAFEPATH": "1",
+                },
             )
         )
         mox.verify()
