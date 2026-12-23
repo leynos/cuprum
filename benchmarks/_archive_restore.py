@@ -172,29 +172,50 @@ def _require_restore_name(
     return temporary
 
 
-def _verify_and_copy_snapshot(
-    source: _BackupRead,
-    stream: typ.IO[bytes],
-    sink: typ.IO[bytes],
-    opened: tuple[int, os.stat_result],
-) -> None:
-    """Copy recorded snapshot bytes into *sink* and verify the exact digest."""
-    descriptor, source_stat = opened
+def _require_snapshot_evidence(source: _BackupRead) -> _SnapshotEvidence:
+    """Return recorded snapshot evidence or reject a missing record."""
     if source.expected is None:
         msg = f"backup signature unavailable for restore: {source.path}"
         raise _SnapshotVerificationError(msg)
-    if _signature_of(source_stat) != source.expected:
-        msg = f"backup changed before restore: {source.path}"
-        raise _SnapshotVerificationError(msg)
-    evidence = source.evidence
-    if evidence is None:
+    if source.evidence is None:
         msg = f"backup snapshot evidence unavailable for restore: {source.path}"
         raise _SnapshotVerificationError(msg)
+    return source.evidence
+
+
+def _require_snapshot_length(
+    source: _BackupRead,
+    source_stat: os.stat_result,
+    evidence: _SnapshotEvidence,
+) -> None:
+    """Reject a backup whose byte length differs from its snapshot evidence."""
     if source_stat.st_size != evidence.length:
         msg = f"backup length does not match its snapshot: {source.path}"
         raise _SnapshotVerificationError(msg)
+
+
+def _require_recorded_snapshot(
+    source: _BackupRead,
+    source_stat: os.stat_result,
+) -> _SnapshotEvidence:
+    """Return snapshot evidence after checking the opened backup identity."""
+    evidence = _require_snapshot_evidence(source)
+    if _signature_of(source_stat) != source.expected:
+        msg = f"backup changed before restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    _require_snapshot_length(source, source_stat, evidence)
+    return evidence
+
+
+def _copy_snapshot_bytes(
+    source: _BackupRead,
+    stream: typ.IO[bytes],
+    sink: typ.IO[bytes],
+    evidence: _SnapshotEvidence,
+) -> str:
+    """Copy exactly the recorded snapshot bytes and return their digest."""
     try:
-        digest = _copy_exact_bytes(
+        return _copy_exact_bytes(
             stream,
             sink,
             length=evidence.length,
@@ -202,10 +223,14 @@ def _verify_and_copy_snapshot(
         )
     except ValueError as exc:
         raise _SnapshotVerificationError(str(exc)) from exc
-    sink.flush()
-    if digest != evidence.sha256:
-        msg = f"backup bytes changed before restore: {source.path}"
-        raise _SnapshotVerificationError(msg)
+
+
+def _require_restore_source_unchanged(
+    source: _BackupRead,
+    source_stat: os.stat_result,
+    descriptor: int,
+) -> None:
+    """Reject a snapshot that changed while its bytes were copied."""
     try:
         _require_file_unchanged(
             source_stat,
@@ -215,6 +240,23 @@ def _verify_and_copy_snapshot(
         )
     except ValueError as exc:
         raise _SnapshotVerificationError(str(exc)) from exc
+
+
+def _verify_and_copy_snapshot(
+    source: _BackupRead,
+    stream: typ.IO[bytes],
+    sink: typ.IO[bytes],
+    opened: tuple[int, os.stat_result],
+) -> None:
+    """Copy recorded snapshot bytes into *sink* and verify the exact digest."""
+    descriptor, source_stat = opened
+    evidence = _require_recorded_snapshot(source, source_stat)
+    digest = _copy_snapshot_bytes(source, stream, sink, evidence)
+    sink.flush()
+    if digest != evidence.sha256:
+        msg = f"backup bytes changed before restore: {source.path}"
+        raise _SnapshotVerificationError(msg)
+    _require_restore_source_unchanged(source, source_stat, descriptor)
 
 
 def _copy_with_metadata(
