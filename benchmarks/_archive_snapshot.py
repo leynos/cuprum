@@ -29,6 +29,10 @@ class _SnapshotVerificationError(ValueError):
     """A backup snapshot cannot be shown to hold the recorded bytes."""
 
 
+class _SnapshotReadError(OSError):
+    """Reading a snapshot source failed with an operating-system error."""
+
+
 @dc.dataclass(frozen=True, slots=True)
 class _SnapshotEvidence:
     """Identify the exact bytes and metadata captured in one snapshot."""
@@ -96,6 +100,15 @@ def _write_chunk(sink: typ.IO[bytes], chunk: bytes) -> None:
         raise OSError(msg)
 
 
+def _read_chunk(source: typ.IO[bytes], size: int, subject: str) -> bytes:
+    """Read from a snapshot source, marking source-read failures distinctly."""
+    try:
+        return source.read(size)
+    except OSError as exc:
+        msg = f"{subject} could not be read during copy"
+        raise _SnapshotReadError(msg) from exc
+
+
 def _copy_exact_bytes(
     source: typ.IO[bytes],
     sink: typ.IO[bytes],
@@ -118,14 +131,14 @@ def _copy_exact_bytes(
     digest = hashlib.sha256()
     remaining = length
     while remaining:
-        chunk = source.read(min(_COPY_CHUNK_BYTES, remaining))
+        chunk = _read_chunk(source, min(_COPY_CHUNK_BYTES, remaining), subject)
         if not chunk:
             msg = f"{subject} changed during copy: short read"
             raise ValueError(msg)
         digest.update(chunk)
         _write_chunk(sink, chunk)
         remaining -= len(chunk)
-    if source.read(1):
+    if _read_chunk(source, 1, subject):
         msg = f"{subject} changed during copy: unexpected trailing bytes"
         raise ValueError(msg)
     return digest.hexdigest()

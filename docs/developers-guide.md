@@ -5139,15 +5139,18 @@ step fails.
   the restore temporary while hashing the exact bytes written, then requires
   the copied length and digest to match the recorded evidence, the snapshot
   entry's signature and metadata to be unchanged, and the source to be
-  unchanged across the copy before installing the temporary. A snapshot that is
-  missing, unreadable, not a regular file, or mismatched is never installed:
-  the destination is left untouched and recorded as both failed and unknown so
-  it appears in `RollbackIncompleteError` and the unresolved manifest, while
-  other owned destinations still roll back and the restore temporary is
-  removed. A restored destination keeps its backup until the restore's
-  directory sync succeeds, so an incomplete restore still has a separate
-  recovery copy. Retained manifests remain diagnostic records for manual
-  inspection; Cuprum provides no recovery command that consumes them.
+  unchanged across the copy before installing the temporary. The restored
+  temporary receives the snapshot's recorded mode, access time, and
+  modification time rather than whatever metadata the retained snapshot holds
+  at restore time, so a later read of the snapshot cannot change the restored
+  timestamp. A snapshot that is missing, unreadable, not a regular file, or
+  mismatched is never installed: the destination is left untouched and recorded
+  as both failed and unknown so it appears in `RollbackIncompleteError` and the
+  unresolved manifest, while other owned destinations still roll back and the
+  restore temporary is removed. A restored destination keeps its backup until
+  the restore's directory sync succeeds, so an incomplete restore still has a
+  separate recovery copy. Retained manifests remain diagnostic records for
+  manual inspection; Cuprum provides no recovery command that consumes them.
 
 The [repository layout](repository-layout.md) is the module-responsibility
 inventory. Transaction APIs follow the staging and publication sequence.

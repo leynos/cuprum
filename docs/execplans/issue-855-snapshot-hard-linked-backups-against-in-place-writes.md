@@ -86,6 +86,12 @@ files are excluded from every count.
   repository gates: `make check-fmt`, `make markdownlint`, `make lint`,
   `make typecheck`, `make nixie`, and `make test` all passed.
 - [ ] `EP-M5` Push, open draft PR, review loop, and merge.
+- [x] (2026-12-23 01:25Z) CodeRabbit assessments identified snapshot read
+  failure classification, recorded-metadata restoration, rollback-order test
+  coverage, capture-growth/interruption tests, and the file-count tolerance;
+  repairs implemented and focused tests passed. Local CodeScene flagged Low
+  Cohesion in the expanded snapshot test module, repaired by extracting shared
+  fixture helpers; `cs delta origin/main` is clean.
 
 ## Surprises & discoveries
 
@@ -115,14 +121,36 @@ files are excluded from every count.
   import it back into `benchmarks/_archive_rollback.py`. Rationale: keep the
   rollback module within the 400-line ceiling while preserving test imports.
   Date/Author: 2026-12-22, implementation agent.
+- D4. Decision: apply the recorded snapshot mode, access time, and modification
+  time to the restore temporary, and classify snapshot read failures as
+  `_SnapshotVerificationError` so they enter failed and unknown state.
+  Rationale: CodeRabbit's ExecPlan and issue assessments found that a later
+  read of the retained snapshot could change the restored atime and that a read
+  `OSError` bypassed the unknown classification. Date/Author: 2026-12-23,
+  implementation agent.
+- D5. Decision: accept the file-count tolerance breach (27 non-ExecPlan files
+  versus the plan's limit of 20). Rationale: the change replaces the backup
+  implementation across its private preparation, state, restoration, cleanup,
+  and test modules; each touched file supports the issue's accepted scope, and
+  no new public interface or dependency was added. This is recorded here as the
+  required escalation for review. Date/Author: 2026-12-23, implementation agent.
+- D6. Decision: record the Windows extension lane as a known limitation rather
+  than adding these anchored extraction tests to its module list. Rationale:
+  extraction requires POSIX descriptor-relative operations and fails closed on
+  Windows, so the Windows lane's existing job only asserts that refusal; the
+  snapshot tests remain on the Linux extension lane and the ordinary POSIX
+  suite. Date/Author: 2026-12-23, implementation agent.
 
 ## Outcomes & retrospective
 
-Implementation is complete: bounded independent snapshots replace hard links,
-restore verification hashes the exact bytes written into the temporary, and
-unverifiable restores are recorded in failed and unknown state. Documentation,
-formatting, Markdown lint, spelling, lint, type checking, Mermaid validation,
-and the full test suite passed. Delivery remains for EP-M5.
+Bounded independent snapshots replace hard links, restore verification hashes
+the exact bytes written into the temporary, and unverifiable restores are
+recorded in failed and unknown state. CodeRabbit's ExecPlan and issue
+assessments were repaired: snapshot read failures are classified as failed and
+unknown, restored metadata comes from recorded evidence, and regressions cover
+capture growth, interrupted copies, unreadable snapshots, recorded metadata,
+and rollback continuation after an unverifiable destination. Delivery remains
+for EP-M5.
 
 ## Context and orientation
 

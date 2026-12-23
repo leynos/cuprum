@@ -14,7 +14,7 @@ import os
 import typing as typ
 from contextlib import contextmanager
 
-from benchmarks._archive_exclusive import apply_source_metadata
+from benchmarks._archive_exclusive import _RecordedMetadata, apply_metadata
 from benchmarks._archive_fs import (
     closing_descriptor,
     identity,
@@ -26,6 +26,7 @@ from benchmarks._archive_naming import random_sibling_name
 from benchmarks._archive_snapshot import (
     _copy_exact_bytes,
     _require_file_unchanged,
+    _SnapshotReadError,
     _SnapshotVerificationError,
 )
 from benchmarks._archive_state import _signature_of
@@ -221,6 +222,9 @@ def _copy_snapshot_bytes(
             length=evidence.length,
             subject=f"backup {source.path}",
         )
+    except _SnapshotReadError as exc:
+        msg = f"backup snapshot could not be read for restore: {source.path}"
+        raise _SnapshotVerificationError(msg) from exc
     except ValueError as exc:
         raise _SnapshotVerificationError(str(exc)) from exc
 
@@ -238,6 +242,9 @@ def _require_restore_source_unchanged(
             path=source.path,
             message="backup changed during restore copy: {path}",
         )
+    except OSError as exc:
+        msg = f"backup snapshot could not be inspected during restore: {source.path}"
+        raise _SnapshotVerificationError(msg) from exc
     except ValueError as exc:
         raise _SnapshotVerificationError(str(exc)) from exc
 
@@ -247,7 +254,7 @@ def _verify_and_copy_snapshot(
     stream: typ.IO[bytes],
     sink: typ.IO[bytes],
     opened: tuple[int, os.stat_result],
-) -> None:
+) -> _SnapshotEvidence:
     """Copy recorded snapshot bytes into *sink* and verify the exact digest."""
     descriptor, source_stat = opened
     evidence = _require_recorded_snapshot(source, source_stat)
@@ -257,6 +264,7 @@ def _verify_and_copy_snapshot(
         msg = f"backup bytes changed before restore: {source.path}"
         raise _SnapshotVerificationError(msg)
     _require_restore_source_unchanged(source, source_stat, descriptor)
+    return evidence
 
 
 def _copy_with_metadata(
@@ -297,13 +305,21 @@ def _copy_with_metadata(
         closing_descriptor(descriptor),
         open_file_descriptor(descriptor, mode="rb") as stream,
     ):
-        _verify_and_copy_snapshot(
+        evidence = _verify_and_copy_snapshot(
             source,
             stream,
             sink,
             (descriptor, source_stat),
         )
-        apply_source_metadata(temporary, sink.fileno(), source_stat)
+        apply_metadata(
+            temporary,
+            sink.fileno(),
+            _RecordedMetadata(
+                mode=evidence.mode,
+                atime_ns=evidence.atime_ns,
+                mtime_ns=evidence.mtime_ns,
+            ),
+        )
         os.fsync(sink.fileno())
 
 
