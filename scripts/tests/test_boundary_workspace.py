@@ -131,7 +131,7 @@ def _recording_probe_compiler(
         )
         observed_sources.append(source)
         if any(probe in source for probe in contract.PROBES):
-            return 1, "error: forbid(unsafe_code)"
+            return 1, boundary_harness_support.UNSAFE_BLOCK_REJECTION
         return 0, "checked"
 
     return compile_workspace

@@ -335,7 +335,10 @@ run. It discovers all automatic and explicitly configured Cargo target roots,
 requiring a source-level unsafe prohibition on each. Its current measured run
 found the library and compile-contract target, compiled six unsafe probes, and
 separately rejected unannotated future binary, build-script, example,
-integration-test, and benchmark targets.
+integration-test, and benchmark targets. A probe counts as rejected only when
+every error the compiler reports is about unsafe code. A probe that also fails
+for another reason, such as a type error or an unsupported compiler version,
+fails the contract.
 [ADR-011's 2026-09-20 addendum](adrs/adr-0011-audited-rust-boundaries.md#addendum-2026-09-20-lint-baseline-and-target-discovery)
 records the implementation evolution, including Cargo's automatic-target
 switches and the I/O boundary around discovery.

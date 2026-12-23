@@ -289,6 +289,39 @@ def _python_passes_retired_keyword(tree: ast.AST) -> bool:
     )
 
 
+def _contains_non_ascii_identifier(text: str) -> bool:
+    """Return whether ``text`` has an identifier character outside ASCII."""
+    # A combining mark or connector punctuation cannot start an identifier, so
+    # check it after an ASCII letter as well as on its own.
+    return any(
+        not char.isascii() and (char.isidentifier() or ("a" + char).isidentifier())
+        for char in text
+    )
+
+
+def _prefilter_clears_text(text: str) -> bool:
+    """Return whether the fast prefilter can clear ``text`` without detection."""
+    if not text.isascii() and _contains_non_ascii_identifier(text):
+        # Python normalizes identifiers with NFKC, so fullwidth letters can
+        # spell the ASCII tokens the substring check looks for. Send any text
+        # carrying non-ASCII identifier characters to the full detector.
+        return False
+    return "scoped" not in text or KEYWORD not in text
+
+
+def _detect_retired_keyword(text: str) -> bool:
+    """Return whether the full detector finds the retired keyword in ``text``."""
+    with warnings.catch_warnings():
+        # Most tracked files are not Python, so a SyntaxWarning here describes
+        # the scanned document's own escapes rather than a defect in this test.
+        warnings.simplefilter("ignore", SyntaxWarning)
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return _text_passes_retired_keyword(text)
+    return _python_passes_retired_keyword(tree)
+
+
 def _passes_retired_keyword(text: str) -> bool:
     """Return whether ``text`` gives ``scoped()`` a direct keyword argument.
 
@@ -301,21 +334,15 @@ def _passes_retired_keyword(text: str) -> bool:
     bool
         Whether any ``scoped()`` call passes the retired keyword directly.
     """
-    if "scoped" not in text or KEYWORD not in text:
+    if _prefilter_clears_text(text):
         # Both detectors need the literal tokens `scoped` (the callee, or the
         # name an alias imports) and the keyword in the text, so most tracked
         # files are cleared without being parsed. The test is a substring, not
         # the `<keyword>=` pattern, because Python allows a comment or a line
-        # continuation between a keyword's name and its `=`.
+        # continuation between a keyword's name and its `=`. Text with
+        # non-ASCII identifier characters bypasses the prefilter because
+        # Python normalizes identifiers with NFKC.
         # Parsing every file made this scan the slowest test under coverage,
         # where two workers share two vCPU and it crossed the 30 s timeout.
         return False
-    with warnings.catch_warnings():
-        # Most tracked files are not Python, so a SyntaxWarning here describes
-        # the scanned document's own escapes rather than a defect in this test.
-        warnings.simplefilter("ignore", SyntaxWarning)
-        try:
-            tree = ast.parse(text)
-        except (SyntaxError, ValueError):
-            return _text_passes_retired_keyword(text)
-    return _python_passes_retired_keyword(tree)
+    return _detect_retired_keyword(text)

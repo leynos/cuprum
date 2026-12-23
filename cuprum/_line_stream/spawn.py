@@ -95,7 +95,7 @@ async def _start_line_stream_run(
     -------
     _LineStreamRun
         The spawned run, with the process, its task ownership, the queue,
-        and the monotonic start reference.
+        the monotonic start reference, and the wall-clock start instant.
 
     Whatever that setup raises propagates unchanged, once the child has been
     stopped and reaped and its tasks drained.
@@ -126,10 +126,21 @@ async def _start_line_stream_run(
     # every ``at`` would be the machine's monotonic uptime rather than seconds
     # since this command started.
     started_at = execution.observation.monotonic_clock()
+    # The wall-clock instant is sampled at the same boundary as the monotonic
+    # one, and before the spawn await, so the published ``started_at`` is
+    # never later than the child it describes. It is a separate reading from
+    # the monotonic reference because ``CommandResult.started_at`` reports
+    # wall-clock seconds while line stamps and deadlines measure elapsed time
+    # from the monotonic reference.
+    wall_clock_started_at = execution.observation.wall_clock()
     execution = await _prepare_execution_presentation(execution, started_at)
     execution = dc.replace(execution, started_at=started_at)
     process = await _spawn_subprocess(execution)
-    return await _start_or_abandon(_StartProgress(process), execution, setup)
+    return await _start_or_abandon(
+        _StartProgress(process, wall_clock_started_at=wall_clock_started_at),
+        execution,
+        setup,
+    )
 
 
 @dc.dataclass(slots=True)
@@ -144,6 +155,7 @@ class _StartProgress:
     """
 
     process: asyncio.subprocess.Process
+    wall_clock_started_at: float
     spawn: _StreamSpawnInputs | None = None
     run: _LineStreamRun | None = None
     recorded: list[asyncio.Task[typ.Any]] = dc.field(default_factory=list)
@@ -176,7 +188,7 @@ async def _start_or_abandon(
     -------
     _LineStreamRun
         The spawned run, with the process, its task ownership, the queue,
-        and the monotonic start reference.
+        the monotonic start reference, and the wall-clock start instant.
 
     Whatever that setup raises propagates unchanged, once the child has been
     stopped and reaped and its tasks drained.
@@ -209,6 +221,7 @@ async def _start_or_abandon(
             settlement_started=setup.settlement_started,
             execution=execution,
             telemetry=setup.telemetry,
+            wall_clock_started_at=progress.wall_clock_started_at,
         )
         progress.run = run
         if execution.idle is not None:

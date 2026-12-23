@@ -16,16 +16,13 @@ from scripts.check_boundary_contract import (
     safe_target_roots,
 )
 from scripts.tests.boundary_harness_support import (
+    UNSAFE_BLOCK_REJECTION,
     cargo_target_roots,
     copy_boundary_repository,
     latest_run_root,
     recorded_phases,
     stub_cargo_preparation,
 )
-
-# The one diagnostic string that distinguishes a rejected probe from a compile
-# that failed for some unrelated reason.
-UNSAFE_MARKERS = ("forbid(unsafe_code)", "-F unsafe-code")
 
 TARGETS = ("src/lib.rs",)
 FUTURE_TARGETS = (
@@ -60,7 +57,7 @@ class _RecordedCompile:
         )
         self.probes.append(source)
         if any(probe in source for probe in contract.PROBES):
-            return 1, f"error: use of unsafe code is forbidden by {UNSAFE_MARKERS[0]}"
+            return 1, UNSAFE_BLOCK_REJECTION
         return 0, "finished checking"
 
 
@@ -293,7 +290,7 @@ def test_same_basename_target_logs_are_unique_and_traceable(
     monkeypatch.setattr(
         contract,
         "_compile",
-        lambda _workspace: (1, "error: forbid(unsafe_code)"),
+        lambda _workspace: (1, UNSAFE_BLOCK_REJECTION),
     )
 
     for target in targets:
