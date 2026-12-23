@@ -161,8 +161,9 @@ Budget limits exclude this ExecPlan file.
       it, and a malformed pin fails before Ruff. A simulated Ruff 0.17.7
       manifest and lock bump passes `make check-tool-pins` with no literal
       sync.
-- [ ] EP-M4: Exercise `#669`, `#875`, and `#880` separately, run repository
-      gates, create the draft PR, run CodeRabbit review, and merge.
+- [x] EP-M4 implementation and local verification: exercise `#669`, `#875`,
+      and `#880` separately, run repository gates, create the draft PR, and
+      run the CodeRabbit review.
   - Local diff exercises: `#669` applied cleanly on top of this branch and the
     focused wheel/macOS/telemetry suite passed (54 passed); `#880`'s manifest
     and lock files overlaid on the branch made `make check-tool-pins` pass and
@@ -181,6 +182,17 @@ Budget limits exclude this ExecPlan file.
     `normalized_name` docstring, and `UV_GUARD_PYTHON` in the fixture Make
     environment. Re-ran `make check-fmt`, `make typecheck`, `make markdownlint`,
     and the focused tests; all passed.
+  - The hosted CodeScene review of `af63c55e9` failed on one introduced Bumpy
+    Road Ahead in `test_ruff_and_ty_pins_are_release_versions`; the site
+    collection and version-shape check were extracted into `_pinned_sites` and
+    `_assert_release_version`, which clears the local `cs delta origin/main`
+    and the hosted CodeScene check. `make check-fmt`, `make lint`,
+    `make typecheck`, and `make markdownlint` pass locally at the repaired
+    head, and every hosted check there is green.
+- [ ] EP-M4 post-merge verification: merge PR #897, then verify the refreshed
+      required checks on the Dependabot heads of `#669`, `#880`, and `#893`
+      individually. Local passes alone do not satisfy that acceptance
+      criterion.
 - [x] Aligned `upload-codescene-coverage` to the same `0c0b7823` commit pin
       as `generate-coverage`, as the CV-005 `coverage.selection-parity` contract
       requires; `make test-workflow-contracts` now passes.
