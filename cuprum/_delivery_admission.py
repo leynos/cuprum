@@ -59,7 +59,7 @@ class _Launch:
 
         return run
 
-    def rollback_if_unstarted(self, error: BaseException) -> bool:
+    def try_undo_registration(self, error: BaseException) -> bool:
         """Roll back registration only after a confirmed failure before launch."""
         thread = self.thread
         if thread is None:
@@ -109,7 +109,7 @@ class _WorkerPool:
             # A normal start confirms bootstrap even if a trace hook prevents run.
             state.bootstrapped.set()
         except BaseException as error:
-            if state.rollback_if_unstarted(error):
+            if state.try_undo_registration(error):
                 with self._lock:
                     self._launches.discard(state)
             raise
@@ -142,6 +142,8 @@ def _retire_workers[T](charged: set[T], exited: set[T]) -> tuple[set[T], int]:
     return survivors, len(charged) - len(survivors)
 
 
+# One deliberate singleton per interpreter bounds all event loops together.
+# Tests can inject a private pool through _DeliveryResources.
 _DELIVERY_POOL = _WorkerPool(16)
 
 

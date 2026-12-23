@@ -152,6 +152,7 @@ class _PipelineSpawnResult:
     owns_group: tuple[bool, ...] = ()
     idle: _IdleMonitor | None = None
     captures: CaptureSinkRegistry = dc.field(default_factory=CaptureSinkRegistry)
+    presentation_started_at: float | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)

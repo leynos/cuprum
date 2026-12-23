@@ -91,6 +91,7 @@ async def _collect_completed_output(
         stdout_task=consumer,
         relay_diagnostics_by_stage=(),
         stages=_StageWaitContext(starts, observations=observations),
+        presentation_started_at=starts[0] if starts else None,
     )
     result = await _pipeline_collect._collect_pipeline_inputs(
         typ.cast("tuple[SafeCmd, ...]", ()),
@@ -153,7 +154,6 @@ def test_bounded_collection_charges_opening_and_spawn(
     waits: list[float | None] = []
     _patch_wait_recorders(monkeypatch, waits)
     config = _config(10.0)
-    config.sink_bracket.bounded_delivery = True
     readings = iter([103.0, 108.0])
     observation = typ.cast(
         "_StageObservation", types.SimpleNamespace(monotonic_clock=readings.__next__)

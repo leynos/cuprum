@@ -45,7 +45,7 @@ from cuprum._pipeline_records import (
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.capture_policy import FileBackedCapture
 from cuprum.events import TerminalOutcome
-from cuprum.sh import ExecutionContext
+from cuprum.sh import BoundedDelivery, ExecutionContext
 from cuprum.sinks import SessionOutcome
 
 if typ.TYPE_CHECKING:
@@ -302,7 +302,7 @@ def test_a_cancellation_during_a_bounded_session_close_still_releases_the_sink(
     started = threading.Event()
     release = threading.Event()
     session = _BlockingSession(started, release)
-    bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=None)
+    bracket = _SinkBracket(session, delivery=BoundedDelivery(128))
 
     async def run() -> None:
         """Spill, then cancel the timeout finalizer while the close is held."""

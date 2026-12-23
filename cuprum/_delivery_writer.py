@@ -35,7 +35,7 @@ class _DeliveryWriter:
 
     def run(self) -> None:
         """Deliver data until settlement or a sink failure."""
-        while (item := self._next_item()) is not None:
+        while (item := self.take_next()) is not None:
             try:
                 self._deliver(item)
             except BaseException:  # ruff: ignore[blind-except] - contain sink exits.
@@ -61,7 +61,7 @@ class _DeliveryWriter:
                 self._condition.notify_all()
             del item
 
-    def _next_item(self) -> _DeliveryItem | None:
+    def take_next(self) -> _DeliveryItem | None:
         """Take the next FIFO item or stop after a drained close."""
         with self._condition:
             while not self._queue.items and not self._queue.closing:

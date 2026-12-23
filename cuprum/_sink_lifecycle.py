@@ -86,8 +86,7 @@ class _SinkBracket:
         default=None, init=False
     )
     _worker: _DeliveryWorker | None = dc.field(default=None, init=False, repr=False)
-    bounded_delivery: bool = False
-    delivery_grace_s: float | None = None
+    delivery: BoundedDelivery | None = None
     writer_lock: threading.Lock = dc.field(
         default_factory=threading.Lock,
         repr=False,
@@ -164,9 +163,8 @@ class _SinkBracket:
                 msg = "a sink bracket opens its session at most once"
                 raise RuntimeError(msg)
             self._opened = True
-            self.bounded_delivery = delivery is not None
-            self.delivery_grace_s = None if delivery is None else delivery.drain_grace_s
-        if self.bounded_delivery and sink is not None:
+            self.delivery = delivery
+        if delivery is not None and sink is not None:
             self.opening = _BoundedOpening(sink, start, stderr=stderr)
             self._closer = _SinkBracket._abandon_opening
             return
@@ -255,7 +253,7 @@ class _SinkBracket:
 
     async def aclose(self, *, outcome: sinks.SessionOutcome) -> None:
         """Close a bounded run's session off-loop after its worker settles."""
-        if not self.bounded_delivery or self.session is None:
+        if self.delivery is None or self.session is None:
             self.close(outcome=outcome)
             return
         close = self._schedule_close(outcome, None)
@@ -285,11 +283,13 @@ class _SinkBracket:
         session = self._take_session()
         if session is None:
             return None
+        if grace is None and self.delivery is not None:
+            grace = self.delivery.drain_grace_s
         close = _ScheduledClose(
             self._worker,
             session,
             outcome,
-            self.delivery_grace_s if grace is None else grace,
+            grace,
         )
         close.schedule()
         return close

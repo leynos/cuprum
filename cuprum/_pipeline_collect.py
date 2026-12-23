@@ -291,7 +291,7 @@ async def _collect_pipeline_inputs(
     config: _PipelineRunConfig,
 ) -> _PipelineStageResultInputs:
     """Await pipeline completion and collect outputs, mapping timeouts."""
-    deadline = _collection_deadline(spawn, config)
+    deadline = _collection_deadline(spawn, config.timeout)
     pipe_tasks = _create_pipe_tasks(
         spawn.processes,
         observations=spawn.stages.observations,
@@ -366,13 +366,12 @@ async def _collect_pipeline_inputs(
 
 
 def _collection_deadline(
-    spawn: _PipelineSpawnResult, config: _PipelineRunConfig
+    spawn: _PipelineSpawnResult, timeout: float | None
 ) -> _PipelineDeadline:
     """Reuse stage one's pre-opening timestamp for bounded execution."""
     observations = spawn.stages.observations
     clock = observations[0].monotonic_clock if observations else time.monotonic
-    if config.timeout is None:
+    if timeout is None:
         return _PipelineDeadline(None, clock)
-    starts = spawn.stages.started_at
-    start = starts[0] if config.sink_bracket.bounded_delivery and starts else clock()
-    return _PipelineDeadline(start + config.timeout, clock)
+    start = spawn.presentation_started_at
+    return _PipelineDeadline((clock() if start is None else start) + timeout, clock)

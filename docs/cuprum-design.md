@@ -1830,11 +1830,19 @@ their ordinary start metadata. After opening, the bracket adopts the session
 before checking the execution budget again so expiry still has a close owner.
 
 The private `_DeliveryResources` bundle supplies the delivery worker with a
-pool and factories for a fresh FIFO and settlement state. Only the pool is
-shared. Tests and measurements can substitute an isolated pool. Construction
-does not start a thread. Opening and the first enqueue call `start()` to
-reserve capacity explicitly. The bracket schedules the finalizer before
-awaiting drain so cancellation cannot strand an unclaimed terminal operation.
+pool and factories for a fresh FIFO, writer and settlement state. The default
+`_DELIVERY_POOL` is a deliberate interpreter-wide singleton so independent runs
+cannot bypass the worker cap. Tests can inject an isolated pool and observe the
+writer at dequeue without changing worker accounting. Construction does not
+start a thread. Opening and the first enqueue call `start()` to reserve
+capacity explicitly. The bracket schedules the finalizer before awaiting drain
+so cancellation cannot strand an unclaimed terminal operation.
+
+The bracket retains the resolved policy. The preparation caller starts the
+worker and reports capacity refusal before asking the opening coordinator to
+transfer the result. Pipeline spawn carries `presentation_started_at` through
+`_PipelineSpawnResult` so collection reuses the pre-opening clock. Inline
+collection samples its clock after spawn.
 
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each

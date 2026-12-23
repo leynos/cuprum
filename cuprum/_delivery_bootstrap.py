@@ -50,8 +50,15 @@ def _undo_pending_start(thread: threading.Thread, error: BaseException) -> bool:
         return False
     # Mirror Thread.start's own exception cleanup under its registry lock.
     # Never touch another thread or a registration that advanced to bootstrap.
-    registry = vars(threading).get("_limbo")
-    lock = vars(threading).get("_active_limbo_lock")
+    return _remove_registration(thread, vars(threading))
+
+
+def _remove_registration(
+    thread: threading.Thread, namespace: dict[str, typ.Any]
+) -> bool:
+    """Remove only a matching unlaunched registration under its registry lock."""
+    registry = namespace.get("_limbo")
+    lock = namespace.get("_active_limbo_lock")
     if not isinstance(registry, dict) or lock is None:
         return False
     with lock:

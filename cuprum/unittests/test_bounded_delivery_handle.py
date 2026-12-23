@@ -194,7 +194,7 @@ def test_handle_spawn_failure_closes_prepared_delivery_worker(
 
     assert exc_info.value is run_error
     assert len(created_workers) == 1
-    assert created_workers[0]._thread is None, (
+    assert not created_workers[0].has_worker, (
         "failed preparation must not start a worker"
     )
     assert sink.opened == 0, (

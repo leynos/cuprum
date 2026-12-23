@@ -14,10 +14,12 @@ from hypothesis import strategies as st
 
 import cuprum
 from cuprum._bounded_delivery import (
-    _DeliveryItem,
     _DeliveryPayload,
+    _DeliveryResources,
     _DeliveryWorker,
 )
+from cuprum._delivery_admission import _WorkerPool
+from cuprum._delivery_writer import _DeliveryWriter
 from cuprum._stream_drain_state import _RelayDiagnostics
 from cuprum.echo_events import EchoStream
 from cuprum.sh import BoundedDelivery, RunOutputOptions
@@ -248,14 +250,22 @@ def test_worker_contains_base_exception_and_accounts_queued_output() -> None:
 
 def test_close_accounts_for_active_item_left_by_a_stopped_worker() -> None:
     """Close repairs accounting if a worker exits with an active item set."""
-    worker = _delivery_worker(io.StringIO())
-    with worker._condition:
-        worker._writer.active = _DeliveryItem(
-            stream=EchoStream.STDOUT,
-            payload=_payload("stuck", 2),
-            flush=True,
-            diagnostics=None,
-        )
+
+    class InterruptedWriter(_DeliveryWriter):
+        """Stop after the real dequeue transfers the charge to the writer."""
+
+        def take_next(self) -> None:
+            """Leave the active item unconfirmed at exit."""
+            super().take_next()
+
+    worker = _DeliveryWorker(
+        {EchoStream.STDOUT: io.StringIO()},
+        4,
+        resources=_DeliveryResources(_WorkerPool(1), writer=InterruptedWriter),
+    )
+    worker.admit_and_enqueue(EchoStream.STDOUT, _payload("stuck", 2), flush=True)
+    worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), "the worker must exit before close"
     result = worker.close(grace=1)
 
     assert tuple(

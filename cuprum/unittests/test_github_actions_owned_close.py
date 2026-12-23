@@ -14,6 +14,7 @@ from cuprum._bounded_delivery import _DeliveryResources, _DeliveryWorker
 from cuprum._bounded_opening import _BoundedOpening, _prepare_presentation
 from cuprum._delivery_admission import _WorkerPool
 from cuprum._sink_lifecycle import _SinkBracket
+from cuprum.sh import BoundedDelivery
 from cuprum.sinks import GitHubActionsSink, SessionStart
 from cuprum.sinks._github_actions_lease import _StopCommandLeases
 from cuprum.sinks._github_actions_lease_log import _Failure, _Transition
@@ -49,7 +50,7 @@ def test_owned_close_waits_outside_lease_lock(annotation_only: bool) -> None:
     pool = _WorkerPool(1)
     worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
     worker.start()
-    bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=0.0)
+    bracket = _SinkBracket(session, delivery=BoundedDelivery(128, 0.0))
     bracket.attach_worker(worker)
     try:
         worker.close(0)
@@ -87,7 +88,7 @@ def test_failed_retirement_releases_annotation_owner() -> None:
 
 def _exercise_opening(opening: _BoundedOpening) -> threading.Thread:
     """Open and close through the admitted owner and report its identity."""
-    bracket = _SinkBracket(None, bounded_delivery=True, delivery_grace_s=2.0)
+    bracket = _SinkBracket(None, delivery=BoundedDelivery(128, 2.0))
     bracket.opening = opening
     worker = _DeliveryWorker({}, 1, startup=opening.bind_destinations({}))
     bracket.attach_worker(worker)

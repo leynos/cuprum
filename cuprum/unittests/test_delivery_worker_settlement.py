@@ -10,6 +10,7 @@ from cuprum._bounded_delivery import _DeliveryResources, _DeliveryWorker
 from cuprum._delivery_admission import _WorkerPool
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.events import TerminalOutcome
+from cuprum.sh import BoundedDelivery
 from cuprum.sinks.base import SessionOutcome
 from cuprum.unittests._sink_test_support import BlockedSink
 
@@ -61,7 +62,7 @@ def test_original_worker_stays_charged_until_finalization_exits(
     worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
     worker.start()
     session = session_type()
-    bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=0.0)
+    bracket = _SinkBracket(session, delivery=BoundedDelivery(128, 0.0))
     bracket.attach_worker(worker)
     outcome = SessionOutcome(outcome=TerminalOutcome.EXIT_ZERO, exit_code=0)
     try:
@@ -121,7 +122,7 @@ def test_direct_session_close_drains_within_remaining_allowance() -> None:
     stream = EchoStream.STDOUT
     worker = _DeliveryWorker({stream: session.log}, 1)
     worker.start()
-    bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=2.0)
+    bracket = _SinkBracket(session, delivery=BoundedDelivery(128, 2.0))
     bracket.attach_worker(worker)
     outcome = SessionOutcome(outcome=TerminalOutcome.EXIT_ZERO, exit_code=0)
 

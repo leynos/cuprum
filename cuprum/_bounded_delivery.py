@@ -58,6 +58,7 @@ class _DeliveryResources:
     pool: _WorkerPool
     operation_lock: threading.Lock | None = None
     queue: cabc.Callable[[int, _DeliveryReport], _DeliveryQueue] = _DeliveryQueue
+    writer: type[_DeliveryWriter] = _DeliveryWriter
     settlement: cabc.Callable[[], _DeliverySettlement] = _DeliverySettlement
 
 
@@ -99,7 +100,7 @@ class _DeliveryWorker:
         self._report = _DeliveryReport()
         self._queue = resources.queue(max_queued_bytes, self._report)
         self._condition = threading.Condition(threading.Lock())
-        self._writer = _DeliveryWriter(
+        self._writer = resources.writer(
             dict(destinations),
             self._queue,
             self._condition,

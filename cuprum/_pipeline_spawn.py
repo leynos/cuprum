@@ -110,6 +110,7 @@ class _SpawnedPipelineStages:
             per-stage ownership flags, and the wait context for the run.
         """
         return _PipelineSpawnResult(
+            presentation_started_at=self.presentation_started_at,
             processes=self.processes,
             stderr_tasks=self.stderr_tasks,
             stdout_task=self.stdout_task,
@@ -273,7 +274,7 @@ async def _spawn_pipeline_processes(
     from cuprum._bounded_opening import _prepare_pipeline_presentation
 
     resources = _SpawnedPipelineStages()
-    if config.sink_bracket.bounded_delivery:
+    if config.sink_bracket.delivery is not None:
         resources.presentation_started_at = await _prepare_pipeline_presentation(
             parts, config, observations[0]
         )

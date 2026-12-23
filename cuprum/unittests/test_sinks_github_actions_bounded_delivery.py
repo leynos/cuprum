@@ -15,6 +15,7 @@ import typing as typ
 
 from cuprum._bounded_delivery import _DeliveryWorker
 from cuprum._sink_lifecycle import _SinkBracket
+from cuprum.sh import BoundedDelivery
 from cuprum.sinks._github_actions_lease import _StopCommandLeases
 from cuprum.unittests.test_sinks_github_actions_lease_lifecycle import _GatedLog
 from cuprum.unittests.test_sinks_github_actions_overlap import (
@@ -93,13 +94,11 @@ def test_bounded_delivery_two_holders_finish_after_grace(
     second_signals = _signal_close(monkeypatch, second)
     first_bracket = _SinkBracket(
         session=first,
-        bounded_delivery=True,
-        delivery_grace_s=0.05,
+        delivery=BoundedDelivery(128, 0.05),
     )
     second_bracket = _SinkBracket(
         session=second,
-        bounded_delivery=True,
-        delivery_grace_s=0.05,
+        delivery=BoundedDelivery(128, 0.05),
     )
     for holder in (first_bracket, second_bracket):
         _attach_started_worker(holder, log, request)
@@ -161,8 +160,7 @@ def test_bounded_delivery_close_finishes_after_its_grace(
     log.block_on(f"::{session.stop_token}::\n")
     bracket = _SinkBracket(
         session=session,
-        bounded_delivery=True,
-        delivery_grace_s=0.05,
+        delivery=BoundedDelivery(128, 0.05),
     )
 
     started = time.monotonic()

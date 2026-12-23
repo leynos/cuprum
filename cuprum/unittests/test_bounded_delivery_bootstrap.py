@@ -254,3 +254,22 @@ def test_interrupted_registration_restores_capacity() -> None:
     subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed local regression probe.
         [sys.executable, "-c", probe], check=True, timeout=15
     )
+
+
+def test_registration_cleanup_requires_exact_pending_owner() -> None:
+    """An injected registry permits removal of only the interrupted launch."""
+    from cuprum._delivery_bootstrap import _remove_registration
+
+    owner = threading.Thread(target=lambda: None)
+    other = threading.Thread(target=lambda: None)
+    registry = {owner: other, other: other}
+    namespace: dict[str, object] = {
+        "_limbo": registry,
+        "_active_limbo_lock": threading.RLock(),
+    }
+    assert not _remove_registration(owner, {}), "unknown layouts retain the charge"
+    assert not _remove_registration(owner, namespace), "a different owner must survive"
+    assert registry[owner] is other, "a refused removal must preserve registration"
+    registry[owner] = owner
+    assert _remove_registration(owner, namespace), "the matching launch can roll back"
+    assert registry == {other: other}, "no unrelated launch may be disturbed"
