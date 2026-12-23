@@ -122,8 +122,12 @@ def test_a_ruff_bump_needs_no_literal_sync_and_passes(
     status, output = _check(repository)
     assert status == 0, f"a Ruff-only manifest and lock bump must pass: {output!r}"
     assert "match" in output, output
-    assert pins.text(repository, "pyproject.toml").count(f"ruff=={new}") == 1
-    assert f"ruff=={old}" not in pins.text(repository, "pyproject.toml")
+    assert pins.text(repository, "pyproject.toml").count(f"ruff=={new}") == 1, (
+        "the canonical Ruff pin must appear exactly once"
+    )
+    assert f"ruff=={old}" not in pins.text(repository, "pyproject.toml"), (
+        "the superseded Ruff pin must be gone from the manifest"
+    )
     assert _snapshot(repository) == before, "check must not write any file"
     changed, _ = _sync(repository)
     assert not changed, f"a Ruff bump must have no literal to sync: {changed}"

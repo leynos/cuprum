@@ -10249,16 +10249,16 @@ commit SHA. Tests must not prescribe a particular SHA value: Dependabot owns
 revision updates. A behaviour that a caller relies on from a shared action is
 guaranteed and tested in `leynos/shared-actions`, where the code lives; Cuprum
 keeps no revision allowlist. For example, the coverage action's save decision
-excludes pull-request events, and the regression tests for that live upstream,
-before Cuprum retires any local revision gate. The same shape rule covers
-third-party actions pinned in workflow steps, such as
+excludes pull-request events, and the regression tests for that live upstream.
+The same shape rule covers third-party actions pinned in workflow steps, such as
 `actions/upload-artifact`: a contract test asserts the
 `actions/<name>@<40 lowercase hex>` form rather than a literal revision, so a
 Dependabot bump does not fail the suite. Calls do not have to share one
 revision; a workflow may pin an action to the commit that provides the
-behaviour and compatibility that workflow needs. For example, the coverage
-workflow can retain a newer `generate-coverage` pin for baseline compatibility
-while its other shared actions use a different validated commit.
+behaviour and compatibility that workflow needs. One exception is enforced
+outside Cuprum: the CV-005 contract requires the coverage publisher's
+`generate-coverage` generator and `upload-codescene-coverage` uploader to share
+one commit pin, so those two must be bumped together.
 
 - Do assert the workflow references the correct reusable workflow path.
 - Do assert that every shared-action call uses a full, lowercase 40-character

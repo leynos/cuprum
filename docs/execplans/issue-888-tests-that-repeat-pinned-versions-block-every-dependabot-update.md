@@ -163,13 +163,15 @@ Budget limits exclude this ExecPlan file.
       sync.
 - [ ] EP-M4: Exercise `#669`, `#875`, and `#880` separately, run repository
       gates, create the draft PR, run CodeRabbit review, and merge.
-
-      Local diff exercises: `#669` applied cleanly on top of this branch and
-      the focused wheel/macOS/telemetry suite passed (54 passed); `#880`'s
-      manifest and lock files overlaid on the branch made `make check-tool-pins`
-      pass and `make -n check-fmt` resolve `ruff==0.17.7`. `#875` was closed;
-      the live shared-actions candidate `#893` predates the upstream guard and
-      must be refreshed to consume `0c0b7823`.
+  - Local diff exercises: `#669` applied cleanly on top of this branch and the
+    focused wheel/macOS/telemetry suite passed (54 passed); `#880`'s manifest
+    and lock files overlaid on the branch made `make check-tool-pins` pass and
+    `make -n check-fmt` resolve `ruff==0.17.7`. `#875` was closed; the live
+    shared-actions candidate `#893` predates the upstream guard and must be
+    refreshed to consume `0c0b7823`.
+- [x] Aligned `upload-codescene-coverage` to the same `0c0b7823` commit pin
+      as `generate-coverage`, as the CV-005 `coverage.selection-parity` contract
+      requires; `make test-workflow-contracts` now passes.
 
 ## Surprises & discoveries
 
@@ -191,6 +193,15 @@ Budget limits exclude this ExecPlan file.
   full-SHA matcher with Hypothesis tests in
   `cuprum/unittests/test_uses_shared_action.py`; the reusable generic predicate
   can be extracted there.
+- The CV-005 `coverage.selection-parity` contract requires the publisher's
+  `generate-coverage` generator and `upload-codescene-coverage` uploader to
+  share one commit pin. Retiring the revision allowlist bumped only the
+  generator, so `make test-workflow-contracts` failed until the uploader moved
+  to the same `0c0b7823` commit. The uploader's files are byte-identical at the
+  two pins, so the bump changes no upload behaviour.
+- The developers' guide previously said the coverage workflow could keep a
+  different `generate-coverage` pin from its other shared actions, which
+  contradicted that CV-005 rule; the paragraph now names the exception.
 
 ## Decision log
 
@@ -203,8 +214,10 @@ Budget limits exclude this ExecPlan file.
   a generic action-identity predicate so existing callers do not change.
 - 2026-12-23: Retired the Cuprum allowlist only after upstream CI passed and
   the guard was confirmed present on merged `shared-actions` main. Cuprum now
-  pins only `generate-coverage@0c0b7823`, while all other shared-action pins
-  remain untouched so `#893` can exercise the shape-only path.
+  pins only `generate-coverage@0c0b7823`; `upload-codescene-coverage` was moved
+  to the same commit to satisfy the CV-005 selection-parity contract, while all
+  other shared-action pins remain untouched so `#893` can exercise the
+  shape-only path.
 
 ## Verification plan
 
