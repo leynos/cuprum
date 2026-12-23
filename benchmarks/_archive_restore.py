@@ -301,26 +301,31 @@ def _copy_with_metadata(
     except (OSError, ValueError) as exc:
         msg = f"cannot open backup for verification: {source.path}"
         raise _SnapshotVerificationError(msg) from exc
-    with (
-        closing_descriptor(descriptor),
-        open_file_descriptor(descriptor, mode="rb") as stream,
-    ):
-        evidence = _verify_and_copy_snapshot(
-            source,
-            stream,
-            sink,
-            (descriptor, source_stat),
-        )
-        apply_metadata(
-            temporary,
-            sink.fileno(),
-            _RecordedMetadata(
-                mode=evidence.mode,
-                atime_ns=evidence.atime_ns,
-                mtime_ns=evidence.mtime_ns,
-            ),
-        )
-        os.fsync(sink.fileno())
+    with closing_descriptor(descriptor):
+        try:
+            stream = open_file_descriptor(descriptor, mode="rb")
+        except OSError as exc:
+            msg = (
+                f"backup snapshot stream could not be opened for restore: {source.path}"
+            )
+            raise _SnapshotVerificationError(msg) from exc
+        with stream:
+            evidence = _verify_and_copy_snapshot(
+                source,
+                stream,
+                sink,
+                (descriptor, source_stat),
+            )
+            apply_metadata(
+                temporary,
+                sink.fileno(),
+                _RecordedMetadata(
+                    mode=evidence.mode,
+                    atime_ns=evidence.atime_ns,
+                    mtime_ns=evidence.mtime_ns,
+                ),
+            )
+            os.fsync(sink.fileno())
 
 
 def _require_backup_parent(

@@ -228,38 +228,66 @@ def test_missing_snapshot_leaves_destination_unresolved(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A deleted snapshot makes rollback report the destination unresolved."""
+    """A deleted snapshot leaves its destination unresolved and rollback continues."""
     output_dir = _output_dir(tmp_path)
-    existing = _existing_destination(output_dir, b"original")
+    first = _existing_destination(output_dir, b"old-a")
+    second = _existing_destination(output_dir, b"old-b", name="b.json")
 
-    def remove_then_fail(
+    def remove_b_then_fail_c(
         request: InstallRequest,
         source_fd: int,
         destination_fd: int,
     ) -> None:
-        """Delete the snapshot just before failing the second publication."""
-        if request.destination.name == "b.json":
-            _backup_path(output_dir).unlink()
+        """Delete b's snapshot and fail c's publication."""
+        if request.destination.name == "c.json":
+            (staging,) = output_dir.glob(".artefact-*")
+            manifest = json.loads(
+                (staging / "backup" / "manifest.json").read_text(encoding="utf-8")
+            )
+            for backup_name, destination_name in manifest.items():
+                if destination_name == "b.json":
+                    pth.Path(backup_name).unlink()
             msg = "publication failed"
             raise OSError(msg)
         real_install(request, source_fd, destination_fd)
 
-    patch_install(monkeypatch, remove_then_fail)
+    patch_install(monkeypatch, remove_b_then_fail_c)
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
         extract_artefact_archive(
             archive_bytes=_zip_bytes({
-                "a.json": b'{"new": true}',
-                "b.json": b'{"second": true}',
+                "a.json": b"new-a",
+                "b.json": b"new-b",
+                "c.json": b"new-c",
             }),
             output_dir=output_dir,
             limits=_limits(),
         )
 
-    assert existing.read_text(encoding="utf-8") == '{"new": true}', (
+    assert second.read_text(encoding="utf-8") == "new-b", (
         "the destination must be left untouched when its snapshot is missing"
     )
-    assert existing in caught.value.unresolved, "the destination must be unresolved"
+    assert first.read_bytes() == b"old-a", (
+        "rollback must continue to the destination with a verified snapshot"
+    )
+    assert second in caught.value.unresolved, "the destination must be unresolved"
+    assert first not in caught.value.unresolved, (
+        "the restored destination must not be reported unresolved"
+    )
+    unresolved = json.loads(
+        (caught.value.staging_dir / "backup" / "unresolved.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert str(second) in unresolved["unknown"], (
+        "the missing snapshot must be listed under unknown"
+    )
+    assert str(first) not in unresolved["unknown"], (
+        "the restored destination must not be listed under unknown"
+    )
+    assert not list(output_dir.glob(".cuprum-*.restore")), (
+        "the restore temporary must be cleaned up"
+    )
 
 
 def test_snapshot_file_limit_rejects_oversized_destination(
@@ -566,6 +594,52 @@ def test_interrupted_snapshot_copy_cleans_up_partial_backup(
     )
     assert not list(output_dir.glob(".artefact-*")), (
         "the staging directory must be removed after the interrupt"
+    )
+
+
+def test_snapshot_stream_construction_failure_is_recorded_as_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A snapshot whose stream cannot be opened is recorded as unknown."""
+    output_dir = _output_dir(tmp_path)
+    existing = _existing_destination(output_dir, b"original")
+
+    def refuse_stream(descriptor: int, *, mode: str) -> typ.IO[bytes]:
+        """Fail construction of the snapshot's buffered stream."""
+        del descriptor, mode
+        msg = "stream construction failed"
+        raise OSError(msg)
+
+    monkeypatch.setattr(restore_module, "open_file_descriptor", refuse_stream)
+    patch_install(monkeypatch, _fail_on_b)
+
+    with pytest.raises(RollbackIncompleteError) as caught:
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({
+                "a.json": b'{"new": true}',
+                "b.json": b'{"second": true}',
+            }),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert existing.read_bytes() == b'{"new": true}', (
+        "a stream construction failure must leave the destination untouched"
+    )
+    assert existing in caught.value.unresolved, (
+        "the destination must be reported unresolved"
+    )
+    unresolved = json.loads(
+        (caught.value.staging_dir / "backup" / "unresolved.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert str(existing) in unresolved["unknown"], (
+        "the unopenable snapshot must be recorded as unknown in the manifest"
+    )
+    assert not list(output_dir.glob(".cuprum-*.restore")), (
+        "the restore temporary must be cleaned up"
     )
 
 

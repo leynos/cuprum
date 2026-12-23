@@ -91,7 +91,9 @@ files are excluded from every count.
   coverage, capture-growth/interruption tests, and the file-count tolerance;
   repairs implemented and focused tests passed. Local CodeScene flagged Low
   Cohesion in the expanded snapshot test module, repaired by extracting shared
-  fixture helpers; `cs delta origin/main` is clean.
+  fixture helpers; `cs delta origin/main` is clean. A follow-up assessment
+  found that stream construction failures and the missing-snapshot manifest
+  evidence were incomplete; both are repaired (see D7).
 
 ## Surprises & discoveries
 
@@ -128,7 +130,7 @@ files are excluded from every count.
   read of the retained snapshot could change the restored atime and that a read
   `OSError` bypassed the unknown classification. Date/Author: 2026-12-23,
   implementation agent.
-- D5. Decision: accept the file-count tolerance breach (27 non-ExecPlan files
+- D5. Decision: accept the file-count tolerance breach (28 non-ExecPlan files
   versus the plan's limit of 20). Rationale: the change replaces the backup
   implementation across its private preparation, state, restoration, cleanup,
   and test modules; each touched file supports the issue's accepted scope, and
@@ -141,6 +143,14 @@ files are excluded from every count.
   snapshot tests remain on the Linux extension lane and the ordinary POSIX
   suite. Date/Author: 2026-12-23, implementation agent.
 
+- D7. Decision: convert `open_file_descriptor` `OSError` during restore into
+  `_SnapshotVerificationError` and extend the missing-snapshot test with
+  manifest and continued-rollback assertions. Rationale: CodeRabbit's follow-up
+  assessment of `execplan-855-a092-1` found that stream construction bypassed
+  unknown classification and that missing-snapshot evidence did not check
+  `unresolved.json` or another destination. Date/Author: 2026-12-23,
+  implementation agent.
+
 ## Outcomes & retrospective
 
 Bounded independent snapshots replace hard links, restore verification hashes
@@ -149,8 +159,9 @@ recorded in failed and unknown state. CodeRabbit's ExecPlan and issue
 assessments were repaired: snapshot read failures are classified as failed and
 unknown, restored metadata comes from recorded evidence, and regressions cover
 capture growth, interrupted copies, unreadable snapshots, recorded metadata,
-and rollback continuation after an unverifiable destination. Delivery remains
-for EP-M5.
+and rollback continuation after an unverifiable destination. Follow-up
+assessment findings on stream construction and missing-snapshot manifest
+evidence were also repaired. Delivery remains for EP-M5.
 
 ## Context and orientation
 
