@@ -9241,12 +9241,13 @@ bump of the workflows needs no edit there. The shared predicate is
 `uses_shared_action(uses, name)` in `tests/helpers/ci_shared_actions.py`; the
 action constants (`SETUP_RUST`, `GENERATE_COVERAGE`, `INSTALL_ACTION`) are bare
 action names, and `cuprum/unittests/test_uses_shared_action.py` holds its
-accept and reject cases and property tests. The coverage action is the
-exception to the shape-only rule: its pin must also appear in
-`GENERATE_COVERAGE_GUARDED_REVISIONS`, because a revision before the guard can
-publish a pull request's baseline. Append each reviewed bump to that list. It
-also refuses any other route that fetches or builds makeutil, and any job-level
-copy of a pin.
+accept and reject cases and property tests. The coverage action is covered by
+the same shape-only rule: the guarantee that a pull request never publishes a
+baseline, including under `publish-baseline: always`, is owned and tested in
+`leynos/shared-actions` where the save decision lives, and
+`tests/test_ci_ratchet_publication.py` keeps only the caller-side contract. The
+makeutil contract also refuses any other route that fetches or builds makeutil,
+and any job-level copy of a pin.
 
 For local test runs, put `makeutil` on `PATH` before running `make test`:
 download `makeutil-x86_64-unknown-linux-musl` (or the `aarch64` build) from the
@@ -10237,8 +10238,13 @@ manual chore.
 Contract tests may still verify the *shape* of a reusable-workflow caller. Each
 call into `leynos/shared-actions` must use an immutable, lowercase 40-character
 commit SHA. Tests must not prescribe a particular SHA value: Dependabot owns
-revision updates. The same shape rule covers third-party actions pinned in
-workflow steps, such as `actions/upload-artifact`: a contract test asserts the
+revision updates. A behaviour that a caller relies on from a shared action is
+guaranteed and tested in `leynos/shared-actions`, where the code lives; Cuprum
+keeps no revision allowlist. For example, the coverage action's save decision
+excludes pull-request events, and the regression tests for that live upstream,
+before Cuprum retires any local revision gate. The same shape rule covers
+third-party actions pinned in workflow steps, such as
+`actions/upload-artifact`: a contract test asserts the
 `actions/<name>@<40 lowercase hex>` form rather than a literal revision, so a
 Dependabot bump does not fail the suite. Calls do not have to share one
 revision; a workflow may pin an action to the commit that provides the

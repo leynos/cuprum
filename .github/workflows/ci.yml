@@ -1751,7 +1751,7 @@ jobs:
       # treats changes within one percentage point as measurement noise.
       #
       - name: Generate coverage
-        uses: leynos/shared-actions/.github/actions/generate-coverage@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/generate-coverage@0c0b782314c1d5a9f610c874cb169135d80dcc9b
         env:
           # The same warnings posture and the same core budget the
           # uninstrumented run used.
