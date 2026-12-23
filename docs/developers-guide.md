@@ -9304,9 +9304,12 @@ floating host tools. `RUFF` expands to
 `RUFF_VERSION` is a lazy `?=` default resolved through the host interpreter
 already selected for the environment guard (`scripts/read_tool_pin.py`,
 standard library only), which reads the exact `ruff==` requirement from the
-`pyproject.toml` dev group. No uv invocation or environment sync happens during
-Make expansion, a target that does not expand `$(RUFF)` never performs the
-lookup, and a command-line `RUFF_VERSION` override bypasses it. If the manifest
+`pyproject.toml` dev group. That host interpreter must be Python 3.11 or later
+because the reader uses `tomllib`; an older interpreter fails with a diagnostic
+naming the required version and the `UV_GUARD_PYTHON` override rather than a
+bare import error. No uv invocation or environment sync happens during Make
+expansion, a target that does not expand `$(RUFF)` never performs the lookup,
+and a command-line `RUFF_VERSION` override bypasses it. If the manifest
 declaration is missing or malformed, Make fails with the reader's diagnostic
 before invoking Ruff. `TY_VERSION` remains a Makefile default of `0.0.74`; the
 workflow-level `TY_VERSION: '0.0.74'` environment value in
