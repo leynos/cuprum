@@ -24,7 +24,6 @@ import contextlib
 import signal as signal_module
 import typing as typ
 
-from cuprum._process_owner_seams import _OutputTransportOwner
 from cuprum._supervisor_errors import (
     _SUPERVISED_CLEANUP_ALLOWANCE_S as _SUPERVISED_CLEANUP_ALLOWANCE_S,
 )
@@ -32,9 +31,8 @@ from cuprum._supervisor_errors import (
     _SupervisedStatusMissingError as _SupervisedStatusMissingError,
 )
 from cuprum._supervisor_pipes import (
-    _close_stream_transports,
-    _feed_stdin,
-    _read_stream,
+    _close_output_transports,
+    _communicate_pipes,
 )
 from cuprum._supervisor_record import _CleanupSettlement, _SupervisorRecord
 from cuprum._supervisor_signal_routing import _route_supervisor_signal
@@ -170,10 +168,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
 
         The ``wait4`` owner closes its own; the asyncio streams are asked.
         """
-        if isinstance(self._delegate, _OutputTransportOwner):
-            self._delegate.close_output_transports()
-            return
-        _close_stream_transports(self._delegate.stdout, self._delegate.stderr)
+        _close_output_transports(self._delegate)
 
     def start_cleanup(self) -> None:
         """Ensure the supervisor's cleanup settlement task is running.
@@ -224,30 +219,13 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         tuple[bytes, bytes]
             The captured stdout and stderr.
 
-        Raises
-        ------
-        ValueError
-            If *input* is given while stdin is not a pipe.
+        Supplying input without a stdin pipe raises ValueError.
         """
-        if input is not None and self.stdin is None:
-            msg = "stdin is not a pipe"
-            raise ValueError(msg)
-        stdout_task = asyncio.create_task(_read_stream(self.stdout))
-        stderr_task = asyncio.create_task(_read_stream(self.stderr))
-        try:
-            if self.stdin is not None:
-                await _feed_stdin(self.stdin, input)
-            stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
-        finally:
-            tasks = (stdout_task, stderr_task)
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            # Retrieve both outcomes so a pending reader is joined even when
-            # the other one raised; the original error still propagates.
-            await asyncio.gather(*tasks, return_exceptions=True)
+        stdout, stderr = await _communicate_pipes(
+            self.stdin, self.stdout, self.stderr, input
+        )
         await self.wait()
-        return typ.cast("bytes", stdout), typ.cast("bytes", stderr)
+        return stdout, stderr
 
     async def _read_final(self) -> _Final | None:
         """Read records until the final cleanup record or end of stream.

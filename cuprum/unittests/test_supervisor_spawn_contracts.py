@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from cuprum import _supervisor_signals
-from cuprum._supervisor_spawn import _spawn_request_payload
+from cuprum._supervisor_spawn_request import _spawn_request_payload
 from cuprum.unittests._supervisor_review_support import (
     _posix_only,
     _spawn_config,
@@ -112,9 +112,20 @@ def test_an_oversized_spawn_request_is_refused(
 ) -> None:
     """The host refuses a request past the protocol's size limit."""
     monkeypatch.setattr(
-        "cuprum._supervisor_spawn._MAX_SPAWN_REQUEST_BYTES",
+        "cuprum._supervisor_spawn_request._MAX_SPAWN_REQUEST_BYTES",
         8,
     )
 
     with pytest.raises(ValueError, match="exceeds"):
-        _spawn_request_payload(_spawn_config())
+        _spawn_request_payload(_spawn_config(), inherited_environment={})
+
+
+def test_the_inherited_environment_counts_towards_the_payload_limit() -> None:
+    """Resolving inheritance must not bypass the existing transport bound."""
+    from cuprum._supervisor_protocol import _MAX_SPAWN_REQUEST_BYTES
+
+    with pytest.raises(ValueError, match="spawn request exceeds"):
+        _spawn_request_payload(
+            _spawn_config(),
+            inherited_environment={"LARGE": "x" * _MAX_SPAWN_REQUEST_BYTES},
+        )

@@ -26,6 +26,8 @@ def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
 
     Raises
     ------
+    ValueError
+        If the command arguments cannot be passed to the operating system.
     RuntimeError
         If supervision fails for any other reason.
     """
@@ -36,6 +38,8 @@ def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
             failure.errno,
             failure.diagnostic,
         )
+    if failure.stage == "spawn_input":
+        raise ValueError(failure.diagnostic)
     if failure.stage == "spawn" and failure.errno is not None:
         filename = failure.filename
         if filename is None:

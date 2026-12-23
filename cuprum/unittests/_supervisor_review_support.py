@@ -10,7 +10,7 @@ import typing as typ
 import pytest
 
 from cuprum._supervisor_process import _SupervisedStatusMissingError
-from cuprum._supervisor_spawn import _SupervisedSpawnConfig
+from cuprum._supervisor_spawn_request import _SupervisedSpawnConfig
 from cuprum.unittests._supervisor_review_readers import (
     _COMMAND_PID,
     _ChattyChannelReader,

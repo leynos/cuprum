@@ -1,5 +1,47 @@
 """The process-tree fixture transfers worker ownership before publishing readiness."""
 
+from __future__ import annotations
+
+import errno
+import os
+import signal
+import typing as typ
+
+import pytest
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+def require_tree_capability(environment: cabc.Mapping[str, str]) -> None:
+    """Prove retained worker cleanup is available before starting its tree."""
+    reason: str | None = None
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        reason = "Python lacks the pidfd APIs"
+    else:
+        try:
+            descriptor = os.pidfd_open(os.getpid())
+            try:
+                signal.pidfd_send_signal(descriptor, 0)
+            finally:
+                os.close(descriptor)
+        except OSError as error:
+            if error.errno not in {
+                errno.ENOSYS,
+                errno.EPERM,
+                errno.EACCES,
+                errno.EINVAL,
+            }:
+                raise
+            reason = f"pidfd operation unavailable (errno={error.errno}): {error}"
+    if reason is None:
+        return
+    message = f"supervised tree fixture requires retained pidfd cleanup: {reason}"
+    if environment.get("CI") or environment.get("GITHUB_ACTIONS"):
+        pytest.fail(message)
+    pytest.skip(message)
+
+
 _TREE_SOURCE = """
 import os, signal, socket, sys, time
 

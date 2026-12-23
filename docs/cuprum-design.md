@@ -3151,16 +3151,21 @@ channel.
 creates an `AF_UNIX` socket pair, and starts `cuprum/_supervise.py` with both
 descriptors. `cuprum/_supervise.py` is a shim that registers a stub `cuprum`
 package and imports `cuprum/_supervisor_runtime.py`, so the supervisor loads
-two stdlib-only modules rather than the whole library.
+only its standard-library-based helpers. Startup validation lives in
+`_supervisor_startup.py` and the command lifetime in
+`_supervisor_supervision.py`. The host's `_supervisor_spawn_request.py` encodes
+the environment before that isolated interpreter starts. This keeps its locale
+initialization separate from the command's inherited values.
 `cuprum/_supervisor_protocol.py` owns the framed records both sides share;
 `cuprum/_supervisor_channel.py` owns the host's incremental reader and the
 terminate request; `cuprum/_supervisor_pipes.py` owns the host-side stdio
-helpers; `cuprum/_supervisor_process.py` wraps the supervisor as an
-`asyncio.subprocess.Process` and performs the teardown request and allowance;
-`cuprum/_supervisor_failures.py` maps a failure record to the host's exception;
-`cuprum/_supervisor_cleanup.py` owns the subtree scan, signalling, and reaping
-primitives; and `cuprum/_supervisor_cleanup_round.py` owns the round loop,
-deadline, and escalation decisions built on them.
+operations. `cuprum/_supervisor_process.py` presents the
+`asyncio.subprocess.Process` interface and delegates signal delivery to
+`cuprum/_supervisor_signal_routing.py`. `cuprum/_supervisor_failures.py` maps a
+failure record to the host's exception; `cuprum/_supervisor_cleanup.py` owns
+the subtree scan, signalling, and reaping primitives; and
+`cuprum/_supervisor_cleanup_round.py` owns the round loop, deadline, and
+escalation decisions built on them.
 
 Cleanup signals only the supervisor's live direct children, read fresh each
 round from the kernel's per-task `children` lists

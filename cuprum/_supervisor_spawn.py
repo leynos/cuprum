@@ -17,12 +17,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
-import json
 import logging
 import os
 import socket
 import sys
-import time
 import typing as typ
 from pathlib import Path
 
@@ -33,21 +31,19 @@ from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_handshake import _read_started
 from cuprum._supervisor_protocol import (
-    _MAX_SPAWN_REQUEST_BYTES,
-    _PROTOCOL_VERSION,
     _Failure,
 )
 from cuprum._supervisor_reclaim import (
     _reclaim_and_report,
     _ReclaimContext,
 )
+from cuprum._supervisor_spawn_request import (
+    _spawn_request_payload,
+    _SupervisedSpawnConfig,
+)
 from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
-    from cuprum._constants import PipeStream
-    from cuprum._pipeline_types import _StageObservation
     from cuprum._supervisor_process import _SupervisedProcess
 
 # The supervisor is a fresh interpreter that imports two small stdlib-only
@@ -57,58 +53,6 @@ if typ.TYPE_CHECKING:
 _FAILURE_GRACE_S = 2.0
 _LOGGER = logging.getLogger(__name__)
 _NON_BLOCKING = False
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _SupervisedSpawnConfig:
-    """Everything the supervisor needs to reproduce an ordinary spawn."""
-
-    argv: tuple[str, ...]
-    stdin: int | None
-    stdout: int | None
-    stderr: int | None
-    pipes: frozenset[PipeStream]
-    env: cabc.Mapping[str, str] | None
-    cwd: str | None
-    grace: float
-    deadline: float | None = None
-    clock: cabc.Callable[[], float] = time.monotonic
-    configured_timeout: float | None = None
-    observation: _StageObservation | None = None
-
-
-def _spawn_request_payload(config: _SupervisedSpawnConfig) -> bytes:
-    """Encode the unframed spawn request written into the supervisor's memfd.
-
-    Returns
-    -------
-    bytes
-        The JSON payload the supervisor decodes.
-
-    Raises
-    ------
-    ValueError
-        If the encoded request exceeds the protocol's request-size limit.
-    """
-    payload = json.dumps(
-        {
-            "version": _PROTOCOL_VERSION,
-            "argv": list(config.argv),
-            "env": (
-                None
-                if config.env is None
-                else [list(item) for item in config.env.items()]
-            ),
-            "cwd": config.cwd,
-            "grace": config.grace,
-        },
-        ensure_ascii=True,
-        separators=(",", ":"),
-    ).encode("ascii")
-    if len(payload) > _MAX_SPAWN_REQUEST_BYTES:
-        msg = f"the supervised spawn request exceeds {_MAX_SPAWN_REQUEST_BYTES} bytes"
-        raise ValueError(msg)
-    return payload
 
 
 def _write_all(descriptor: int, data: bytes) -> None:
@@ -210,7 +154,10 @@ async def _spawn_attached_supervisor(
         The started supervisor.
     """
     try:
-        _write_all(descriptor_fd, _spawn_request_payload(config))
+        _write_all(
+            descriptor_fd,
+            _spawn_request_payload(config, inherited_environment=os.environ),
+        )
         os.lseek(descriptor_fd, 0, os.SEEK_SET)
         return await spawn_direct_process(
             DirectProcessConfig(

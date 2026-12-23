@@ -24,7 +24,7 @@ from cuprum._supervisor_protocol import (
     _ProtocolError,
     decode_spawn_request,
 )
-from cuprum._supervisor_spawn import (
+from cuprum._supervisor_spawn_request import (
     _spawn_request_payload,
     _SupervisedSpawnConfig,
 )
@@ -157,7 +157,9 @@ def test_a_negative_spawn_grace_decodes_to_zero(grace: float) -> None:
         grace=grace,
     )
 
-    request = decode_spawn_request(_spawn_request_payload(config))
+    request = decode_spawn_request(
+        _spawn_request_payload(config, inherited_environment={})
+    )
 
     assert request.grace == max(0.0, grace), (
         f"the spawn grace must clamp at zero; got {request.grace!r} for {grace!r}"

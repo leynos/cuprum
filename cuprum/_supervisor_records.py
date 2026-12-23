@@ -24,6 +24,7 @@ _PRE_COMMAND_FAILURE_STAGES = frozenset({
     "descriptor",
     "proc",
     "signals",
+    "spawn_input",
     "spawn",
 })
 

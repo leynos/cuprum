@@ -21,7 +21,7 @@ from cuprum._supervisor_protocol import (
     decode_spawn_request,
     encode_frame,
 )
-from cuprum._supervisor_spawn import (
+from cuprum._supervisor_spawn_request import (
     _spawn_request_payload,
     _SupervisedSpawnConfig,
 )
@@ -108,7 +108,9 @@ def test_a_frame_at_exactly_the_limit_is_accepted() -> None:
 
 def test_the_spawn_request_round_trips() -> None:
     """The memfd payload decodes to the config the host wrote."""
-    request = decode_spawn_request(_spawn_request_payload(_config()))
+    request = decode_spawn_request(
+        _spawn_request_payload(_config(), inherited_environment={})
+    )
 
     assert request == _SpawnRequest(
         argv=("/bin/echo", "hello"),
@@ -118,8 +120,11 @@ def test_the_spawn_request_round_trips() -> None:
     ), f"the spawn request must round-trip; got {request!r}"
 
 
-def test_the_spawn_request_preserves_an_inherited_environment() -> None:
-    """A missing environment stays distinguishable from an empty one."""
+@pytest.mark.parametrize("inherited", [{}, {"LC_CTYPE": "C", "OPAQUE": "\udcff"}])
+def test_the_spawn_request_preserves_an_inherited_environment(
+    inherited: dict[str, str],
+) -> None:
+    """The host supplies inherited values without consulting the supervisor."""
     config = _SupervisedSpawnConfig(
         argv=("/bin/true",),
         stdin=None,
@@ -131,9 +136,11 @@ def test_the_spawn_request_preserves_an_inherited_environment() -> None:
         grace=0.0,
     )
 
-    request = decode_spawn_request(_spawn_request_payload(config))
+    request = decode_spawn_request(
+        _spawn_request_payload(config, inherited_environment=inherited)
+    )
 
-    assert request.env is None, "an inherited environment must decode as None"
+    assert request.env == tuple(inherited.items()), "the host values must survive"
     assert request.cwd is None, "an inherited working directory must decode as None"
 
 

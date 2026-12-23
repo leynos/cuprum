@@ -73,6 +73,16 @@ class _CollectionTimeout:
     expiry: _CollectionExpiry
     policy: _ReconcilePolicy
 
+    @classmethod
+    def classify(
+        cls, exc: TimeoutError, execution: _SubprocessExecution
+    ) -> _CollectionTimeout:
+        """Choose the join policy and preserve only a collection's own expiry."""
+        preserve = isinstance(exc, _CollectionExpiredError) and exc.preserve
+        return cls(
+            exc, _CollectionExpiry(preserve=preserve), _reconcile_policy(execution)
+        )
+
 
 async def _reconcile_supervised_expiry(
     ctx: _CollectionContext,
