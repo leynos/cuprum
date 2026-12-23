@@ -179,6 +179,10 @@ candidate, and the guide states the beta4 default in prose.
   illustrative script with `PYTHONSAFEPATH=1`, documented against
   [`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425); rerun
   focused examples under CPython 3.15 and system CPython 3.12.
+- [x] Document the CmdMox development dependency, development-interpreter
+  requirement, `PYTHONSAFEPATH=1` removal gate, cwd limitation, and post-beta4
+  requalification step in `docs/developers-guide.md` for the CodeRabbit
+  developer-documentation pre-merge finding.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -395,6 +399,11 @@ prerequisite state in `Outcomes & retrospective` and the PR.
   setting is a documented, temporary mitigation for
   [`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425), not a
   change to CmdMox or executable validation.
+- Record the CmdMox development-only dependency, development-interpreter
+  requirement, `PYTHONSAFEPATH=1` removal gate, cwd limitation, and post-beta4
+  requalification step in `docs/developers-guide.md`, so the maintainer-facing
+  tooling contract matches the users' guide and the CodeRabbit
+  developer-documentation pre-merge check.
 
 ## Outcomes & retrospective
 
