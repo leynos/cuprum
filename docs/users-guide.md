@@ -1831,7 +1831,12 @@ implicitly composes commands with `|`, Cuprum's native
 string. The examples use POSIX shell fixtures and descriptor redirection; on
 Windows, replace shell fixtures with Python child programs, and note that
 `StdioTarget.path()` and `StdioTarget.fd()` are unavailable while `pipe()` and
-`inherit()` remain portable.
+`inherit()` remain portable. For a held child whose stdout and stderr may both
+fill, follow the concurrent observation guidance in
+[Consume output from a running child as bytes](#consume-output-from-a-running-child-as-bytes);
+the beta4 concurrent drain helper tracked by
+[#830](https://github.com/leynos/cuprum/issues/830) removes the sequential-read
+deadlock hazard.
 
 #### Environment and working directory
 
