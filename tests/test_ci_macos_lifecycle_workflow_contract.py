@@ -24,6 +24,9 @@ from tests.helpers.ci_workflows import (
 from tests.helpers.macos_lifecycle import TARGETS
 from tests.helpers.workflow_shell import script_runs_command
 
+if typ.TYPE_CHECKING:
+    from tests.helpers.workflow_types import Step
+
 WORKFLOW = "macos-lifecycle.yml"
 LIFECYCLE_JOB = "lifecycle"
 CHECKOUT_ACTION = "actions/checkout"
@@ -105,7 +108,7 @@ def _pull_request_paths() -> set[str]:
     return {str(path) for path in paths}
 
 
-def _step_using(action: str) -> dict[str, object]:
+def _step_using(action: str) -> Step:
     """Return the single lifecycle step pinning ``action`` to a full SHA."""
     matches = [
         step

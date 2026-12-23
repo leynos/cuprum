@@ -164,6 +164,13 @@ Budget limits exclude this ExecPlan file.
 - [ ] EP-M4: Exercise `#669`, `#875`, and `#880` separately, run repository
       gates, create the draft PR, run CodeRabbit review, and merge.
 
+      Local diff exercises: `#669` applied cleanly on top of this branch and
+      the focused wheel/macOS/telemetry suite passed (54 passed); `#880`'s
+      manifest and lock files overlaid on the branch made `make check-tool-pins`
+      pass and `make -n check-fmt` resolve `ruff==0.17.7`. `#875` was closed;
+      the live shared-actions candidate `#893` predates the upstream guard and
+      must be refreshed to consume `0c0b7823`.
+
 ## Surprises & discoveries
 
 - Upstream `leynos/shared-actions` main and the `#875` candidate

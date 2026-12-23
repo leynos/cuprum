@@ -171,9 +171,8 @@ def test_the_reader_script_does_not_import_uv_or_third_party_packages() -> None:
     """The lookup must remain standard-library only during Make expansion."""
     source = (repo_root() / "scripts" / "read_tool_pin.py").read_text(encoding="utf-8")
 
-    assert "import uv" not in source and "from uv" not in source, (
-        "the Make-time pin reader must not depend on uv"
-    )
+    assert "import uv" not in source, "the Make-time pin reader must not depend on uv"
+    assert "from uv" not in source, "the Make-time pin reader must not depend on uv"
     assert "subprocess" not in source, (
         "the Make-time pin reader must not launch another process"
     )
