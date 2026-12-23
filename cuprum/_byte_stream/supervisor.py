@@ -232,7 +232,7 @@ def _task_failure(task: asyncio.Task[None]) -> BaseException | None:
 
 
 @contextlib.asynccontextmanager
-async def _contained(stream: EchoStream) -> cabc.AsyncIterator[None]:
+async def _contained(stream: EchoStream) -> cabc.AsyncGenerator[None, None]:
     """Turn a loop-escaping ``BaseException`` into a worker failure.
 
     ``SystemExit`` and ``KeyboardInterrupt`` raised by a consumer do not become

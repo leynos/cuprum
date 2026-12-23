@@ -424,17 +424,17 @@ anything to stdout: the child blocks on a full pipe, so stdout never reaches
 end-of-stream, and `wait()` is never reached. The failure is a silent hang, not
 an error. `RunningBytesCommand.drain()` is new and is now the example.
 
-The change is additive for existing signatures: every `start_bytes()` signature
-and `wait()` is unchanged, and a sequential read is still correct only when the
-first stream read is the one that can produce output; reading a silent stream
-to end-of-stream first can block even when only the other stream produces
-output. Use `drain()` otherwise. One reader rule is new: overlapping reads of
-the same `ByteStreamReader` from two tasks used to split the chunks between
-them and now raise `StreamClaimedError`. Callers that read one reader from two
-tasks must serialize those reads, or hand whole-stream consumption to
-`drain()`, and handle `StreamClaimedError`. For a protocol that uses both
-streams, replace the two loops with `drain()`. The old shape, which must not be
-copied:
+The signatures of `start_bytes()` and `wait()` are unchanged. Read sequentially
+only when the protocol guarantees that the unread stream cannot block the child
+before the first reader reaches EOF. For example, a child may close stdout
+without writing to it before it writes stderr. Otherwise use `drain()`.
+
+One reader rule is new. Overlapping reads of the same `ByteStreamReader` from
+two tasks used to split the chunks between them and now raise
+`StreamClaimedError`. Callers that read one reader from two tasks must
+serialize those reads, or hand whole-stream consumption to `drain()`, and handle
+`StreamClaimedError`. For a protocol that uses both streams, replace the two
+loops with `drain()`. The old shape, which must not be copied:
 
 - `migration-live-byte-sequential`:
   the pre-change read order is shown to be replaced, so executing it would hang
