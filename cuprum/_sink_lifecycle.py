@@ -64,6 +64,34 @@ def _close_inline(bracket: _SinkBracket, outcome: sinks.SessionOutcome) -> None:
 
 
 @dc.dataclass(slots=True)
+class _SessionRoutes:
+    """Keep opening-time bindings independent of terminal session transfer."""
+
+    bindings: tuple[tuple[object, typ.IO[str]], ...] | None = None
+
+    def bind(self, worker: _DeliveryWorker, opened: _OpenedSession) -> None:
+        """Preserve destination identity even when both streams share a sink."""
+        _, destinations = opened
+        self.bindings = tuple(
+            (source, typ.cast("typ.IO[str]", destinations[stream]))
+            for stream, source in worker.destinations.items()
+        )
+
+    def resolve(
+        self, fallback: typ.IO[str], session: sinks.OutputSession | None
+    ) -> typ.IO[str]:
+        """Use pinned bounded routes or the inline session's current log."""
+        if self.bindings is not None:
+            return next(
+                (target for source, target in self.bindings if source is fallback),
+                fallback,
+            )
+        if session is None or getattr(session, "redirects_echo", True) is False:
+            return fallback
+        return session.log
+
+
+@dc.dataclass(slots=True)
 class _SinkBracket:
     """The take-once owner of one run's presentation-sink session.
 
@@ -82,9 +110,7 @@ class _SinkBracket:
 
     session: sinks.OutputSession | None
     opening: _BoundedOpening | None = dc.field(default=None, init=False)
-    routes: tuple[tuple[object, typ.IO[str]], ...] | None = dc.field(
-        default=None, init=False
-    )
+    _routes: _SessionRoutes = dc.field(default_factory=_SessionRoutes, init=False)
     _worker: _DeliveryWorker | None = dc.field(default=None, init=False, repr=False)
     delivery: BoundedDelivery | None = None
     writer_lock: threading.Lock = dc.field(
@@ -196,10 +222,7 @@ class _SinkBracket:
         self.session, destinations = opened
         self.opening = None
         self._closer = _SinkBracket.close_bounded
-        self.routes = tuple(
-            (source, typ.cast("typ.IO[str]", destinations[stream]))
-            for stream, source in worker.destinations.items()
-        )
+        self._routes.bind(worker, opened)
         worker.adopt_opening(destinations if self.session is not None else None)
 
     def resolve_destination(self, fallback: typ.IO[str]) -> typ.IO[str]:
@@ -220,15 +243,7 @@ class _SinkBracket:
         typ.IO[str]
             The session's log destination, or *fallback*.
         """
-        if self.routes is not None:
-            return next(
-                (target for source, target in self.routes if source is fallback),
-                fallback,
-            )
-        session = self.session
-        if session is None or getattr(session, "redirects_echo", True) is False:
-            return fallback
-        return session.log
+        return self._routes.resolve(fallback, self.session)
 
     def close(self, *, outcome: sinks.SessionOutcome) -> None:
         """Finalize the owned session, recording *outcome* on the way out.

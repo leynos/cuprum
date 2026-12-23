@@ -3,7 +3,9 @@
 The delivery pool needs positive evidence before releasing a registered
 worker's slot. Thread.start can leave its own pending registration behind
 on KeyboardInterrupt. Limit recovery to the exact attempt and an interruption
-strictly before the native launcher lookup. Unknown layouts retain ownership.
+strictly before the native launcher lookup. Recovery deletes only that
+thread from threading._limbo under threading._active_limbo_lock.
+Unknown layouts retain ownership.
 """
 
 from __future__ import annotations

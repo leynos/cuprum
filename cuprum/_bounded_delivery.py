@@ -20,6 +20,7 @@ import typing as typ
 from cuprum._delivery_admission import (
     _DELIVERY_POOL,
     _DeliveryCapacityError,
+    _WorkerLease,
 )
 from cuprum._delivery_options import BoundedDelivery
 from cuprum._delivery_payload import (
@@ -65,9 +66,6 @@ class _DeliveryResources:
     settlement: cabc.Callable[[], _DeliverySettlement] = _DeliverySettlement
 
 
-_DEFAULT_RESOURCES = _DeliveryResources(_DELIVERY_POOL)
-
-
 @dc.dataclass(slots=True, init=False)
 class _DeliveryWorker:
     """Serialize admission and operations for one run-owned daemon.
@@ -82,11 +80,9 @@ class _DeliveryWorker:
     _queue: _DeliveryQueue
     _report: _DeliveryReport
     _condition: threading.Condition
-    _thread: threading.Thread | None
-    _pool: _WorkerPool
+    _lease: _WorkerLease
     _writer: _DeliveryWriter
-    _budget: _DeliverySettlement
-    _settlement: _DeliverySettlement | None
+    _settlement: _DeliverySettlement
     _opening_pending: bool
     _startup: cabc.Callable[[], bool] | None
 
@@ -95,10 +91,12 @@ class _DeliveryWorker:
         destinations: cabc.Mapping[EchoStream, _DeliveryDestination],
         max_queued_bytes: int,
         *,
-        resources: _DeliveryResources = _DEFAULT_RESOURCES,
+        resources: _DeliveryResources | None = None,
         startup: cabc.Callable[[], bool] | None = None,
     ) -> None:
         """Prepare the routes without reserving or starting a thread."""
+        if resources is None:
+            resources = _DeliveryResources(_DELIVERY_POOL)
         self.max_queued_bytes = max_queued_bytes
         self._report = _DeliveryReport()
         self._queue = resources.queue(max_queued_bytes, self._report)
@@ -109,12 +107,10 @@ class _DeliveryWorker:
             self._condition,
             resources.operation_lock or threading.Lock(),
         )
-        self._budget = resources.settlement()
-        self._settlement = None
+        self._settlement = resources.settlement()
         self._opening_pending = startup is not None
         self._startup = startup
-        self._pool = resources.pool
-        self._thread = None
+        self._lease = _WorkerLease(resources.pool)
 
     @property
     def destinations(self) -> dict[EchoStream, _DeliveryDestination]:
@@ -129,26 +125,26 @@ class _DeliveryWorker:
             self._opening_pending = False
             if routes is not None:
                 self._writer.destinations = routes
-                self._settlement = self._budget
+                self._settlement.adopt_session()
 
     def begin_drain(self, grace: float) -> tuple[futures.Future[None] | None, float]:
         """Stop admission and hand the asynchronous waiter its remaining time."""
         with self._condition:
             self._queue.closing = True
             self._condition.notify_all()
-            completion = self._budget.completion if self._thread is not None else None
-        return completion, self._budget.start_or_consume(grace)
+            completion = self._settlement.completion if self.has_worker else None
+        return completion, self._settlement.start_or_consume(grace)
 
     @property
     def has_worker(self) -> bool:
         """Distinguish queue refusal from missing worker capacity."""
-        return self._thread is not None
+        return self._lease.thread is not None
 
     def start(self) -> None:
         """Admit the worker before opening or retaining queued work."""
         with self._condition:
-            if self._thread is None and not self._queue.closing:
-                self._thread = self._pool.start(self._run, usage=self._queue.usage)
+            if not self._queue.closing:
+                self._lease.start_once(self._run, self._queue.usage)
 
     @property
     def queued_bytes(self) -> int:
@@ -196,17 +192,18 @@ class _DeliveryWorker:
 
     def require_settlement(self) -> _DeliverySettlement:
         """Require a session owner before scheduling its finalizer."""
-        if self._settlement is None:
+        if not self._settlement.owns_session:
             msg = "bounded session has no settlement owner"
             raise RuntimeError(msg)
         return self._settlement
 
     def require_thread(self) -> threading.Thread:
         """Require a started thread for the synchronous drain join."""
-        if self._thread is None:
+        owner = self._lease.thread
+        if owner is None:
             msg = "delivery worker has not started"
             raise RuntimeError(msg)
-        return self._thread
+        return owner
 
     def close(self, grace: float = _DELIVERY_DRAIN_GRACE_S) -> _DeliveryCloseResult:
         """Drain for at most *grace*, then abandon a still-blocked daemon."""
@@ -215,21 +212,11 @@ class _DeliveryWorker:
                 return self._report.result
             self._queue.closing = True
             self._condition.notify_all()
-        if self._thread is not None:
-            self._wait_drain(grace)
+        if self.has_worker:
+            self._settlement.wait_drain(self.require_thread(), grace)
         with self._condition:
-            opening = self._thread is not None and self._opening_pending
+            opening = self.has_worker and self._opening_pending
             return self._writer.settle_locked(opening=opening)
-
-    def _wait_drain(self, grace: float) -> None:
-        """Share the drain allowance with any outstanding session close."""
-        remaining = self._budget.start_or_consume(grace)
-        if not remaining:
-            return
-        if self._settlement is None:
-            self.require_thread().join(remaining)
-        else:
-            self._settlement.drained.wait(remaining)
 
     def take_close_result(self) -> _DeliveryCloseResult | None:
         """Return close diagnostics once, after close has completed."""
@@ -241,7 +228,7 @@ class _DeliveryWorker:
         # start holds the condition through publication. A launcher that raised
         # after launch must leave neither an orphan nor a second startup owner.
         with self._condition:
-            if self._thread is not threading.current_thread():
+            if not self._lease.owns_current_thread():
                 return
         try:
             if self._startup is None or self._startup():
@@ -251,5 +238,5 @@ class _DeliveryWorker:
             with self._condition:
                 self._opening_pending = False
             self._startup = None
-            self._budget.finish_drain(owns_session=self._settlement is not None)
+            self._settlement.finish_drain()
             self._report.warn_on_exit(abandoned=self._queue.usage.abandoned)

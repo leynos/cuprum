@@ -135,6 +135,23 @@ class _WorkerPool:
             self._launches.add(state)
 
 
+@dc.dataclass(slots=True)
+class _WorkerLease:
+    """Publish a single pool-charged owner under the delivery condition."""
+
+    pool: _WorkerPool
+    thread: threading.Thread | None = dc.field(default=None, init=False)
+
+    def start_once(self, target: cabc.Callable[[], None], usage: _WorkerUsage) -> None:
+        """Publish only a successful start, leaving uncertain launches to the pool."""
+        if self.thread is None:
+            self.thread = self.pool.start(target, usage=usage)
+
+    def owns_current_thread(self) -> bool:
+        """Reject a late bootstrap after the launcher raised."""
+        return self.thread is threading.current_thread()
+
+
 def _retire_workers[T](charged: set[T], exited: set[T]) -> tuple[set[T], int]:
     """Return one credit per confirmed exit still owned by this pool."""
     survivors = charged - exited

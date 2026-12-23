@@ -30,6 +30,7 @@ class _DeliverySettlement:
 
     def __init__(self, clock: cabc.Callable[[], float] = time.monotonic) -> None:
         """Create a pending finalization handoff without starting a thread."""
+        self.owns_session = False
         self._clock = clock
         self.completion: futures.Future[None] = futures.Future()
         self.drained = threading.Event()
@@ -56,10 +57,24 @@ class _DeliverySettlement:
             self._finalize = finalize
             self.requested.set()
 
-    def finish_drain(self, *, owns_session: bool) -> None:
+    def adopt_session(self) -> None:
+        """Reserve finalization on this worker before the caller can drain."""
+        self.owns_session = True
+
+    def wait_drain(self, owner: threading.Thread, grace: float) -> None:
+        """Wait only for drain when the owner must still finalize a session."""
+        remaining = self.start_or_consume(grace)
+        if not remaining:
+            return
+        if self.owns_session:
+            self.drained.wait(remaining)
+        else:
+            owner.join(remaining)
+
+    def finish_drain(self) -> None:
         """Publish drain completion before waiting for a terminal request."""
         self.completion.set_result(None)
-        if owns_session:
+        if self.owns_session:
             self.run()
 
     def run(self) -> None:

@@ -11,7 +11,7 @@ import dataclasses as dc
 import typing as typ
 
 from cuprum import _bounded_delivery
-from cuprum._bounded_delivery import _DEFAULT_RESOURCES
+from cuprum._delivery_admission import _DELIVERY_POOL
 from cuprum.echo_events import EchoStream
 
 if typ.TYPE_CHECKING:
@@ -22,6 +22,9 @@ if typ.TYPE_CHECKING:
     )
     from cuprum._sink_lifecycle import _SinkBracket
     from cuprum.sh import RunOutputOptions
+
+
+_DEFAULT_RESOURCES = _bounded_delivery._DeliveryResources(_DELIVERY_POOL)
 
 
 def _configure_delivery(
@@ -38,7 +41,7 @@ def _configure_delivery(
         output.delivery,
         destinations,
         bracket=bracket,
-        resources=resources or _DEFAULT_RESOURCES,
+        resources=resources,
     )
 
 
@@ -56,7 +59,7 @@ def _attach_delivery_worker(
     destinations: tuple[_DeliveryDestination, _DeliveryDestination],
     *,
     bracket: _SinkBracket,
-    resources: _bounded_delivery._DeliveryResources = _DEFAULT_RESOURCES,
+    resources: _bounded_delivery._DeliveryResources | None = None,
 ) -> _DeliveryWorker:
     """Build the shared worker from enabled options and resolved sinks.
 
@@ -78,7 +81,9 @@ def _attach_delivery_worker(
     worker = _bounded_delivery._DeliveryWorker(
         destinations=routes,
         max_queued_bytes=delivery.max_queued_bytes,
-        resources=dc.replace(resources, operation_lock=bracket.writer_lock),
+        resources=dc.replace(
+            resources or _DEFAULT_RESOURCES, operation_lock=bracket.writer_lock
+        ),
         startup=None if opening is None else opening.bind_destinations(routes),
     )
     bracket.attach_worker(worker)

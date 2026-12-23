@@ -337,3 +337,16 @@ def test_idle_close_does_not_report_loss(
         worker.require_thread().join(2)
     assert not worker.require_thread().is_alive(), "check warnings after retirement"
     assert "presentation_delivery_failed" not in caplog.messages, "no loss to report"
+
+
+def test_unowned_queries_never_start_or_adopt() -> None:
+    """Failed ownership queries leave reservations and scheduling untouched."""
+    pool = _WorkerPool(1)
+    worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="has not started"):
+            worker.require_thread()
+        with pytest.raises(RuntimeError, match="no settlement owner"):
+            worker.require_settlement()
+        assert not worker.has_worker, "a query must not admit a worker"
+        assert pool.sample() == (0, 0, 0), "failed reads must not reserve a slot"

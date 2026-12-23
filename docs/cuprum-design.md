@@ -1841,11 +1841,16 @@ enqueue call `start()` to reserve capacity explicitly. The bracket schedules
 the finalizer before awaiting drain so cancellation cannot strand an unclaimed
 terminal operation.
 
-The bracket retains the resolved policy. The preparation caller starts the
-worker and reports capacity refusal before asking the opening coordinator to
-transfer the result. Pipeline spawn carries `presentation_started_at` through
-`_PipelineSpawnResult` so collection reuses the pre-opening clock. Inline
-collection samples its clock after spawn.
+The bracket retains the resolved policy. Its `_SessionRoutes` holds destination
+bindings independently of the take-once close. `_WorkerLease` publishes the
+admitted thread only after a successful start. The delivery condition orders
+publication and opening claims with queue admission so a late bootstrap cannot
+read partially transferred state. `_DeliverySettlement` tracks adoption and
+chooses whether to join the worker or wait only for drain. The preparation
+caller starts the worker and reports capacity refusal before asking the opening
+coordinator to transfer the result. Pipeline spawn carries
+`presentation_started_at` through `_PipelineSpawnResult` so collection reuses
+the pre-opening clock. Inline collection samples its clock after spawn.
 
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each
