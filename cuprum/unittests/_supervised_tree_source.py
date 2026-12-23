@@ -13,27 +13,31 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
+def _probe_worker_handle() -> None:
+    """Exercise both pidfd operations without signalling a live worker."""
+    descriptor = os.pidfd_open(os.getpid())
+    try:
+        signal.pidfd_send_signal(descriptor, 0)
+    finally:
+        os.close(descriptor)
+
+
+def _missing_capability() -> str | None:
+    """Explain unavailable pidfd operations while surfacing host failures."""
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        return "Python lacks the pidfd APIs"
+    try:
+        _probe_worker_handle()
+    except OSError as error:
+        if error.errno not in {errno.ENOSYS, errno.EPERM, errno.EACCES, errno.EINVAL}:
+            raise
+        return f"pidfd operation unavailable (errno={error.errno}): {error}"
+    return None
+
+
 def require_tree_capability(environment: cabc.Mapping[str, str]) -> None:
     """Prove retained worker cleanup is available before starting its tree."""
-    reason: str | None = None
-    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
-        reason = "Python lacks the pidfd APIs"
-    else:
-        try:
-            descriptor = os.pidfd_open(os.getpid())
-            try:
-                signal.pidfd_send_signal(descriptor, 0)
-            finally:
-                os.close(descriptor)
-        except OSError as error:
-            if error.errno not in {
-                errno.ENOSYS,
-                errno.EPERM,
-                errno.EACCES,
-                errno.EINVAL,
-            }:
-                raise
-            reason = f"pidfd operation unavailable (errno={error.errno}): {error}"
+    reason = _missing_capability()
     if reason is None:
         return
     message = f"supervised tree fixture requires retained pidfd cleanup: {reason}"

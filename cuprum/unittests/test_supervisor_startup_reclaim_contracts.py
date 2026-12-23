@@ -179,6 +179,27 @@ def test_a_spawn_failure_exits_the_supervisor_non_zero(
     assert status == 70, f"a spawn failure must exit non-zero; got {status}"
 
 
+def _restrict_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    owned_commands: list[subprocess.Popen[bytes]],
+) -> None:
+    """Keep the supervisor's process-wide child scan out of the pytest runner."""
+    from cuprum._supervisor_cleanup import _Cleanup, _cleanup, _CleanupHooks, _Ledger
+
+    def owned_cleanup(ledger: _Ledger, *, grace: float, force: bool) -> _Cleanup:
+        """Allow the real cleanup loop to observe only this test's child."""
+        pid = owned_commands[0].pid
+
+        def owned_wait(_pid: int, options: int) -> tuple[int, int, object]:
+            """Restrict the production wait to the child owned by this test."""
+            return os.wait4(pid, options)
+
+        hooks = _CleanupHooks(wait4=owned_wait, scan=lambda: (pid,))
+        return _cleanup(ledger, hooks=hooks, grace=grace, force=force)
+
+    monkeypatch.setattr(_supervisor_signals, "_cleanup", owned_cleanup)
+
+
 @_linux_only
 def test_a_post_start_failure_reclaims_the_running_command(
     monkeypatch: pytest.MonkeyPatch,
@@ -224,20 +245,7 @@ def test_a_post_start_failure_reclaims_the_running_command(
     monkeypatch.setattr(supervision, "_spawn_command", retain_command)
     monkeypatch.setattr(supervision, "_supervise", fail_supervision)
 
-    from cuprum._supervisor_cleanup import _Cleanup, _cleanup, _CleanupHooks, _Ledger
-
-    def owned_cleanup(ledger: _Ledger, *, grace: float, force: bool) -> _Cleanup:
-        """Allow the real cleanup loop to observe only this test's child."""
-        pid = owned_commands[0].pid
-
-        def owned_wait(_pid: int, options: int) -> tuple[int, int, object]:
-            """Restrict the production wait to the child owned by this test."""
-            return os.wait4(pid, options)
-
-        hooks = _CleanupHooks(wait4=owned_wait, scan=lambda: (pid,))
-        return _cleanup(ledger, hooks=hooks, grace=grace, force=force)
-
-    monkeypatch.setattr(_supervisor_signals, "_cleanup", owned_cleanup)
+    _restrict_cleanup(monkeypatch, owned_commands)
     command_stopped_by_supervisor = False
     try:
         status = _supervisor_runtime.main([
