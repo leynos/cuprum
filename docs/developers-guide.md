@@ -110,30 +110,6 @@ suite. That way a Python example cannot be marked as a shell example to avoid
 being run, and an illustrative example has to justify its exclusion in the
 document itself.
 
-### CmdMox-backed documentation examples
-
-The Plumbum CmdMox recipe under `### Migrate from Plumbum` in
-`docs/users-guide.md` runs real Cuprum commands through CmdMox's `PATH` shims.
-Its `cmd-mox==0.3.0b1` dependency is declared only in `[dependency-groups] dev`
-in `pyproject.toml`; it is not a Cuprum runtime dependency and has no
-transitive Cuprum pin. Run the CmdMox-backed examples with the uv-managed
-development interpreter on `PATH` (as `uv run` does), for example
-`uv run pytest tests/behaviour/test_documentation_examples_behaviour.py -k plumbum`.
-
-On CPython 3.12, CmdMox's symlinked POSIX shim puts its `cmd_mox` directory on
-`sys.path` before its bootstrap runs, so a standard-library import can resolve
-`platform` to `cmd_mox/platform.py`. The recipe passes `PYTHONSAFEPATH=1` in
-`ExecutionContext.env` as a temporary mitigation for
-[`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425); remove
-that mitigation once the upstream fix is available. CmdMox's `Invocation` does
-not record `cwd`, so the recipe proves configured `cwd` through a public
-`ExecEvent` `plan` event and actual `cwd` through a separate real-child
-passthrough witness; the limitation is tracked as
-[`leynos/cmd-mox#544`](https://github.com/leynos/cmd-mox/issues/544). After
-beta4 is published, move the `cuprum` and `cmd-mox` pins in the illustrative
-PEP 723 script and any CmdMox dependency pin to released artefacts, then rerun
-and requalify the examples.
-
 Separately, the contract tests that assert on documentation prose read whole
 sections through `tests/helpers/markdown.py::extract_markdown_subsection`,
 which returns a section body up to the next heading of the same or a higher
@@ -143,6 +119,33 @@ that, such a line truncated the section silently, and the contract failed as a
 *missing clause* — pointing whoever read the failure at the prose rather than
 at the extractor. A section whose extracted length looks wrong is worth
 checking against that helper first.
+
+### CmdMox-backed documentation examples
+
+The Plumbum CmdMox recipe under `### Migrate from Plumbum` in
+`docs/users-guide.md` runs real Cuprum commands through CmdMox's `PATH` shims.
+See [Published documentation examples](#published-documentation-examples) for
+the example marker contract. The recipe's `cmd-mox==0.3.0b1` dependency is
+declared only in `[dependency-groups] dev` in `pyproject.toml`; it is not a
+Cuprum runtime dependency and has no transitive Cuprum pin. Run the
+CmdMox-backed examples with the uv-managed development interpreter on `PATH` (as
+`uv run` does), for example
+`uv run pytest tests/behaviour/test_documentation_examples_behaviour.py -k plumbum`.
+
+On CPython 3.12, CmdMox's symlinked POSIX shim puts its `cmd_mox` directory on
+`sys.path` before its bootstrap runs, so a standard-library import can resolve
+`platform` to `cmd_mox/platform.py`. The recipe passes `PYTHONSAFEPATH=1` in
+`ExecutionContext.env` as a temporary mitigation for
+[`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425); remove it
+once the upstream fix is released and the example passes under CPython 3.12
+without the variable. CmdMox's `Invocation` does not record `cwd`, so the
+recipe proves configured `cwd` through a public `ExecEvent` `plan` event and
+actual `cwd` through a separate real-child passthrough witness; the limitation
+is tracked as
+[`leynos/cmd-mox#544`](https://github.com/leynos/cmd-mox/issues/544). After
+beta4 is published, move the `cuprum` and `cmd-mox` pins in the illustrative
+PEP 723 script and any CmdMox dependency pin to released artefacts, then rerun
+and requalify the examples.
 
 ## Scope manager lifecycle
 
