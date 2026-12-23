@@ -87,9 +87,10 @@ def test_shutdown_returns_immediately_when_only_its_caller_is_pending() -> None:
     async def drive() -> float:
         """Measure shutdown with only the current task alive."""
         started = time.monotonic()
-        await policy._shutdown_callbacks(
+        await _sync_callbacks._settle_callbacks(
             set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
-            _sync_callbacks._report_shutdown_failure,
+            deadline=asyncio.get_running_loop().time() + 0.02,
+            allowance_s=0.02,
         )
         return time.monotonic() - started
 
@@ -118,9 +119,10 @@ def test_shutdown_reports_an_unrelated_task_failure() -> None:
         task = asyncio.create_task(fail_during_cancel())
         try:
             await started.wait()
-            await policy._shutdown_callbacks(
+            await _sync_callbacks._settle_callbacks(
                 set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
-                _sync_callbacks._report_shutdown_failure,
+                deadline=asyncio.get_running_loop().time() + 0.02,
+                allowance_s=0.02,
             )
             assert task.done(), (
                 "shutdown must observe the task's cancellation finalizer"
@@ -162,18 +164,19 @@ def test_shutdown_bounds_a_task_that_suppresses_cancellation(
         try:
             await started.wait()
             before = time.monotonic()
-            await policy._shutdown_callbacks(
+            await _sync_callbacks._settle_callbacks(
                 set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
-                _sync_callbacks._report_shutdown_failure,
+                deadline=asyncio.get_running_loop().time() + 0.02,
+                allowance_s=0.02,
             )
             elapsed = time.monotonic() - before
-            assert policy._CALLBACK_SETTLE_S <= elapsed < 0.5, (
+            assert 0.02 <= elapsed < 0.5, (
                 f"shutdown should wait one bounded interval, got {elapsed:.3f}s"
             )
             records = [
                 record
                 for record in caplog.records
-                if record.name == policy._LOGGER.name
+                if record.name == _sync_callbacks._LOGGER.name
             ]
             assert len(records) == 1, (
                 f"one abandoned-task warning is required, got {records!r}"
@@ -186,20 +189,23 @@ def test_shutdown_bounds_a_task_that_suppresses_cancellation(
             )
             assert (
                 vars(records[0])["cuprum_action"] == "sync_callback_shutdown_abandoned"
+            ), "expected callback abandonment action"
+            assert vars(records[0])["cuprum_outcome"] == "abandoned", (
+                "expected abandoned outcome"
             )
-            assert vars(records[0])["cuprum_outcome"] == "abandoned"
-            assert vars(records[0])["cuprum_pending_tasks"] == 1
-            assert (
-                vars(records[0])["cuprum_callback_allowance_s"]
-                == policy._CALLBACK_SETTLE_S
+            assert vars(records[0])["cuprum_pending_tasks"] == 1, (
+                "expected one pending callback"
             )
+            assert vars(records[0])["cuprum_callback_allowance_s"] == pytest.approx(
+                0.02
+            ), "expected injected callback allowance"
         finally:
             release.set()
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    caplog.set_level(logging.WARNING, logger=policy._LOGGER.name)
+    caplog.set_level(logging.WARNING, logger=_sync_callbacks._LOGGER.name)
     asyncio.run(drive())
 
 
@@ -218,14 +224,16 @@ def test_shutdown_executor_uses_timeout_and_fails_open_on_log_error(verb: str) -
         with (
             mock.patch.object(loop, "shutdown_default_executor", shutdown),
             mock.patch.object(
-                policy._LOGGER,
+                _sync_callbacks._LOGGER,
                 "log",
                 side_effect=RuntimeError("handler failed"),
             ) as emit,
         ):
-            await policy._shutdown_executor(
+            outcome = await policy._shutdown_executor(
                 typ.cast("asyncio.BaseEventLoop", loop), (3, 12, 3)
             )
+            if outcome is policy._ExecutorOutcome.EXPIRED:
+                _sync_callbacks._report_executor_expiry(policy._EXECUTOR_SETTLE_S)
         shutdown.assert_awaited_once_with(timeout=policy._EXECUTOR_SETTLE_S)
         emit.assert_called_once()
 
@@ -272,18 +280,17 @@ def test_legacy_executor_bounds_the_wait_before_the_join(
         with (
             mock.patch.object(loop, "shutdown_default_executor", shutdown),
         ):
-            await asyncio.wait_for(
+            outcome = await asyncio.wait_for(
                 policy._shutdown_executor(
-                    typ.cast("asyncio.BaseEventLoop", loop), (3, 12, 2)
+                    typ.cast("asyncio.BaseEventLoop", loop),
+                    (3, 12, 2),
+                    allowance_s=0.02,
                 ),
                 timeout=2.0,
             )
-        shutdown.assert_awaited_once_with(timeout=0)
+        assert outcome is policy._ExecutorOutcome.EXPIRED, "legacy executor must expire"
 
     asyncio.run(drive())
-    assert "executor shutdown allowance expired" in caplog.text, (
-        "the legacy shutdown deadline must be observable"
-    )
 
 
 def test_legacy_executor_join_warning_preserves_command_result() -> None:
@@ -299,10 +306,11 @@ def test_legacy_executor_join_warning_preserves_command_result() -> None:
         )
     )
     with (
-        mock.patch.object(_sync_callbacks, "sys", version_info=(3, 12, 2)),
         mock.patch.object(asyncio.BaseEventLoop, "shutdown_default_executor", shutdown),
     ):
-        result = _sync_callbacks._run_with_sync_callbacks(command)
+        result = _sync_callbacks._run_with_sync_callbacks(
+            command, policy=_sync_callbacks._ShutdownPolicy((3, 12, 2))
+        )
     assert result == 42, "a promoted join warning must preserve command success"
     shutdown.assert_awaited_once_with(timeout=0)
 
@@ -314,19 +322,66 @@ def test_executor_timeout_warning_classification(verb: str, allowance: float) ->
     message = (
         f"The executor did not {verb} joining its threads within {allowance} seconds."
     )
-    assert policy._is_executor_timeout_warning(RuntimeWarning(message), allowance)
+    assert policy._is_executor_timeout_warning(RuntimeWarning(message), allowance), (
+        f"expected CPython join warning {message!r}"
+    )
     assert not policy._is_executor_timeout_warning(
         RuntimeWarning(message + "extra"), allowance
+    ), f"must reject trailing text after {message!r}"
+    assert not policy._is_executor_timeout_warning(RuntimeWarning(message), 9), (
+        f"must reject mismatched allowance for {message!r}"
     )
-    assert not policy._is_executor_timeout_warning(RuntimeWarning(message), 9)
 
 
 def test_executor_expiry_has_structured_diagnostics(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Executor expiry is observable even when warnings become exceptions."""
-    policy._report_executor_expiry()
+    _sync_callbacks._report_executor_expiry(policy._EXECUTOR_SETTLE_S)
     record = caplog.records[-1]
-    assert vars(record)["cuprum_action"] == "sync_executor_shutdown_expired"
-    assert vars(record)["cuprum_outcome"] == "expired"
-    assert vars(record)["cuprum_executor_allowance_s"] == policy._EXECUTOR_SETTLE_S
+    assert vars(record)["cuprum_action"] == "sync_executor_shutdown_expired", (
+        "expected executor expiry action"
+    )
+    assert vars(record)["cuprum_outcome"] == "expired", "expected expired outcome"
+    assert vars(record)["cuprum_executor_allowance_s"] == policy._EXECUTOR_SETTLE_S, (
+        "expected executor allowance"
+    )
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_private_loop_preserves_an_existing_thread_loop(failed: bool) -> None:
+    """Private callback execution must retain the caller's ambient loop."""
+    ambient = asyncio.new_event_loop()
+    asyncio.set_event_loop(ambient)
+
+    async def command() -> int:
+        """Return or fail inside the dedicated callback loop."""
+        await asyncio.sleep(0)
+        assert asyncio.get_running_loop() is not ambient, (
+            "command must use a private loop"
+        )
+        if failed:
+            message = "command failed"
+            raise LookupError(message)
+        return 42
+
+    try:
+        if failed:
+            with pytest.raises(LookupError, match="command failed"):
+                _sync_callbacks._run_with_sync_callbacks(
+                    command, policy=_sync_callbacks._ShutdownPolicy((3, 12, 3))
+                )
+        else:
+            result = _sync_callbacks._run_with_sync_callbacks(
+                command, policy=_sync_callbacks._ShutdownPolicy((3, 12, 3))
+            )
+            assert result == 42, "private command result must survive shutdown"
+        assert asyncio.get_event_loop() is ambient, (
+            "the ambient event loop must remain current"
+        )
+        assert not ambient.is_closed(), (
+            "the private runner must not close the ambient loop"
+        )
+    finally:
+        ambient.close()
+        asyncio.set_event_loop(None)

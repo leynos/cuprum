@@ -14,9 +14,10 @@ warning.
 from __future__ import annotations
 
 import asyncio
+import sys
 import typing as typ
 
-from cuprum._sync_callbacks import _run_with_sync_callbacks
+from cuprum._sync_callbacks import _run_with_sync_callbacks, _ShutdownPolicy
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -94,7 +95,9 @@ def _run_sync[T](
         asyncio.get_running_loop()
     except RuntimeError:
         if has_line_callback:
-            return _run_with_sync_callbacks(coroutine_factory)
+            return _run_with_sync_callbacks(
+                coroutine_factory, policy=_ShutdownPolicy(tuple(sys.version_info[:3]))
+            )
         return asyncio.run(coroutine_factory())
     raise RunningEventLoopError(
         entry_point=entry_point,

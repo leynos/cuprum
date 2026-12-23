@@ -7,12 +7,11 @@ import dataclasses as dc
 import logging
 import time
 import typing as typ
-from unittest import mock
 
+import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from cuprum import _sync_callback_shutdown as policy
 from cuprum import _sync_callbacks
 
 if typ.TYPE_CHECKING:
@@ -139,9 +138,10 @@ async def _drive_batch(cases: list[tuple[bool, bool, bool]]) -> _ShutdownOutcome
         await batch.start()
         pending_before = asyncio.all_tasks() - {asyncio.current_task()}
         started_at = time.monotonic()
-        await policy._shutdown_callbacks(
+        await _sync_callbacks._settle_callbacks(
             set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
-            _sync_callbacks._report_shutdown_failure,
+            deadline=asyncio.get_running_loop().time() + _SETTLE_WINDOW_S,
+            allowance_s=_SETTLE_WINDOW_S,
         )
         elapsed = time.monotonic() - started_at
         assert all(task.cancelling() > 0 for task in pending_before), (
@@ -212,143 +212,42 @@ def test_callback_shutdown_is_bounded_across_task_shapes(
     """Cancellation, nesting, and late errors share one bounded shutdown."""
     logger = logging.getLogger("cuprum._sync_callbacks")
     handler = _WarningHandler()
-    previous_allowance = policy._CALLBACK_SETTLE_S
-    policy._CALLBACK_SETTLE_S = _SETTLE_WINDOW_S
     logger.addHandler(handler)
     try:
         outcome = asyncio.run(_drive_batch(cases))
     finally:
         logger.removeHandler(handler)
-        policy._CALLBACK_SETTLE_S = previous_allowance
     _assert_batch_outcome(cases, outcome, handler.records)
 
 
-class _CloseDeferringLoop:
-    """Defer loop close until the test retires its owned tasks."""
-
-    def __init__(self, delegate: asyncio.AbstractEventLoop) -> None:
-        """Retain a real loop and count the production close request."""
-        self.delegate = delegate
-        self.close_calls = 0
-
-    def __getattr__(self, name: str) -> object:
-        """Delegate every loop operation other than close."""
-        return getattr(self.delegate, name)
-
-    def close(self) -> None:
-        """Record close without stranding a cancellation-resistant task."""
-        self.close_calls += 1
-
-
-class _TrackingRunner:
-    """Observe callback tracking while delegating to a real runner."""
-
-    def __init__(self, probe: _RunnerProbe) -> None:
-        """Create the standard runner with a close-deferring loop wrapper."""
-        self.probe = probe
-        self.delegate = probe.real_runner()
-        self.loop = _CloseDeferringLoop(self.delegate.get_loop())
-        probe.runners.append(self)
-
-    def run[T](self, coroutine: cabc.Coroutine[None, None, T]) -> T:
-        """Record callback tracking before delegating the synchronous command."""
-        scope = typ.cast(
-            "set[asyncio.Future[None]]", _sync_callbacks._CALLBACK_TASKS.get()
-        )
-        self.probe.assigned.append(scope)
-        return self.delegate.run(coroutine)
-
-    def get_loop(self) -> asyncio.AbstractEventLoop:
-        """Expose the wrapped loop so cleanup can observe production close."""
-        return typ.cast("asyncio.AbstractEventLoop", self.loop)
-
-
-class _RunnerProbe:
-    """Own the runner probe and retire tasks after checking cleanup."""
-
-    def __init__(self) -> None:
-        """Initialize observations and retain the standard runner factory."""
-        self.assigned: list[set[asyncio.Future[None]]] = []
-        self.callback_tasks: list[asyncio.Task[object]] = []
-        self.releases: list[asyncio.Event] = []
-        self.runners: list[_TrackingRunner] = []
-        self.real_runner = asyncio.Runner
-
-    def create_runner(self) -> _TrackingRunner:
-        """Create one runner that exposes registry cleanup."""
-        return _TrackingRunner(self)
-
-    async def command(self) -> None:
-        """Return while a cancellation-resistant callback remains pending."""
-        release = asyncio.Event()
-        started = asyncio.Event()
-        self.releases.append(release)
-
-        async def callback() -> None:
-            """Keep the registered callback pending after cancellation."""
-            started.set()
-            while not release.is_set():
-                try:
-                    await release.wait()
-                except asyncio.CancelledError:
-                    continue
-
-        outcome = _sync_callbacks._scope_line_callback(callback())
-        assert outcome is not None, "an active scope must wrap an awaitable hook"
-        wrapper = asyncio.ensure_future(outcome)
-        await asyncio.wait_for(started.wait(), timeout=_CALLBACK_STARTUP_S)
-        current = asyncio.current_task()
-        pending = asyncio.all_tasks() - {current}
-        self.callback_tasks.extend(
-            typ.cast("list[asyncio.Task[object]]", list(pending))
-        )
-        assert not wrapper.done(), "the callback wrapper must remain pending"
-
-    def assert_registry_cleared(self) -> None:
-        """Verify loop close abandoned work only after clearing references."""
-        assert len(self.assigned) == 1, (
-            "the runner must create one callback tracking set"
-        )
-        assert not self.assigned[0], (
-            "runner shutdown must clear pending callback references"
-        )
-        assert len(self.runners) == 1, "the runner must be observable for cleanup"
-        assert self.runners[0].loop.close_calls == 1, (
-            "production shutdown must request loop close"
-        )
-        assert self.callback_tasks, (
-            "the test must retain pending tasks for safe cleanup"
-        )
-
-    async def _retire_tasks(self) -> None:
-        """Release pending callback work and retrieve all task outcomes."""
-        for release in self.releases:
-            release.set()
-        pending = asyncio.all_tasks() - {asyncio.current_task()}
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-
-    def close(self) -> None:
-        """Release every task and close the retained public runner cleanly."""
-        if not self.runners:
-            return
-        runner = self.runners[0]
-        loop = runner.delegate.get_loop()
-        try:
-            if not loop.is_closed():
-                loop.run_until_complete(self._retire_tasks())
-        finally:
-            runner.delegate.close()
-
-
 def test_runner_clears_its_callback_registry_after_return() -> None:
-    """A pending callback registry is cleared at runner loop shutdown."""
-    probe = _RunnerProbe()
-    try:
-        with mock.patch.object(_sync_callbacks.asyncio, "Runner", probe.create_runner):
-            _sync_callbacks._run_with_sync_callbacks(probe.command)
-            probe.assert_registry_cleared()
-    finally:
-        probe.close()
+    """The scope clears retained pending work even when its caller fails."""
+
+    async def drive() -> None:
+        """Retain an unfinished future through the scope's exceptional exit."""
+        retained = asyncio.get_running_loop().create_future()
+        original = _sync_callbacks._CALLBACK_TASKS.get()
+        await asyncio.sleep(0)
+
+        assigned_sets: list[set[asyncio.Future[None]]] = []
+
+        def fail_scope() -> None:
+            """Force the scope finalizer through its error route."""
+            with _sync_callbacks._callback_scope() as assigned:
+                assigned_sets.append(assigned)
+                assigned.add(retained)
+                message = "scope exit"
+                raise LookupError(message)
+
+        try:
+            with pytest.raises(LookupError, match="scope exit"):
+                fail_scope()
+        finally:
+            retained.cancel()
+        assert len(assigned_sets) == 1, "one callback scope must be created"
+        assert not assigned_sets[0], "the registry must be cleared on exit"
+        assert _sync_callbacks._CALLBACK_TASKS.get() is original, (
+            "the outer scope must be restored"
+        )
+
+    asyncio.run(drive())
