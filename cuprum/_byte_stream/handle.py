@@ -172,12 +172,11 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
         Returns
         -------
         StreamClosures
-            Each stream's actual terminal closure. ``EOF`` means that stream
-            delivered everything the drain received; ``READER_CLOSED`` and
-            ``TRUNCATED_BY_SETTLEMENT`` mean it did not. A reader already ended
-            or closed reports its earlier closure, so these values describe the
-            readers, not proof that this call delivered every historical
-            byte.
+            Each reader reports its actual terminal closure. Require ``EOF``
+            for complete live delivery. Reject ``READER_CLOSED`` even if no
+            bytes were lost, and reject ``TRUNCATED_BY_SETTLEMENT``. Earlier
+            closures persist, so even ``EOF`` cannot establish that this call
+            delivered every historical byte.
 
         Raises
         ------
