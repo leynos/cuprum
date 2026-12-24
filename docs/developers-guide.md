@@ -143,9 +143,9 @@ recipe proves configured `cwd` through a public `ExecEvent` `plan` event and
 actual `cwd` through a separate real-child passthrough witness; the limitation
 is tracked as
 [`leynos/cmd-mox#544`](https://github.com/leynos/cmd-mox/issues/544). After
-beta4 is published, move the `cuprum` and `cmd-mox` pins in the illustrative
-PEP 723 script and any CmdMox dependency pin to released artefacts, then rerun
-and requalify the examples.
+beta4 is published, move the `cuprum` and `cmd-mox` pins in the tested PEP 723
+script and any CmdMox dependency pin to released artefacts, then rerun and
+requalify the examples.
 
 ## Scope manager lifecycle
 

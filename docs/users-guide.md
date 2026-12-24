@@ -11,17 +11,14 @@ The guide assumes working Python and some experience of running programs from a
 terminal. It does not assume `subprocess` or `asyncio`: everything up to
 [Going further](#going-further) uses the synchronous `run_sync()`.
 
-Every Python fence marked `tested-example` in this guide is executed by the
-project's test suite, so it runs as printed; a fence marked
-`illustrative-example` is published for reading and is not executed, and the
-surrounding prose says why. Copy any tested example into a file and run it with
-`python` to experiment. Each tested example checks its own outcome with
-`assert`, so most print nothing: silence means the example behaved as
-described, and a failed check raises `AssertionError`. Add a `print()` wherever
-a value is worth seeing. The examples that launch a child use the current
-Python interpreter (`sys.executable`), which avoids assuming that an optional
-executable such as git is installed. The [glossary](#glossary) at the end
-defines recurring terms.
+Every Python example in this guide is executed by the project's test suite, so
+it runs as printed. Copy any of them into a file and run it with `python` to
+experiment. Each example checks its own outcome with `assert`, so most print
+nothing: silence means the example behaved as described, and a failed check
+raises `AssertionError`. Add a `print()` wherever a value is worth seeing. The
+examples that launch a child use the current Python interpreter
+(`sys.executable`), which avoids assuming that an optional executable such as
+git is installed. The [glossary](#glossary) at the end defines recurring terms.
 
 ## Choose a path
 
@@ -1821,7 +1818,7 @@ raise exceptions. Cuprum uses a different shape. Declare each program as a
 `sh.make()`, and pass every execution setting through `ExecutionContext` and
 `RunOutputOptions`. The six recipes below map those Plumbum patterns to native
 Cuprum equivalents; each has an executed `tested-example` block, and the CmdMox
-recipe adds one illustrative PEP 723 script.
+recipe adds one tested PEP 723 script alongside its main block.
 
 The recipes use the public typed exports from `cuprum`, `cuprum.context`, and
 `cuprum.executable_binding`; the sections they link give the full reference
@@ -2953,17 +2950,13 @@ public typed API planned for beta4, but its published artefacts are not yet
 available. After beta4 is published, move both pins to the released beta4
 artefacts and qualify the examples against those installed artefacts; that
 published-artefact qualification remains outstanding until then. The following
-PEP 723 script is illustrative rather than executed:
-
-- `plumbum-cmdmox-pep723`: is a standalone `uv run --script` PEP 723 example
-  whose external `cuprum==0.2.0b3` and `cmd-mox==0.3.0b1` pins uv would resolve
-  and install in a separate environment instead of exercising the checkout
-  candidate. Its beta4 pins must be qualified after release before the example
-  can be run in the gate.
+PEP 723 script carries a `uv run --script` launch header and its own dependency
+pins, while its Python body is executed by the documentation-example gate with
+the development interpreter and the checkout candidate:
 
 [cmd-mox-pypi]: https://pypi.org/project/cmd-mox/
 
-<!-- illustrative-example: plumbum-cmdmox-pep723 -->
+<!-- tested-example: plumbum-cmdmox-pep723 -->
 
 ```python
 #!/usr/bin/env -S uv run --script
@@ -2974,7 +2967,7 @@ PEP 723 script is illustrative rather than executed:
 import sys
 
 from cmd_mox import CmdMox
-from cuprum import ExecutionContext, Program, ProgramCatalogue, scoped, sh
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
 
 DEPLOY = Program("deploy-tool")
 CATALOGUE = ProgramCatalogue.from_programs(DEPLOY, name="deploy")
@@ -2991,22 +2984,25 @@ def run_deploy(workdir: str) -> None:
             context=ExecutionContext(cwd=workdir, env={"PYTHONSAFEPATH": "1"})
         )
         mox.verify()
-    if not result.ok:
-        raise SystemExit(result.exit_code)
+    assert result.ok, f"deploy failed: {result.stdout}\n{result.stderr}"
+    assert result.stdout == "deployed\n"
+    assert result.exit_code == 0
 
 
 if __name__ == "__main__":
     run_deploy(sys.argv[1] if len(sys.argv) > 1 else ".")
 ```
 
-The illustration's exclusion is recorded in the bullet above it, beside the
-external dependency pins.
+The gate executes this body against the checkout candidate with the development
+interpreter; the PEP 723 header records the standalone `uv run --script` pins
+to move to beta4 after release.
 
 <!-- tested-example: plumbum-cmdmox -->
 
 ```python
 import json
 import os
+import shlex
 import stat
 import sys
 import tempfile
@@ -3127,11 +3123,18 @@ with tempfile.TemporaryDirectory() as scratch:
     witness_work.mkdir()
     # Real-child cwd witness, separate from the mocked Invocation assertions:
     # CmdMox does not record cwd, so the passthrough child reports its own.
-    witness_tool = tools / "cwd-tool"
-    witness_tool.write_text(
-        f"#!{sys.executable}\n"
+    # Launch the interpreter through /bin/sh so a sys.executable path with
+    # spaces stays quoted instead of being split in a shebang line.
+    witness_script = tools / "cwd_tool.py"
+    witness_script.write_text(
         "import json, os\n"
         "print(json.dumps({'cwd': os.getcwd(), 'token': os.getenv('CUPRUM_TOKEN')}))\n",
+        encoding="utf-8",
+    )
+    witness_tool = tools / "cwd-tool"
+    witness_tool.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} "
+        f'{shlex.quote(str(witness_script))} "$@"\n',
         encoding="utf-8",
     )
     witness_tool.chmod(witness_tool.stat().st_mode | stat.S_IXUSR)

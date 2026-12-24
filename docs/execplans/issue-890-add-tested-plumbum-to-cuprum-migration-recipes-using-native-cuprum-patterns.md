@@ -143,8 +143,8 @@ candidate, and the guide states the beta4 default in prose.
   executable-selection and lifecycle claims and deterministic fixtures for
   environment and PATH.
 - **Spell-checker noise from upstream names.** `Plumbum`, `CmdMox`, and
-  `cmd_mox` may be flagged. Mitigation: use code spans for identifiers and add
-  only narrow `typos.local.toml` exceptions if the gate requires them.
+  `cmd_mox` may be flagged. Mitigation: keep upstream identifiers in code spans
+  or fenced blocks rather than adding `typos.local.toml` exceptions.
 - **Timeout partial-output timing.** A short deadline may expire before a child
   flushes its first line. Mitigation: give the child a five-second deadline to
   start and flush its diagnostic line, then sleep past the deadline, and assert
@@ -215,6 +215,10 @@ candidate, and the guide states the beta4 default in prose.
 - [x] Correct the ExecPlan Outcomes base wording identified by the candidate
   assessments: the PR is open on base `352d022ce`, with `ce2efae2f` recorded as
   the historical base whose CI evidence is retained.
+- [x] Repair the 2026-12-24 formal-review findings (`6496418143`) on
+  `352d022ce..c49dc047c`: remove the spelling-exception recommendation from the
+  ExecPlan risk, make the PEP 723 script a `tested-example` with outcome
+  assertions, and launch the cwd witness through a quoted `/bin/sh` wrapper.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -250,8 +254,8 @@ candidate, and the guide states the beta4 default in prose.
      mocked argv/environment/exit/order assertions, configured `cwd` through
      public `ExecEvent` `plan` events, actual cwd through a separate real-child
      passthrough, documented CmdMox limitation, explicit-bound bypass and
-     intended-shim binding, compatible versions, and a justified PEP 723/uv
-     illustrative example aligned with the test interpreter.
+     intended-shim binding, compatible versions, and a tested PEP 723/uv
+     example aligned with the test interpreter.
 5. Use `make fmt`, `make markdownlint`, `make spelling`, `make nixie`,
    `make check-fmt`, `make typecheck`, and the focused behavioural example
    test; then run the full local gates through `scrutineer` before the
@@ -466,6 +470,21 @@ state in `Outcomes & retrospective` and the PR.
   PR #874 (#830) remains open, so the guide does not claim its helper is
   available. Child-reported cwd comparisons now resolve both paths, and the
   timeout example uses a five-second deadline with exact flushed partial output.
+- CodeRabbit's formal review `6496418143` on `c49dc047c` (CHANGES_REQUESTED)
+  raised three minor findings: (1) the ExecPlan spelling risk recommended adding
+  `typos.local.toml` exceptions instead of keeping upstream identifiers in
+  code spans; (2) the PEP 723 script was an `illustrative-example`, which the
+  style guide's tested-correctness rule does not sanction — the fence is now
+  `tested-example` `plumbum-cmdmox-pep723`, its Python body runs in the gate
+  against the checkout candidate with outcome assertions, and the PEP 723
+  header retains the standalone `uv run --script` pins (verified standalone with
+  `uv run --no-project --script` on the published `0.2.0b3` pins); (3) the
+  cwd-tool witness wrote `sys.executable` into a shebang, which breaks when the
+  interpreter path contains a space — it now writes a small Python script and a
+  `/bin/sh` launcher that `exec`s the `shlex.quote`d interpreter with the
+  quoted script path. The guide introduction no longer claims an illustrative
+  fence exists in the users' guide. Pre-existing `report-failure` contract-test
+  coverage from main #900 is tracked in follow-up issue #901.
 
 ## Decision log
 
@@ -479,9 +498,11 @@ state in `Outcomes & retrospective` and the PR.
   [`leynos/cmd-mox#544`](https://github.com/leynos/cmd-mox/issues/544) and use
   a clearly separated real passthrough child witness for cwd propagation,
   because the public CmdMox API cannot record the invoked cwd.
-- Use `cuprum==0.2.0b3` as the currently published pin in the illustrative PEP
-  723 script, paired with explicit `cmd-mox==0.3.0b1`. The wheel declares no
-  transitive Cuprum pin, while CmdMox `main` pins `0.2.0b3`. Record that the
+- Use `cuprum==0.2.0b3` as the currently published pin in the standalone PEP
+  723 header, paired with explicit `cmd-mox==0.3.0b1`. The wheel declares no
+  transitive Cuprum pin, while CmdMox `main` pins `0.2.0b3`. The fence is a
+  `tested-example` whose body runs in the gate against the checkout candidate;
+  its standalone `uv run --script` pins were verified on a scratch copy and the
   beta4 release qualification remains outstanding until the artefacts are
   published.
 - Run CmdMox documentation examples under the development interpreter (as
@@ -510,9 +531,10 @@ state in `Outcomes & retrospective` and the PR.
   controlled children that close stdout. Point arbitrary descendants at the
   public lifecycle diagnostics (`capture_eof_grace_expired`, drain
   `teardown_error`, and aggregate stream-operation outcomes).
-- State the guide's test-coverage contract as `tested-example` fences execute
-  and `illustrative-example` fences are published for reading, matching the
-  migration guide and the PEP 723 CmdMox example.
+- Keep every Python fence in the users' guide an executed `tested-example`, so
+  the style guide's tested-correctness rule has no exception there; the PEP 723
+  script is tested rather than illustrative. The repository's
+  `illustrative-example` marker remains available to other declared documents.
 - Keep the bounded diagnostic example independent of the machine-readable
   stream: full-capture stdout stays complete for JSON parsing, while stderr
   alone uses a bounded tail and reports truncation. Add the absolute binding
@@ -523,10 +545,10 @@ state in `Outcomes & retrospective` and the PR.
   under `ExecutionContext.cwd`, a resolver result is used verbatim, and an
   unbound program keeps its catalogued name for platform lookup. State that
   `cwd` is not a `PATH` trust boundary and name the CmdMox recipe as the
-  unbound case. Give the illustrative PEP 723 script its actual exclusion
-  reason: uv would resolve its external release pins in a separate environment
-  rather than test the checkout candidate, so the beta4 pins wait for
-  post-release qualification.
+  unbound case. Keep the PEP 723 script's standalone `uv run --script` header
+  and pins while executing its body through the documentation-example gate with
+  the checkout candidate; update the pins to released beta4 artefacts and
+  requalify the standalone launch after release.
 - Record an explicit beta4 release disposition for Windows: the
   documentation-example gate and its POSIX shell fixtures are exercised on
   Linux/POSIX CI, Windows jobs cover native extension boundaries and wheels,
@@ -565,13 +587,14 @@ state in `Outcomes & retrospective` and the PR.
 ## Outcomes & retrospective
 
 The six Plumbum migration recipes are implemented in `docs/users-guide.md`. The
-focused documentation-example gate passes all six (`6 passed, 119 deselected`),
-and the extracted fences pass `ty check --python .venv`. The CmdMox recipe
-asserts configured `cwd` through public `ExecEvent` `plan` events, and its
-passthrough witness injects the shim path through `ExecutionContext` instead of
-mutating the parent process environment. The helpers that accept command
-results use the public `CommandResult` annotation and observed events use
-`ExecEvent`.
+focused documentation-example gate passes seven executed `plumbum-*` examples
+(`7 passed, 119 deselected`): the six recipes plus the CmdMox recipe's tested
+PEP 723 script, and the extracted fences pass `ty check --python .venv`. The
+CmdMox recipe asserts configured `cwd` through public `ExecEvent` `plan`
+events, and its passthrough witness injects the shim path through
+`ExecutionContext` instead of mutating the parent process environment. The
+helpers that accept command results use the public `CommandResult` annotation
+and observed events use `ExecEvent`.
 
 PR [#896](https://github.com/leynos/cuprum/pull/896) is open on base
 `352d022ce`; the earlier base `ce2efae2f` is historical. On that historical
