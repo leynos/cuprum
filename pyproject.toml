@@ -630,7 +630,6 @@ reason = "Called structurally through _PipelineWaitReporter by _StageObservation
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
-    "cuprum.adapters._pump_held_counter._HeldPairCounter.settle",
     "cuprum.adapters._pump_held_registry._CounterEntry.names",
 ]
 reason = "settle is called by PumpMetricsHook._apply_held_delta through its optional self._held attribute, and names is called on an entry taken from the registry's _entries dict. The reference graph resolves a method call through neither an optional attribute nor a dict lookup, so both read as unreferenced."
@@ -673,20 +672,6 @@ full_name = [
 reason = "Called through the native-pump completion callback's cleanup state."
 
 [[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-    "cuprum._pipeline_stream_fds._BlockingModeGuard.restore",
-]
-reason = "Invoked through the native cleanup callback when restoring descriptor modes."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-    "cuprum._pipeline_stream_fds._restore_stream_fd_blocking",
-]
-reason = "Called by the callback-owned _BlockingModeGuard.restore method."
-
-[[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = [
     "cuprum._streams_pump._override_read_size",
@@ -719,19 +704,11 @@ full_name = [
 reason = "Shared private helper names are resolved globally by the scanner: the two modules define _discard_hook_result each, and the emit/discard pair each is reached only from its own module's completion chain, so neither survives the collision. Both chains are exercised by test_control_observation and test_stream_operation_observation_hooks."
 
 [[tool.skylos.dead_code.entrypoints]]
-type = "class"
-full_name = [
-    "cuprum._wait4_process._Wait4InvariantError",
-]
-reason = "Raised by _Wait4Process._reap, whose only remaining caller travels the ownership-aware teardown: _terminate_all_shielded awaits _terminate_process, which builds wait_for_exit=lambda: _await_process_exit(process) and so calls process.wait() from a lambda no source line names. The class was visible only through the explicit await that spawn failure used to make before that path delegated to the shared teardown."
-
-[[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
     "cuprum._scope_registration._TokenTupleRegistration._append",
     "cuprum._scope_registration._TokenTupleRegistration._release",
     "cuprum._scope_registration._IdentityTupleRegistration._release",
-    "cuprum.pump_span_observation.PumpHopSpanRegistration._release",
 ]
 reason = "Reached only by self-dispatch: _TupleRegistration.__init__ calls self._append() and the inherited detach() calls self._release(), and each is overridden on the same hook-tuple path, so Skylos cannot follow the MRO to the override that runs. Only the override is reported, never the base it shadows. Traced executing through PumpHookRegistration, EchoHookRegistration, StreamOperationHookRegistration, LineStreamHookRegistration, and ControlHookRegistration."
 
@@ -753,13 +730,6 @@ full_name = [
     "cuprum.adapters._tracing_retention._prune_event",
 ]
 reason = "Called only by _RetentionTracingMixin.report_retention, which _RetentionTelemetry._publish reaches structurally through the _RetentionMetricsSink protocol: the recorder holds each sink as that protocol type, so the reference graph never enters the implementation and the helpers it calls read as unreferenced. Both projections are exercised by test_tracing_retention."
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-    "cuprum._capture_bound._is_positive_int",
-]
-reason = "Called by BoundedCapture.__post_init__, FileBackedCapture.__post_init__, and HeadBoundedCapture.__post_init__ and by nothing else. The reference graph does not traverse a dataclass __post_init__ body at all, so a helper whose only callers live there reads as unreferenced; a probe against skylos 4.33.2 confirmed it follows a plain __init__ and an explicit dataclass __init__, but not __post_init__, with slots and frozen ruled out as the trigger. All three policies reject a non-positive bound through this helper, covered by test_bounded_capture_rejects_a_non_positive_bound, test_file_backed_capture_rejects_a_non_positive_threshold, and test_head_bounded_capture_rejects_a_non_positive_bound."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
