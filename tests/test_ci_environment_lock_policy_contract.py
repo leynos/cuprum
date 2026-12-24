@@ -294,7 +294,7 @@ def test_acquire_lock_fails_before_the_command_can_start() -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="SIGPIPE is a POSIX signal")
-def test_the_command_starts_with_sigpipe_at_its_default() -> None:
+def test_replacement_runs_under_the_default_sigpipe_disposition() -> None:
     """Python's ignored SIGPIPE must not leak into the guarded command.
 
     A launch that fails gives the process its own disposition back. Under the
