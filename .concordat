@@ -1,4 +1,7 @@
 language:
+  primary: python
+  others:
+    - rust
   rust:
     surfaces:
       - path: rust/Cargo.toml
