@@ -151,12 +151,9 @@ async def _spawn_pipeline_stages(
         # stamps subtract this reference from that same callable: a reference
         # taken from a different clock would make each stamp a difference
         # between two clocks rather than an elapsed time.
-        resources.started_at.append(
-            resources.presentation_started_at
-            if idx == 0 and resources.presentation_started_at is not None
-            else observation.monotonic_clock()
-        )
-        resources.wall_clock_started_at.append(observation.wall_clock())
+        if idx or resources.presentation_started_at is None:
+            resources.started_at.append(observation.monotonic_clock())
+            resources.wall_clock_started_at.append(observation.wall_clock())
         stream_fds = _get_stage_stream_fds(
             idx,
             last_idx,
@@ -275,9 +272,12 @@ async def _spawn_pipeline_processes(
 
     resources = _SpawnedPipelineStages()
     if config.sink_bracket.delivery is not None:
-        resources.presentation_started_at = await _prepare_pipeline_presentation(
+        started_at, wall_start = await _prepare_pipeline_presentation(
             parts, config, observations[0]
         )
+        resources.presentation_started_at = started_at
+        resources.started_at.append(started_at)
+        resources.wall_clock_started_at.append(wall_start)
         # Opening supplies the framed routes used by both derived stream configs.
         if config.sink_bracket.session is not None:
             config = dc.replace(config)

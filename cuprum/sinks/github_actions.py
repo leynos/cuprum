@@ -53,6 +53,7 @@ from __future__ import annotations
 import sys
 import typing as typ
 
+from cuprum._delivery_standard import _write_standard
 from cuprum.sinks._github_actions_commands import (
     _escape_data,
     _failure_annotation,
@@ -153,6 +154,7 @@ class GitHubActionsSession:
             case _:
                 msg = "annotation_label must be a str or _Annotation"
                 raise TypeError(msg)
+        self._bounded = annotation.bounded
         self._log = log
         self._label = label
         self._annotation_label = annotation.label
@@ -253,6 +255,8 @@ class GitHubActionsSession:
 
         Only cooperating writers share the lease.
         """
+        if self._bounded and _write_standard(self._log, "".join(frames)):
+            return
         _write_frame_block(self._log, frames)
 
 
@@ -385,6 +389,7 @@ class GitHubActionsSink(_StderrSink):
             titles.group,
             annotation_label=_Annotation(
                 label=titles.annotation,
+                bounded=isinstance(start, _RoutedStart),
                 emit_group=self.emit_group,
                 emit_annotation=self.emit_annotation,
             ),

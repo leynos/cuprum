@@ -54,6 +54,14 @@ the baseline. Escalate new runtime dependencies, changed native ownership,
 unbounded adapter state, missing proof coverage or a failed migration before
 promotion. Keep #826 open if release evidence requires a maintainer decision.
 
+Scope review on 23 December 2026. The review head already adds 5,708 Python
+lines and 266 model lines. Accept the additional focused regression tests and
+repairs crossing the 6,000-line estimate. An unread pipe reproduced a CPython
+shutdown abort (signal 6), and stage one sampled wall time after opening
+despite charging opening to its duration. Keep the repairs within the existing
+standard stream and stage clock boundaries. Both full-pipe exit tests and the
+paired clock test passed locally after the repairs.
+
 ## Risks
 
 A daemon can outlive its loop. Retain immutable run metadata and destination

@@ -14,6 +14,7 @@ import typing as typ
 
 from cuprum._delivery_payload import _bind_write, _resolve_payload
 from cuprum._delivery_report import _DeliveryFailure
+from cuprum._delivery_standard import _write_standard
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -98,13 +99,21 @@ class _DeliveryWriter:
         with self._operation_lock:
             if not self._admit_operation():
                 return
-            target, value = _resolve_payload(destination, item.payload)
-            if item.payload.final and isinstance(value, bytes):
+            if _write_standard(destination, item.payload.value, self._admit_operation):
                 return
-            if value and self._admit_operation():
-                self._invoke(_bind_write(target, value))
-            if item.flush and self._admit_operation():
-                self._invoke(destination.flush)
+            self._deliver_adapter(destination, item)
+
+    def _deliver_adapter(
+        self, destination: _DeliveryDestination, item: _DeliveryItem
+    ) -> None:
+        """Resolve application adapters under the operation lock."""
+        target, value = _resolve_payload(destination, item.payload)
+        if item.payload.final and isinstance(value, bytes):
+            return
+        if value and self._admit_operation():
+            self._invoke(_bind_write(target, value))
+        if item.flush and self._admit_operation():
+            self._invoke(destination.flush)
 
     def _invoke(self, operation: cabc.Callable[[], object]) -> None:
         """Check again after arbitrary application code in descriptor lookup."""

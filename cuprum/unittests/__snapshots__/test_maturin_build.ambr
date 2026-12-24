@@ -52,6 +52,7 @@
       'cuprum/_delivery_queue.py',
       'cuprum/_delivery_report.py',
       'cuprum/_delivery_settlement.py',
+      'cuprum/_delivery_standard.py',
       'cuprum/_delivery_startup.py',
       'cuprum/_delivery_writer.py',
       'cuprum/_detached_launch.py',

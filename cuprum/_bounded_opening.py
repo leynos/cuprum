@@ -179,9 +179,10 @@ async def _prepare_execution_presentation(
 
 async def _prepare_pipeline_presentation(
     parts: tuple[SafeCmd, ...], config: _PipelineRunConfig, first: _StageObservation
-) -> float:
+) -> tuple[float, float]:
     """Charge opening to stage one and surface expiry as a pipeline timeout."""
     started_at = first.monotonic_clock()
+    wall_start = first.wall_clock()
     bracket = config.sink_bracket
     try:
         await _prepare_presentation(
@@ -191,4 +192,4 @@ async def _prepare_pipeline_presentation(
         _raise_opening_timeout(
             error, config.timeout, tuple(cmd.argv_with_program for cmd in parts)
         )
-    return started_at
+    return started_at, wall_start
