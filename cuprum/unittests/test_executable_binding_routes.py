@@ -270,6 +270,9 @@ def test_a_detached_launch_selects_the_local_file(
         f"the receipt must name the local file, got {receipt.executable!r}"
     )
     assert _wait_for(marker_file), "the detached child must have run"
+    # Nothing waits for a detached child, so collect it here: one left behind
+    # breaks mutmut, which waits for its own workers in this same process.
+    os.waitpid(receipt.pid, 0)
     assert not receipt.executable.endswith(_PATH_MARKER), "the PATH file must not run"
 
 

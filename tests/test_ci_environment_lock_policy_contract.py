@@ -13,6 +13,7 @@ import dataclasses as dc
 import os
 import pathlib as pth
 import signal
+import typing as typ
 
 import pytest
 
@@ -292,22 +293,27 @@ def test_acquire_lock_fails_before_the_command_can_start() -> None:
         guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=0.2, hooks=hooks)
 
 
-def test_restore_signal_dispositions_resets_sigpipe(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Python's ignored SIGPIPE must not leak into the guarded command."""
-    if os.name != "posix":
-        pytest.skip("SIGPIPE is a POSIX signal")
+@pytest.mark.skipif(os.name != "posix", reason="SIGPIPE is a POSIX signal")
+def test_replacement_runs_under_the_default_sigpipe_disposition() -> None:
+    """Python's ignored SIGPIPE must not leak into the guarded command.
 
-    calls: list[tuple[int, object]] = []
-    monkeypatch.setattr(
-        guard.signal,
-        "signal",
-        lambda signum, handler: calls.append((signum, handler)),
-    )
-    guard._restore_signal_dispositions()
-    assert calls == [(signal.SIGPIPE, signal.SIG_DFL)], (
-        f"the guard must restore SIGPIPE, got: {calls}"
+    A launch that fails gives the process its own disposition back. Under the
+    default, its next write to a closed pipe would kill it.
+    """
+    seen: list[object] = []
+
+    def refuse(_argv: list[str], _environ: dict[str, str]) -> typ.NoReturn:
+        """Record the disposition the command would inherit, then fail."""
+        seen.append(signal.getsignal(signal.SIGPIPE))
+        raise FileNotFoundError
+
+    before = signal.getsignal(signal.SIGPIPE)
+    status = guard._supervise(["missing"], {}, guard.ExecutionHooks(replace=refuse))
+
+    assert status == 127, f"a missing program must be reported: {status}"
+    assert seen == [signal.SIG_DFL], f"the command must get the default: {seen}"
+    assert signal.getsignal(signal.SIGPIPE) == before, (
+        "a failed launch must leave the process's own disposition"
     )
 
 
