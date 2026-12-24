@@ -125,11 +125,19 @@ CONFIGURATION_EXIT = 78
 DEFAULT_TIMEOUT_SECONDS = 3600.0
 
 
-def _restore_signal_dispositions() -> None:
-    """Undo Python's ignored SIGPIPE before process replacement."""
-    if os.name == "nt":
-        return
-    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+@contextlib.contextmanager
+def _default_sigpipe() -> cabc.Generator[None, None, None]:
+    """Undo Python's ignored SIGPIPE while the process is being replaced.
+
+    A successful replacement never returns, so the command starts with the
+    default disposition. If the process survives, its own disposition comes
+    back: under the default, a later write to a closed pipe would kill it.
+    """
+    previous = signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGPIPE, previous)
 
 
 def _launch_failure(program: str, error: OSError) -> int:
@@ -155,9 +163,9 @@ def _supervise(
             return _spawn_and_wait(argv, environ)
         except OSError as error:
             return _launch_failure(argv[0], error)
-    _restore_signal_dispositions()
     try:
-        hooks.replace(argv, dict(environ))
+        with _default_sigpipe():
+            hooks.replace(argv, dict(environ))
     except OSError as error:
         return _launch_failure(argv[0], error)
     message = "os.execvpe returned unexpectedly"
