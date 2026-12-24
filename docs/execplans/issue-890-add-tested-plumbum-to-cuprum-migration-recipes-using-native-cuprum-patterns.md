@@ -212,6 +212,9 @@ candidate, and the guide states the beta4 default in prose.
   rather than present, clarify the beta4 bounded-delivery default against the
   current inline tree, and make the timeout partial-output assertion exact with
   a five-second deadline.
+- [x] Correct the ExecPlan Outcomes base wording identified by the candidate
+  assessments: the PR is open on base `352d022ce`, with `ce2efae2f` recorded as
+  the historical base whose CI evidence is retained.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -570,17 +573,29 @@ mutating the parent process environment. The helpers that accept command
 results use the public `CommandResult` annotation and observed events use
 `ExecEvent`.
 
-Draft PR [#896](https://github.com/leynos/cuprum/pull/896) is open on base
-`ce2efae2f`. On content commit `72ad5335c` / empty CI-trigger head `79e91ac46`,
-hosted CI completed with all 25 checks terminal: 24 successes, one skip
-(`extended`), including `coverage`, `lint-test`, Python 3.13/3.14/3.15 suites,
-native-wheel legs, and wheel-install verification. Local gates on `72ad5335c`
-passed for `make check-fmt`, `make markdownlint` (0 issues including spelling),
+PR [#896](https://github.com/leynos/cuprum/pull/896) is open on base
+`352d022ce`; the earlier base `ce2efae2f` is historical. On that historical
+base, content commit `72ad5335c` / empty CI-trigger head `79e91ac46` hosted CI
+completed with all 25 checks terminal: 24 successes, one skip (`extended`),
+including `coverage`, `lint-test`, Python 3.13/3.14/3.15 suites, native-wheel
+legs, and wheel-install verification. Local gates on `72ad5335c` passed for
+`make check-fmt`, `make markdownlint` (0 issues including spelling),
 `make nixie`, `make typecheck`, `make lint`, `make test-selection`, and
 `make test-rust`; the full `make test-python` run hit two queue-induced
 `pytest-timeout` failures in `test_msrv_check_behaviour.py`, and the focused
 rerun passed (see `Surprises & Discoveries`). Logs are under
 `/tmp/*-72ad5335c.out`.
+
+On the rebased formal-review repair tree (content commit `6ce81449a`, published
+with identical tree at `91e917bea`; base `352d022ce`), all eight local gates
+passed sequentially: `make check-fmt` (3s), `make markdownlint` (37s; 0 issues
+including spelling), `make nixie` (1s), `make typecheck` (`ty 0.0.74`, 3s),
+`make lint` (353s), `make test-selection` (132 passed), `make test-python`
+(467s; 43 sessions, 9,273 passed, 365 skipped, 0 failed), and `make test-rust`
+(178s; nextest 315 passed/40 skipped and doctests green). Logs are under
+`/tmp/*-6ce81449a.out`. CodeRabbit's formal-review reconciliation reply
+`8014007494` confirmed the three inline fixes and recorded Testing (Overall) as
+passed on `91e917bea`.
 
 Clean candidate-install qualification on 2026-12-23 installed the CI-built pure
 wheel (`cuprum-0.2.0b3-py3-none-any.whl`) and native wheel
@@ -597,7 +612,7 @@ terminal guarantees on Windows. The documentation-example gate was not run on
 Windows, and no Windows recipe coverage is claimed. Published beta4 artefact
 qualification remains outstanding until beta4 is released and release tracker
 [#873](https://github.com/leynos/cuprum/issues/873) completes. PRs #881 (#826)
-and #874 (#830) were still open on 2026-12-23; the branch is rebased onto main
+and #874 (#830) were still open on 2026-12-24; the branch is rebased onto main
 `352d022ce` and carries the formal-review repairs for the current candidate.
 Integrated-candidate recheck belongs to that release workflow.
 
