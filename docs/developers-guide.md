@@ -10706,6 +10706,10 @@ Preserve any event loop already installed on the caller's thread. Check for
 reader cancellation before invoking another hook. Keep this policy out of
 shared drain settlement, where an asynchronous caller owns the event loop.
 
+Capture the synchronous callback scope when composing the stream callbacks.
+Pass it to the line handler so the handler can report a skipped hook once per
+scope without consulting the caller's context during delivery.
+
 At shutdown, take a snapshot of the private loop's remaining tasks, including
 work spawned by hooks. Skip cancellation for tasks already handling a request
 so they can finish cooperative cleanup. Use one monotonic deadline for task
@@ -10727,7 +10731,10 @@ finishes. Passing zero to the final join keeps shutdown within the same
 allowance. The shutdown future can complete just before the joining thread
 exits. If the warning from that zero-time join becomes an exception, preserve
 the command result. Other warnings retain their normal handling. Later versions
-enforce the timeout on the await themselves.
+enforce the timeout on the await themselves. Those versions can return normally
+after a timeout warning. Observe the allowance with a private-loop timer and
+cancel it after the join so the expiry record is independent of the caller's
+warning filters.
 
 During shutdown, `_retrieve_callback` owns late callback failures.
 `_report_shutdown_failure` reports failures from other tasks to the loop

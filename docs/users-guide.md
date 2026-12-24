@@ -4514,11 +4514,16 @@ on `cuprum_action` and `cuprum_outcome` to count them across runs:
   fields. The pending count refers to the single generator shutdown task, which
   can cover several generators.
 - `sync_executor_shutdown_expired` with outcome `expired` reports
-  `cuprum_executor_allowance_s` when the early Python 3.12 deadline expires or
-  Python promotes the executor timeout warning to an exception.
+  `cuprum_executor_allowance_s` when the executor exceeds its allowance. On
+  Python 3.12.3 and later, this includes timeouts where Python emits,
+  suppresses or promotes the warning to an exception. On Python 3.12.0 to
+  3.12.2, the deadline covers the wait before the final join. A warning from
+  the zero-time join after that wait completed does not count as expiry.
 
 These warnings describe the whole loop and carry no individual pipeline stage's
-execution ID.
+execution ID. At debug level, the same logger reports `sync_callback_skipped`
+with outcome `cancelled` once per run if cancellation prevents a new line hook
+from starting.
 
 What reached the exception depends on each stream's capture policy, exactly as
 it would on a completed result; a bounded policy may also have discarded part

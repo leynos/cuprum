@@ -87,11 +87,14 @@ class _CallbackBatch:
         else:
             await work
 
-    async def start(self) -> None:
+    async def start(self, scope: _sync_callbacks._CallbackScope) -> None:
         """Start each callback wrapper and wait until all work is parked."""
         for index, case in enumerate(self.cases):
             wrapper = asyncio.create_task(
-                _sync_callbacks._await_sync_callback(self._callback(index, case))
+                _sync_callbacks._await_sync_callback(
+                    self._callback(index, case),
+                    scope=scope,
+                )
             )
             self.owned.append(typ.cast("asyncio.Task[object]", wrapper))
         async with asyncio.timeout(_CALLBACK_STARTUP_S):
@@ -133,35 +136,35 @@ async def _drive_batch(cases: list[tuple[bool, bool, bool]]) -> _ShutdownOutcome
     asyncio.get_running_loop().set_exception_handler(_exception_handler(reports))
     batch = _CallbackBatch(cases)
     tracked: set[asyncio.Future[None]] = set()
-    token = _sync_callbacks._CALLBACK_TASKS.set(tracked)
-    try:
-        await batch.start()
-        pending_before = asyncio.all_tasks() - {asyncio.current_task()}
-        started_at = time.monotonic()
-        await _sync_callbacks._settle_callbacks(
-            set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
-            deadline=asyncio.get_running_loop().time() + _SETTLE_WINDOW_S,
-            allowance_s=_SETTLE_WINDOW_S,
-        )
-        elapsed = time.monotonic() - started_at
-        assert all(task.cancelling() > 0 for task in pending_before), (
-            "shutdown must request cancellation for every live callback layer"
-        )
-        assert all(batch.cancellation_seen), (
-            "every callback worker must observe its cancellation request"
-        )
-        await batch.release_and_reap(cancel_pending=False)
-        return _ShutdownOutcome(
-            elapsed,
-            tracked,
-            batch.owned,
-            batch.cancellation_seen,
-            reports,
-            batch.callback_errors,
-        )
-    finally:
-        await batch.release_and_reap()
-        _sync_callbacks._CALLBACK_TASKS.reset(token)
+    with _sync_callbacks._callback_scope() as scope:
+        tracked = scope.tasks
+        try:
+            await batch.start(scope)
+            pending_before = asyncio.all_tasks() - {asyncio.current_task()}
+            started_at = time.monotonic()
+            await _sync_callbacks._settle_callbacks(
+                set(tracked),
+                deadline=asyncio.get_running_loop().time() + _SETTLE_WINDOW_S,
+                allowance_s=_SETTLE_WINDOW_S,
+            )
+            elapsed = time.monotonic() - started_at
+            assert all(task.cancelling() > 0 for task in pending_before), (
+                "shutdown must request cancellation for every live callback layer"
+            )
+            assert all(batch.cancellation_seen), (
+                "every callback worker must observe its cancellation request"
+            )
+            await batch.release_and_reap(cancel_pending=False)
+            return _ShutdownOutcome(
+                elapsed,
+                tracked,
+                batch.owned,
+                batch.cancellation_seen,
+                reports,
+                batch.callback_errors,
+            )
+        finally:
+            await batch.release_and_reap()
 
 
 def _assert_batch_outcome(
@@ -226,7 +229,7 @@ def test_runner_clears_its_callback_registry_after_return() -> None:
     async def drive() -> None:
         """Retain an unfinished future through the scope's exceptional exit."""
         retained = asyncio.get_running_loop().create_future()
-        original = _sync_callbacks._CALLBACK_TASKS.get()
+        original = _sync_callbacks._current_callback_scope()
         await asyncio.sleep(0)
 
         assigned_sets: list[set[asyncio.Future[None]]] = []
@@ -234,8 +237,8 @@ def test_runner_clears_its_callback_registry_after_return() -> None:
         def fail_scope() -> None:
             """Force the scope finalizer through its error route."""
             with _sync_callbacks._callback_scope() as assigned:
-                assigned_sets.append(assigned)
-                assigned.add(retained)
+                assigned_sets.append(assigned.tasks)
+                assigned.tasks.add(retained)
                 message = "scope exit"
                 raise LookupError(message)
 
@@ -246,7 +249,7 @@ def test_runner_clears_its_callback_registry_after_return() -> None:
             retained.cancel()
         assert len(assigned_sets) == 1, "one callback scope must be created"
         assert not assigned_sets[0], "the registry must be cleared on exit"
-        assert _sync_callbacks._CALLBACK_TASKS.get() is original, (
+        assert _sync_callbacks._current_callback_scope() is original, (
             "the outer scope must be restored"
         )
 
