@@ -480,7 +480,7 @@ AMBRLEAKS = $(UV_RUN_ENV) $(GUARDED_UV) run --isolated --python $(DF12_PYTHON) a
 # does not move the Pylint plugin. The `skylos` extra carries the one Skylos
 # pin; Skylos parses source with its own runtime AST, so its tool environment
 # runs Python 3.14. `[tool.nose] version` is the only detector pin.
-DF12_GATES_SHA = 56ad71721c3f1f2164ec84b69150582488f1a927
+DF12_GATES_SHA = 53468d808fb322146f084bc282a83d934c62ebc5
 DF12_GATES = git+https://github.com/leynos/df12-python-lints.git@$(DF12_GATES_SHA)
 SKYLOS = $(UV_RUN_ENV) $(GUARDED_UV) tool run --python 3.14 --from \
   'df12-python-lints[skylos] @ $(DF12_GATES)' df12-skylos
