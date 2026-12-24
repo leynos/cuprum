@@ -177,8 +177,8 @@ def test_the_path_filter_covers_every_case_and_the_modules_it_exercises() -> Non
 
 def test_the_job_is_one_hosted_macos_leg_with_a_ceiling() -> None:
     """The leg must run on a real Mac and be bounded, with no silent failure."""
-    assert list(jobs(WORKFLOW)) == [LIFECYCLE_JOB], (
-        "the advisory workflow must keep exactly one job"
+    assert set(jobs(WORKFLOW)) - {"report-failure"} == {LIFECYCLE_JOB}, (
+        "the advisory workflow must keep one leg, besides its failure reporter"
     )
     declared = job(WORKFLOW, LIFECYCLE_JOB)
     assert declared.get("runs-on") == MACOS_LABEL, (

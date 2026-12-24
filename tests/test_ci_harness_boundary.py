@@ -62,13 +62,13 @@ def test_projection_preserves_the_detector_and_admission_contract(
 
 
 def test_scheduled_harness_cannot_start_paid_ci_jobs() -> None:
-    """The weekly compatibility run must own a separate single-job workflow."""
+    """The weekly compatibility run must own a separate workflow."""
     harness = workflow_document("benchmark-gate-harness.yml")
     ci = workflow_document("ci.yml")
     harness_jobs = harness["jobs"]
     assert isinstance(harness_jobs, dict), "harness jobs must be a mapping"
-    assert set(harness_jobs) == {"workflow-harness"}, (
-        "scheduled workflow must contain only the harness"
+    assert set(harness_jobs) - {"report-failure"} == {"workflow-harness"}, (
+        "scheduled workflow must contain only the harness and its reporter"
     )
     triggers = harness.get("on", harness.get(True))
     ci_triggers = ci.get("on", ci.get(True))

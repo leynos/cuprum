@@ -31,6 +31,9 @@ SHARED_ACTIONS_REFERENCE = re.compile(
 )
 VALID_COMMIT_SHA = "0123456789abcdef0123456789abcdef01234567"
 EXPECTED_SHARED_ACTIONS_TARGETS = {
+    "benchmark-gate-harness.yml": {
+        ".github/actions/report-scheduled-failure",
+    },
     "ci.yml": {
         ".github/actions/ci-telemetry-finish",
         ".github/actions/ci-telemetry-start",
@@ -62,7 +65,11 @@ EXPECTED_SHARED_ACTIONS_TARGETS = {
         ".github/workflows/delayed-pr-comment.yml",
     },
     "loom.yml": {
+        ".github/actions/report-scheduled-failure",
         ".github/actions/setup-rust",
+    },
+    "macos-lifecycle.yml": {
+        ".github/actions/report-scheduled-failure",
     },
     "mutation-testing.yml": {
         ".github/actions/report-scheduled-failure",
