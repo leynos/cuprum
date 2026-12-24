@@ -176,6 +176,7 @@
       'cuprum/_subprocess_timeout.py',
       'cuprum/_subprocess_wait.py',
       'cuprum/_subprocess_wait_types.py',
+      'cuprum/_sync_callback_loop.py',
       'cuprum/_sync_callback_observation.py',
       'cuprum/_sync_callback_shutdown.py',
       'cuprum/_sync_callbacks.py',

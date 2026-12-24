@@ -70,6 +70,7 @@ from cuprum._streams import _consume_stream, _RelayDiagnostics, _StreamConfig
 from cuprum._subprocess_startup_abandon import _record_started
 from cuprum._subprocess_stdin import _spawn_run_stdin_writer
 from cuprum._subprocess_wait_types import _RunTaskOwnership
+from cuprum._sync_callbacks import _current_callback_scope
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -105,6 +106,7 @@ def _create_stream_callback(
             on_line=execution.on_line,
             started_at=execution.started_at,
         ),
+        callback_scope=_current_callback_scope(),
     )
 
 

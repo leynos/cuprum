@@ -22,6 +22,7 @@ from cuprum._line_callbacks import (
     _StageStreamCallbacks,
 )
 from cuprum._streams import _consume_stream, _RelayDiagnostics
+from cuprum._sync_callbacks import _current_callback_scope
 from cuprum.echo_events import EchoStream
 
 if typ.TYPE_CHECKING:
@@ -118,7 +119,10 @@ def _create_stage_capture_tasks(
         started_at=request.started_at,
     )
     stderr_on_line = _compose_observation_line_callback(
-        request.observation, "stderr", callbacks
+        request.observation,
+        "stderr",
+        callbacks,
+        callback_scope=_current_callback_scope(),
     )
     stderr_relay_diagnostics: _RelayDiagnostics | None = None
     if config.consumes_stderr:
@@ -143,7 +147,10 @@ def _create_stage_capture_tasks(
         return stderr_task, stdout_task, (stderr_relay_diagnostics, None)
 
     stdout_on_line = _compose_observation_line_callback(
-        request.observation, "stdout", callbacks
+        request.observation,
+        "stdout",
+        callbacks,
+        callback_scope=_current_callback_scope(),
     )
     stdout_relay_diagnostics: _RelayDiagnostics | None = None
     if config.consumes_stdout:
