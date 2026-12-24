@@ -3243,16 +3243,19 @@ from it. `_wait_for_exit_code` and `_stop_child` read that policy rather than
 re-deriving ownership from the `ProcessGroupPolicy` value, so a spawn path that
 recorded no ownership cannot silently acquire group teardown.
 
-`_line_callbacks.py` owns `_LineActivity`, the in-flight callback tracker the
-post-exit drain reads. A consumer task that is still pending cannot say whether
-a callback is running or a reader is waiting for end-of-file, so the record
-reports whether line work is in flight. The record also publishes a started
-event that fires when a callback begins while the pipe window runs, so the
-drain returns to its work budget instead of spending the pipe allowance on work
-that has only just started. The drain's work and pipe windows are measured from
-the work-start and settlement samples; when the run deadline has already
-expired, the record's last-completion time also classifies line work that
-finished late.
+The post-exit drain reads `_LineActivity` to track callbacks. Only the line
+dispatcher pairs `begin()` with `finish_hook()` after the hook returns.
+Synchronous work ends immediately. For an awaitable, the dispatcher passes the
+tracked awaitable back to the reader so completion or cancellation ends the
+work. If the hook raises before returning, the dispatcher ends the work itself.
+A consumer task that is still pending cannot say whether a callback is running
+or a reader is waiting for end-of-file, so the record reports whether line work
+is in flight. The record also publishes a started event that fires when a
+callback begins while the pipe window runs, so the drain returns to its work
+budget instead of spending the pipe allowance on work that has only just
+started. The drain's work and pipe windows are measured from the work-start and
+settlement samples; when the run deadline has already expired, the record's
+last-completion time also classifies line work that finished late.
 
 The host side of that settlement is split so each decision has one home.
 `_supervisor_teardown.py` owns the allowance: `settle_cleanup` waits for the

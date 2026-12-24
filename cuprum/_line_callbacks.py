@@ -96,6 +96,15 @@ class _LineActivity:
         if self.in_flight == 0 and self._idle is not None:
             self._idle.set()
 
+    def finish_hook(
+        self, outcome: _LineHookOutcome, clock: cabc.Callable[[], float]
+    ) -> _LineHookOutcome:
+        """End synchronous work now or track the awaitable through settlement."""
+        if outcome is None:
+            self.end(clock)
+            return None
+        return _record_line_outcome(outcome, self, clock)
+
     def cancel(self) -> None:
         """Record that a callback was cancelled rather than completing."""
         self.in_flight -= 1
@@ -293,13 +302,7 @@ def _skip_or_invoke_line_hook(
     event: LineEvent | None = None,
     reporter: callback_observation._CallbackReporter | None = None,
 ) -> _LineHookOutcome:
-    """Report a skipped hook once or dispatch the next line to the caller.
-
-    Returns
-    -------
-    _LineHookOutcome
-        The callback result, or None when no hook may be invoked.
-    """
+    """Report a skipped hook once or dispatch the next line to the caller."""
     if _skip_line_hook(context):
         scope = context.callback_scope
         if scope is not None and scope.record_skip():
@@ -312,34 +315,23 @@ def _skip_or_invoke_line_hook(
 def _invoke_on_line(
     line: str, *, context: _LineEmissionContext, event: LineEvent | None = None
 ) -> _LineHookOutcome:
-    """Stamp a line, invoke its hook and retain asynchronous callback ownership.
-
-    Returns
-    -------
-    _LineHookOutcome
-        The caller's result, or None when no hook is installed.
-    """
+    """Invoke an eligible line hook and track its synchronous or deferred work."""
     if context.on_line is None:
         return None
     activity = context.activity
-    if activity is None:
-        outcome = context.on_line(
-            _stamp_line(line, context=context) if event is None else event
-        )
-        return _scope_line_callback(outcome, scope=context.callback_scope)
-    activity.begin()
+    if activity is not None:
+        activity.begin()
     try:
-        outcome = context.on_line(
-            _stamp_line(line, context=context) if event is None else event
-        )
+        stamped = _stamp_line(line, context=context) if event is None else event
+        outcome = context.on_line(stamped)
     except BaseException:
-        activity.end(context.monotonic_clock)
+        if activity is not None:
+            activity.end(context.monotonic_clock)
         raise
     outcome = _scope_line_callback(outcome, scope=context.callback_scope)
-    if outcome is None:
-        activity.end(context.monotonic_clock)
-        return None
-    return _record_line_outcome(outcome, activity, context.monotonic_clock)
+    if activity is None:
+        return outcome
+    return activity.finish_hook(outcome, context.monotonic_clock)
 
 
 async def _record_line_outcome(

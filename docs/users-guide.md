@@ -5075,18 +5075,22 @@ supervisor exit before the `started` announcement also raises `RuntimeError`.
 The command may already exist in those cases because the supervisor creates it
 before announcing it. Cuprum reclaims the supervisor on startup failure.
 
-Once the command has started, the reader retains a decode failure in an
-`exited` or `final` record as the run's final error. The reader does not raise
-the decode error at that point. A command the supervisor cannot create keeps
-its ordinary error: a missing executable is still `FileNotFoundError`, and
-invalid command arguments such as an embedded NUL raise `ValueError`. If a
-supervisor ends without recording the command's exit status, cuprum raises a
-`RuntimeError` instead of returning a result with a guessed status. A procfs
-mount rendered in another PID namespace is refused before the command starts,
-because its child numbers could name unrelated processes. The supervisor also
-needs the kernel's per-task children list (`/proc/<pid>/task/<tid>/children`)
-to discover its subtree; a kernel that does not expose it is refused as a setup
-failure before the command is created.
+If the supervisor cannot create the command, cuprum preserves the original
+error. A missing executable raises `FileNotFoundError`. Invalid arguments such
+as an embedded NUL raise `ValueError`.
+
+After startup, the reader retains a malformed record's decode error internally.
+Without a valid command exit status, cuprum raises `RuntimeError` instead of
+guessing the status. If decoding failed, that error is the cause of the
+`RuntimeError`. If the supervisor already reported a valid exit and the `final`
+record is malformed, cleanup remains unproven. Cuprum can still return the
+command result with that exit status.
+
+A procfs mount rendered in another PID namespace is refused before the command
+starts, because its child numbers could name unrelated processes. The
+supervisor also needs the kernel's per-task children list
+(`/proc/<pid>/task/<tid>/children`) to discover its subtree; a kernel that does
+not expose it is refused as a setup failure before the command is created.
 
 #### Cleanup diagnostics
 
