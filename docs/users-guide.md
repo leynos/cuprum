@@ -4332,16 +4332,23 @@ same argv disclosure risk; see
 Sink writes and flushes use bounded delivery by default. A slow destination
 therefore does not hold the run's event loop in a write or flush. The default
 queue holds up to 256 KiB and the shared worker gets one 50 ms settlement
-allowance for drain and close. On standard output and error, bounded workers
-write directly to the built-in raw file beneath Python's buffered writer. This
-keeps a blocked daemon from holding the buffer lock needed at interpreter
-shutdown. Flush caller-owned buffered output before the run if ordering
-matters. Caller buffers and custom adapters can still block shutdown. On this
-raw route, generated frames and heartbeat lines use UTF-8 with LF, without a
-byte-order mark. Lone surrogates in text are backslash-escaped so later output
-can still be delivered. Binary child data passes through unchanged. Select
-inline delivery to preserve Python text stream encoding, newline translation
-and buffered ordering.
+allowance for drain and close.
+
+Bounded workers write directly to the raw file only for an exact built-in
+`io.TextIOWrapper` over `io.BufferedWriter` over `io.FileIO` on file descriptor
+1 or 2. This keeps a blocked daemon from holding the buffer lock needed at
+interpreter shutdown. Flush caller-owned buffered output before the run if
+ordering matters. Caller buffers and custom adapters can still block shutdown.
+On this raw route, generated frames and heartbeat lines use UTF-8 with LF,
+without a byte-order mark. Lone surrogates in text are backslash-escaped so
+later output can still be delivered. Binary child data passes through
+unchanged. Select inline delivery to preserve Python text stream encoding,
+newline translation and buffered ordering.
+
+Other stream stacks retain their usual methods. For example, `python -u`
+removes the buffered writer. GitHub Actions frames then use the text stream's
+encoding and error policy. A non-ASCII group title can fail with strict ASCII
+encoding.
 
 A deliberately smaller queue is useful when lower retention matters:
 

@@ -10947,6 +10947,20 @@ finalize an adopted session after delivery settles.
 `_delivery_lifecycle` and finalization in `_sink_session_operations` whenever
 changing the drain boundary.
 
+`_delivery_writer.py` and `sinks/github_actions.py` call
+`_delivery_standard.py`'s `_write_standard` to avoid holding CPython's buffer
+locks during shutdown. It bypasses only exact built-in `io.TextIOWrapper` and
+`io.BufferedWriter` layers over `io.FileIO` on file descriptors 1 and 2. The
+writer supplies an admission callback to check abandonment before each raw data
+write, including retries after short writes. Framing remains part of session
+opening and closing. No progress raises `BlockingIOError`. Application adapters
+retain their own semantics.
+
+`_delivery_payload.py` resolves binary and text destinations on the worker.
+`_delivery_report.py` freezes categorical losses and installs a `NullHandler` on
+`cuprum.delivery`. Unconfigured warnings cannot fall back to stderr.
+Configured handlers still receive records through normal propagation.
+
 ### Delivery verification tools
 
 When supported CPython versions change, recheck the private thread registry and

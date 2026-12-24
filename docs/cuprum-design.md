@@ -1816,6 +1816,12 @@ workers, excluding active writes. Concurrent updates can span a sample.
 Collector calls run outside accounting locks. A framed setup refusal emits
 `capacity_exhausted` on stderr.
 
+A daemon blocked in a buffered standard write can cause CPython to abort during
+shutdown. Bounded workers therefore bypass the text and buffer locks on the
+[supported standard streams](developers-guide.md#presentation-ownership). This
+trades ordering against caller-buffered output for shutdown safety. Unbuffered
+streams and custom adapters keep their normal methods.
+
 The `cuprum.delivery` logger propagates to configured handlers. A null handler
 prevents implicit fallback to stderr, whose pipe may already be full.
 Application handlers must avoid blocking shutdown. Relay diagnostics remain

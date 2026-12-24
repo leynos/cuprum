@@ -182,6 +182,8 @@ these modules.
   metadata and worker-only decoder fallback.
 - [`_delivery_queue.py`](../cuprum/_delivery_queue.py) owns atomic FIFO
   admission, byte accounting and discard.
+- [`_delivery_standard.py`](../cuprum/_delivery_standard.py) writes directly
+  to supported standard descriptors to keep shutdown buffer locks free.
 - [`_delivery_report.py`](../cuprum/_delivery_report.py) freezes loss and error
   diagnostics and emits categorical warnings on the retiring worker.
 - [`_sink_session_operations.py`](../cuprum/_sink_session_operations.py) calls
