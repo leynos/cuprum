@@ -13,6 +13,7 @@ import threading
 import typing as typ
 from concurrent import futures
 
+from cuprum._delivery_report import _DELIVERY_LOGGER
 from cuprum._fail_open_logging import _emit_record
 
 if typ.TYPE_CHECKING:
@@ -59,7 +60,7 @@ class _DeliveryStartup[T]:
                 self._retire()
             except BaseException:  # ruff: ignore[blind-except] - retain a payload-free failure category.
                 _emit_record(
-                    logging.getLogger("cuprum.delivery"),
+                    _DELIVERY_LOGGER,
                     logging.WARNING,
                     ("late_session_retirement_failed", ()),
                     extra={"operation": "retire", "error_category": "close_failed"},

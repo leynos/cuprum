@@ -18,6 +18,13 @@ if typ.TYPE_CHECKING:
     from cuprum.echo_events import EchoStream
 
 
+# An unconfigured logger would let logging.lastResort hold stderr's buffer
+# and handler locks during interpreter shutdown. Propagate to application
+# handlers normally, without implicitly opening a second presentation path.
+_DELIVERY_LOGGER = logging.getLogger("cuprum.delivery")
+_DELIVERY_LOGGER.addHandler(logging.NullHandler())
+
+
 @dc.dataclass(frozen=True, slots=True)
 class _DeliveryFailure:
     """A destination failure without its exception or payload details."""
@@ -59,7 +66,7 @@ class _DeliveryReport:
             return
         category = "delivery_error" if self.failures else "undelivered"
         _emit_record(
-            logging.getLogger("cuprum.delivery"),
+            _DELIVERY_LOGGER,
             logging.WARNING,
             ("presentation_delivery_failed", ()),
             extra={"operation": "drain", "error_category": category},

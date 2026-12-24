@@ -12,21 +12,20 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-
-@pytest.mark.skipif(os.name != "posix", reason="requires POSIX pipe blocking modes")
-@pytest.mark.parametrize("stream", ["stdout", "stderr"])
-def test_full_standard_pipe_allows_normal_exit(stream: str) -> None:
-    """An abandoned write must leave the interpreter's shutdown flush free."""
-    script = textwrap.dedent("""
+_PIPE_PROBE = textwrap.dedent("""
         import os
+        import io
+        import logging
+        import threading
         import resource
         import sys
-        from cuprum import RunOutputOptions
+        from cuprum import ExecutionContext, RunOutputOptions
         from cuprum.echo_events import EchoErrorCategory
         from tests.helpers.catalogue import python_builder
 
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        stream = sys.argv[1]
+        mode = sys.argv[1]
+        stream = "stdout" if mode == "stdout" else "stderr"
         fd = getattr(sys, stream).fileno()
         os.set_blocking(fd, False)
         try:
@@ -34,6 +33,34 @@ def test_full_standard_pipe_allows_normal_exit(stream: str) -> None:
                 os.write(fd, b'x' * 4096)
         except BlockingIOError:
             os.set_blocking(fd, True)
+
+        if mode in {"warning", "configured"}:
+            class FailedSink(io.StringIO):
+                def write(self, data):
+                    raise OSError("private failure text")
+
+            log = io.StringIO()
+            if mode == "configured":
+                logging.getLogger().addHandler(logging.StreamHandler(log))
+            result = python_builder()("-c", "print('retained')").run_sync(
+                timeout=3, output=RunOutputOptions(echo_stdout=True),
+                context=ExecutionContext(stdout_sink=FailedSink()),
+            )
+            if result.stdout != "retained\\n" or not any(
+                item.error_category is EchoErrorCategory.DELIVERY_ERROR
+                for item in result.relay_fallbacks
+            ):
+                sys.exit(4)
+            print("returned", flush=True)
+            for thread in threading.enumerate():
+                if thread.name == "cuprum-output-delivery":
+                    thread.join(2)
+                    if thread.is_alive():
+                        sys.exit(5)
+            expected = "presentation_delivery_failed\\n" if mode == "configured" else ""
+            if log.getvalue() != expected:
+                sys.exit(6)
+            sys.exit(0)
 
         command = python_builder()("-c", f"import sys; sys.{stream}.write('y'*16384)")
         result = command.run_sync(
@@ -45,13 +72,19 @@ def test_full_standard_pipe_allows_normal_exit(stream: str) -> None:
                    for item in result.relay_fallbacks):
             sys.exit(3)
     """)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX pipe blocking modes")
+@pytest.mark.parametrize("stream", ["stdout", "stderr", "warning", "configured"])
+def test_full_standard_pipe_allows_normal_exit(stream: str) -> None:
+    """Neither echo nor fallback logging may block interpreter shutdown."""
     reader, writer = os.pipe()
     try:
         # communicate() would drain the blocked stream if we used PIPE for it.
         completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - isolated shutdown probe.
-            [sys.executable, "-c", script, stream],
+            [sys.executable, "-c", _PIPE_PROBE, stream],
             stdout=writer if stream == "stdout" else subprocess.PIPE,
-            stderr=writer if stream == "stderr" else subprocess.PIPE,
+            stderr=subprocess.PIPE if stream == "stdout" else writer,
             check=False,
             timeout=10,
         )
@@ -59,6 +92,8 @@ def test_full_standard_pipe_allows_normal_exit(stream: str) -> None:
         os.close(writer)
         os.close(reader)
     assert completed.returncode == 0, (completed.returncode, completed.stderr)
+    if stream in {"warning", "configured"}:
+        assert completed.stdout == b"returned\n", "the public call must return"
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])

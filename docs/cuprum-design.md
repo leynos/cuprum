@@ -1816,10 +1816,14 @@ workers, excluding active writes. Concurrent updates can span a sample.
 Collector calls run outside accounting locks. A framed setup refusal emits
 `capacity_exhausted` on stderr.
 
-The `cuprum.delivery` logger reports failed late retirement and warns about
-delivery failure or abandonment on worker exit. A permanently stalled worker
-cannot emit its exit warning. Use the gauges and loop-side events for timely
-diagnosis. The worker emits categories without destination or exception text.
+The `cuprum.delivery` logger propagates to configured handlers. A null handler
+prevents implicit fallback to stderr, whose pipe may already be full.
+Application handlers must avoid blocking shutdown. Relay diagnostics remain
+available without logging configuration. The logger reports failed late
+retirement and warns about delivery failure or abandonment on worker exit. A
+permanently stalled worker cannot emit its exit warning. Use the gauges and
+loop-side events for timely diagnosis. The worker emits categories without
+destination or exception text.
 
 Adapters inheriting the internal `_StderrSink` marker receive a routed
 `SessionStart` for bounded opening. The bracket pins the default stderr and the
