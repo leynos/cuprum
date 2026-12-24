@@ -7,6 +7,11 @@ Killing a child makes its children the supervisor's children, and the next scan
 finds them. Process groups are never signalled, so the reuse window ADR-021
 records for a group name does not apply.
 
+Scanning, signalling and reaping share one identity rule. Reaping retires
+the signal history for that PID before a later scan can reuse it. The final
+record pairs the command ledger's status and usage with the cleanup round's
+survivor and failure counts.
+
 The scan and the signalling are injectable so the identity and failure rules can
 be tested deterministically without racing a real process tree.
 """

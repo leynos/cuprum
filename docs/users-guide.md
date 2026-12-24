@@ -5069,21 +5069,24 @@ values. Locale initialization in the supervisor cannot change the command's
 `LC_CTYPE`. The encoded spawn request, including that environment, must fit in
 8 MiB. An oversized request raises `ValueError` before supervisor startup.
 
-A kernel refusal of the subreaper request or a malformed protocol record is
-raised as a `RuntimeError` naming the stage, before the command exists. A
-supervisor that exits before reporting a started command is a startup failure
-too, but the command may already exist: the supervisor creates it before
-announcing it, so cuprum reclaims the supervisor and reports the failure
-without promising the command was never started. A command the supervisor
-cannot create keeps its ordinary error: a missing executable is still
-`FileNotFoundError`, and invalid command arguments such as an embedded NUL raise
-`ValueError`. If a supervisor ends without recording the command's exit
-status, cuprum raises a `RuntimeError` instead of returning a result with a
-guessed status. A procfs mount rendered in another PID namespace is refused
-before the command starts, because its child numbers could name unrelated
-processes. The supervisor also needs the kernel's per-task children list
-(`/proc/<pid>/task/<tid>/children`) to discover its subtree; a kernel that does
-not expose it is refused as a setup failure before the command is created.
+If the kernel refuses the subreaper request, cuprum raises a `RuntimeError`
+naming the stage before the command exists. An invalid control record or a
+supervisor exit before the `started` announcement also raises `RuntimeError`.
+The command may already exist in those cases because the supervisor creates it
+before announcing it. Cuprum reclaims the supervisor on startup failure.
+
+Once the command has started, the reader retains a decode failure in an
+`exited` or `final` record as the run's final error. The reader does not raise
+the decode error at that point. A command the supervisor cannot create keeps
+its ordinary error: a missing executable is still `FileNotFoundError`, and
+invalid command arguments such as an embedded NUL raise `ValueError`. If a
+supervisor ends without recording the command's exit status, cuprum raises a
+`RuntimeError` instead of returning a result with a guessed status. A procfs
+mount rendered in another PID namespace is refused before the command starts,
+because its child numbers could name unrelated processes. The supervisor also
+needs the kernel's per-task children list (`/proc/<pid>/task/<tid>/children`)
+to discover its subtree; a kernel that does not expose it is refused as a setup
+failure before the command is created.
 
 #### Cleanup diagnostics
 

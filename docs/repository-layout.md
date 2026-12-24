@@ -300,6 +300,81 @@ under both routes.
 
 _Table 7: Pipeline stream modules and their responsibilities._
 
+## Subprocess execution boundaries
+
+The subprocess execution implementation is split by lifecycle concern across
+`cuprum/_subprocess_execution.py`, `cuprum/_subprocess_spawn.py`,
+`cuprum/_subprocess_stream_run.py`, `cuprum/_subprocess_streams.py`,
+`cuprum/_stdio_plan.py`, `cuprum/_stdio_ownership.py`,
+`cuprum/_subprocess_stdin.py`, `cuprum/_subprocess_stdin_stream.py`,
+`cuprum/_subprocess_stdin_errors.py`, `cuprum/_subprocess_stdin_reclaim.py`,
+`cuprum/_subprocess_stdin_write.py`, `cuprum/_subprocess_stream_exit.py`,
+`cuprum/_subprocess_stream_deadline.py`, `cuprum/_subprocess_stream_direct.py`,
+`cuprum/_subprocess_stream_recovery.py`, `cuprum/_subprocess_stream_wait.py`,
+`cuprum/_subprocess_stream_settlement.py`,
+`cuprum/_subprocess_stream_reconcile.py`, `cuprum/_subprocess_stdin_hold.py`,
+`cuprum/_stream_drain_bound.py`, `cuprum/_cleanup_windows.py`,
+`cuprum/_stream_capture_finalize.py`, `cuprum/_stream_late_io.py`,
+`cuprum/_stream_writer_completion.py`, `cuprum/_process_owner_seams.py`,
+`cuprum/_stdio_binding_guards.py`, `cuprum/_stdio_diagnostics.py`,
+`cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
+`cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
+`cuprum/_subprocess_task_outcomes.py`, `cuprum/_stream_consumer_errors.py`,
+`cuprum/_subprocess_stream_release.py`, `cuprum/_subprocess_wait.py`,
+`cuprum/_stream_drain.py`, `cuprum/_subprocess_direct_run.py`,
+`cuprum/_command_finalization.py`, and `cuprum/_pipeline_settlement.py`.
+`cuprum/_subprocess_task_outcomes.py` owns the classification of a settled
+stdin writer or stream consumer — the `_StdinWriterLog` publication, the writer
+and consumer outcome queries, and the completion-ordered post-exit wait
+`_await_consumer_outcomes` — while `cuprum/_stream_consumer_errors.py` is the
+leaf that owns `ConsumerCancelledError` and `ConsumerStreamName`. Pipeline
+startup has its own boundary in `cuprum/_pipeline_spawn.py`, which starts the
+stages and tears down a partial spawn; `cuprum/_process_lifecycle.py` keeps
+termination, while the shared `_shielded_cleanup` primitive lives in its own
+`cuprum/_shielded_cleanup.py` — the seam every teardown route imports, so no
+route's module owns another's cancellation policy — and
+`cuprum/_process_signal.py` owns the two decisions teardown makes about a
+single process — what a signal is delivered to, and what a completed teardown
+waits for. Keep the public observer API separate from private heartbeat timing
+and rendering. See [idle heartbeat modules](#idle-heartbeat-modules) for the
+dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
+[ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
+accepted rationale and compatibility constraints.
+
+`_subprocess_stream_wait.py` owns one round of the post-exit drain: the
+auxiliary waiters a round needs (the line activity's idle and started events,
+and the stdin writer's idle event), the bounded `asyncio.wait` that cancels and
+settles them in a `finally`, and `_abandon_suppressed`, which gives a consumer
+that ignores cancellation the cleanup window before the run abandons it.
+`cuprum/_cleanup_windows.py` is the leaf that owns the bounded cleanup windows
+shared by modules that cannot import one another: `_INCOMPLETE_CLEANUP_DRAIN_S`
+(the two-second allowance for settled cleanup) and `_READER_SETTLE_S` (its
+half, the window in which a drain's readers must settle), together with
+`_observation_clock` and `_retrieve_task_outcome`, which lets the stdin reclaim
+and the bounded drain observe a task's outcome without importing each other.
+`cuprum/_stream_drain_bound.py` owns the bounded reader settlement itself:
+`_gather_within_window` gathers a drain's consumers inside `_READER_SETTLE_S`,
+and `_consumer_awaitable` supplies an already-settled stand-in for a stream
+with no consumer task so result slots stay aligned with their streams.
+`_stream_drain.py` calls `_gather_within_window` for the bounded join, and
+`_subprocess_stream_deadline.py` reads `_INCOMPLETE_CLEANUP_DRAIN_S` and
+`_observation_clock` when it decides whether an unproven drain's window has
+expired. `_subprocess_stream_settlement.py` reaches the reader window through
+`_stream_drain`, and reads `_INCOMPLETE_CLEANUP_DRAIN_S` for its own
+caller-cancellation wait; `_subprocess_task_outcomes.py` and
+`_subprocess_stdin_reclaim.py` use `_observation_clock` and
+`_retrieve_task_outcome` from the same leaf.
+`cuprum/_subprocess_stream_reconcile.py` owns the policy split that chooses a
+bounded streamed reconciliation for a supervised run and an unbounded one for
+every other policy. `_subprocess_stream_settlement.py` owns the reconciliation
+that follows a collection expiry, including the bounded caller-cancellation
+wait: a settlement that suppresses cancellation is abandoned after
+`_INCOMPLETE_CLEANUP_DRAIN_S` rather than holding the caller's cancellation
+indefinitely. Abandonment also runs `_release_abandoned_run`, which closes the
+spill files and the parent-side output pipes itself, because the settlement's
+own teardown — the only other place those are closed — never runs once the
+settlement is abandoned.
+
 ## Supervised-descendant modules
 
 `ProcessGroupPolicy.SUPERVISE_DESCENDANTS` runs a per-run child-subreaper
@@ -354,7 +429,7 @@ and the shared teardown modules own one responsibility each:
 | `cuprum/_teardown_policy.py`              | The grace period and the per-process ownership record                                            |
 | `cuprum/_subprocess_context.py`           | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`)                              |
 | `cuprum/_group_teardown.py`               | The unsettled-teardown reports and the `group_teardown` execution event                          |
-| `cuprum/_signal_reporting.py`             | The signal-target wrapper `signal_target_or_report` and its refusal report                       |
+| `cuprum/_signal_reporting.py`             | The signal-target wrapper `signal_or_publish_refusal` and its refusal report                     |
 
 _Table 8: Supervised-descendant, process-group ownership, and teardown modules._
 

@@ -69,7 +69,7 @@ from cuprum._process_group import (
     _GroupProbe,
     _probe_group,
 )
-from cuprum._signal_reporting import SignalDelivery, signal_target_or_report
+from cuprum._signal_reporting import SignalDelivery, signal_or_publish_refusal
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -141,7 +141,7 @@ def _settlement_of(
     in :mod:`cuprum._process_group` and in this module's docstring.
 
     The probe is asked only where
-    :func:`~cuprum._signal_reporting.signal_target_or_report` would signal.
+    :func:`~cuprum._signal_reporting.signal_or_publish_refusal` would signal.
     A child with no pid has no group name to ask about, and that helper falls
     back to the direct route there, so the run is judged by the direct route
     here rather than by a probe neither of them would make.
@@ -260,7 +260,7 @@ async def _escalate_after_grace(
         Whether the escalation was delivered. ``False`` means the target had
         settled or gone by the time it was considered, or the escalation itself
         raised. Only the last is a kernel refusal, reported through
-        :func:`~cuprum._signal_reporting.signal_target_or_report`; the others
+        :func:`~cuprum._signal_reporting.signal_or_publish_refusal`; the others
         are silent by design.
     """
     if not _members_remain_to_signal(
@@ -271,7 +271,7 @@ async def _escalate_after_grace(
     ):
         return False
     if (
-        signal_target_or_report(
+        signal_or_publish_refusal(
             process,
             observation=observation,
             owns_group=owns_group,

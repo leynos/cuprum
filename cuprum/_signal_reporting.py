@@ -36,14 +36,14 @@ class SignalDelivery(enum.Enum):
     REFUSED = "refused"
 
 
-def signal_target_or_report(
+def signal_or_publish_refusal(
     process: asyncio.subprocess.Process,
     *,
     observation: _StageObservation | None,
     owns_group: bool,
     group_signal: int,
 ) -> SignalDelivery:
-    """Signal the run's teardown target, reporting what cannot report itself.
+    """Signal the teardown target and publish a refusal if the kernel denies it.
 
     One function rather than a delivery helper plus a wrapper: the syscall's
     answer and its interpretation are one decision, and this is the only place

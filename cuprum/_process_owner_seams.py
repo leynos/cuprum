@@ -25,7 +25,11 @@ class _ExitWaiter(typ.Protocol):
     """A process that publishes its exit through the handle's own waiter."""
 
     async def wait_for_exit(self) -> int:
-        """Await the process's own exit and return its status."""
+        """Await exit and publish the status on the handle before returning it.
+
+        A supervised handle also publishes the command's resource usage.
+        The caller requests supervisor cleanup separately.
+        """
 
 
 @typ.runtime_checkable
