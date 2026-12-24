@@ -10971,7 +10971,14 @@ verify interrupted launches.
 `make delivery-bench` runs public command workloads and emits JSON
 measurements. Set `DELIVERY_BENCH_BACKEND` to `python` or `rust` to choose the
 execution backend. See the [benchmark guide](../benchmarks/README.md) for
-workloads and output fields.
+workloads and output fields. Check the measurement harness with
+`uv run pytest -q scripts/tests/test_delivery_bench.py`.
+
+Run `uv run pytest -q -rs cuprum/unittests/test_delivery_reducers_crosshair.py`
+to check five PEP 316 contracts with CrossHair. They cover payload reservation
+and transfer, worker retirement, settlement deadlines and saturating counters.
+Each condition has a 60-second timeout. The tests skip if CrossHair cannot
+load. The delivery workflow rejects skips. A timeout gives no proof.
 
 `make delivery-model` explores the bounded lifecycle model, and
 `make delivery-model-negative` verifies that the two deliberate ownership
