@@ -92,6 +92,11 @@ async def _shutdown_executor(
     """Bound executor joining while preserving a pending command outcome."""
     if python_version < (3, 12, 3):
         return await _join_legacy_executor(loop, allowance_s)
+    # A normal return can mean either completion or a non-fatal timeout
+    # warning. Observe the same deadline on the private loop without changing
+    # warning filters shared with the caller or other threads.
+    expired = asyncio.Event()
+    timer = loop.call_later(allowance_s, expired.set)
     try:
         await loop.shutdown_default_executor(timeout=allowance_s)
     except RuntimeWarning as error:
@@ -101,5 +106,7 @@ async def _shutdown_executor(
         if not _is_executor_timeout_warning(error, allowance_s):
             raise
         return _ExecutorOutcome.EXPIRED
+    finally:
+        timer.cancel()
 
-    return _ExecutorOutcome.SETTLED
+    return _ExecutorOutcome.EXPIRED if expired.is_set() else _ExecutorOutcome.SETTLED

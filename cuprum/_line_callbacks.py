@@ -25,8 +25,14 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from cuprum import _sync_callback_observation as callback_observation
 from cuprum._line_event_emitter import _LineEventEmitter
-from cuprum._sync_callbacks import _scope_line_callback, _sync_callback_cancelled
+from cuprum._sync_callbacks import (
+    _CallbackScope,
+    _current_callback_scope,
+    _scope_line_callback,
+    _sync_callback_cancelled,
+)
 from cuprum.lines import (
     LineEvent,
     LineStreamName,
@@ -56,6 +62,9 @@ class _LineEmissionContext:
         The caller's line callback, when one is registered.
     started_at:
         Monotonic reference the ``at`` stamps are measured from.
+    callback_scope:
+        Synchronous callback ownership captured when this stream is composed.
+        None preserves ordinary asynchronous hook behaviour.
     monotonic_clock:
         The clock the stamps are read from. It must be the same callable
         ``started_at`` was sampled from, and the same one the post-exit
@@ -70,6 +79,7 @@ class _LineEmissionContext:
     on_line: _LineHookFn | None
     started_at: float
     monotonic_clock: cabc.Callable[[], float] = perf_counter
+    callback_scope: _CallbackScope | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -212,7 +222,7 @@ def _invoke_on_line(
 ) -> _LineHookOutcome:
     """Stamp a line unless its synchronous callback scope is cancelling.
 
-    The scope lookup deliberately skips new hooks while preserving capture
+    The explicitly captured scope skips new hooks while preserving capture
     finalized by a reader that is already unwinding cancellation.
 
     Returns
@@ -222,14 +232,20 @@ def _invoke_on_line(
     """
     if context.on_line is None:
         return None
-    if _sync_callback_cancelled():
+    if _sync_callback_cancelled(context.callback_scope):
+        if (
+            context.callback_scope is not None
+            and not context.callback_scope.skip_reported
+        ):
+            context.callback_scope.skip_reported = True
+            callback_observation._report_skipped()
         # The reader may already have finalized a preserving capture. Skip
         # new hooks without cancelling the return of those captured bytes.
         return None
     outcome = context.on_line(
         _stamp_line(line, context=context) if event is None else event
     )
-    return _scope_line_callback(outcome)
+    return _scope_line_callback(outcome, scope=context.callback_scope)
 
 
 async def _emit_line_when_capacity(
@@ -284,5 +300,6 @@ def _compose_observation_line_callback(
             on_line=context.on_line,
             started_at=context.started_at,
             monotonic_clock=observation.monotonic_clock,
+            callback_scope=_current_callback_scope(),
         ),
     )

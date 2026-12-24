@@ -13,23 +13,37 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses as dc
-import logging
+import functools
 import typing as typ
 
+from cuprum import _sync_callback_observation as observation
 from cuprum import _sync_callback_shutdown as shutdown
-from cuprum._fail_open_logging import _emit_record
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-_CALLBACK_TASKS: contextvars.ContextVar[set[asyncio.Future[None]] | None] = (
-    contextvars.ContextVar("cuprum_sync_callbacks", default=None)
+
+@dc.dataclass(slots=True)
+class _CallbackScope:
+    """Own callback tasks and the one-time skip diagnostic for one invocation."""
+
+    tasks: set[asyncio.Future[None]] = dc.field(default_factory=set)
+    skip_reported: bool = False
+
+
+_CALLBACK_SCOPE: contextvars.ContextVar[_CallbackScope | None] = contextvars.ContextVar(
+    "cuprum_sync_callbacks", default=None
 )
 
 
-def _sync_callback_cancelled() -> bool:
+def _current_callback_scope() -> _CallbackScope | None:
+    """Capture the scope when composing a stream's callback boundary."""
+    return _CALLBACK_SCOPE.get()
+
+
+def _sync_callback_cancelled(scope: _CallbackScope | None) -> bool:
     """Report whether a synchronous reader is unwinding cancellation."""
-    if _CALLBACK_TASKS.get() is None:
+    if scope is None:
         return False
     task = asyncio.current_task()
     return task is not None and bool(task.cancelling())
@@ -37,37 +51,38 @@ def _sync_callback_cancelled() -> bool:
 
 def _scope_line_callback(
     outcome: cabc.Awaitable[None] | None,
+    *,
+    scope: _CallbackScope | None,
 ) -> cabc.Awaitable[None] | None:
     """Isolate an awaitable only when a synchronous call owns its loop."""
-    if outcome is None or _CALLBACK_TASKS.get() is None:
-        return outcome
-    return _await_sync_callback(outcome)
+    if scope is not None and outcome is not None:
+        return _await_sync_callback(outcome, scope=scope)
+    return outcome
 
 
-async def _await_sync_callback(outcome: cabc.Awaitable[None]) -> None:
+async def _await_sync_callback(
+    outcome: cabc.Awaitable[None], *, scope: _CallbackScope
+) -> None:
     """Await user work without letting it absorb its reader's cancellation."""
-    tasks = _CALLBACK_TASKS.get()
-    if tasks is None:
-        await outcome
-        return
+    tasks = scope.tasks
     callback = asyncio.ensure_future(outcome)
     tasks.add(callback)
     try:
         await asyncio.shield(callback)
     except asyncio.CancelledError:
         callback.cancel()
-        callback.add_done_callback(_retrieve_callback)
+        callback.add_done_callback(functools.partial(_retrieve_callback, scope=scope))
         raise
     finally:
         if callback.done():
             tasks.discard(callback)
 
 
-def _retrieve_callback(callback: asyncio.Future[None]) -> None:
+def _retrieve_callback(
+    callback: asyncio.Future[None], *, scope: _CallbackScope
+) -> None:
     """Retrieve a callback failure even when its reader has already left."""
-    tasks = _CALLBACK_TASKS.get()
-    if tasks is not None:
-        tasks.discard(callback)
+    scope.tasks.discard(callback)
     error = _settled_failure(callback)
     if error is not None:
         callback.get_loop().call_exception_handler({
@@ -99,48 +114,6 @@ def _report_shutdown_failure(
     })
 
 
-_LOGGER = logging.getLogger(__name__)
-
-
-def _report_abandoned(
-    count: int, allowance_s: float, *, generators: bool = False
-) -> None:
-    """Report abandoned private-loop work without replacing the command outcome."""
-    action = (
-        "sync_asyncgen_shutdown_abandoned"
-        if generators
-        else "sync_callback_shutdown_abandoned"
-    )
-    _emit_record(
-        _LOGGER,
-        logging.WARNING,
-        (
-            "synchronous line callback shutdown abandoned pending tasks count=%s",
-            (count,),
-        ),
-        extra={
-            "cuprum_action": action,
-            "cuprum_outcome": "abandoned",
-            "cuprum_pending_tasks": count,
-            "cuprum_callback_allowance_s": allowance_s,
-        },
-    )
-
-
-def _report_executor_expiry(allowance_s: float) -> None:
-    """Report an expired executor allowance at the lifecycle boundary."""
-    _emit_record(
-        _LOGGER,
-        logging.WARNING,
-        ("synchronous callback executor shutdown allowance expired", ()),
-        extra={
-            "cuprum_action": "sync_executor_shutdown_expired",
-            "cuprum_outcome": "expired",
-            "cuprum_executor_allowance_s": allowance_s,
-        },
-    )
-
-
 async def _settle_callbacks(
     callbacks: set[asyncio.Future[None]], *, deadline: float, allowance_s: float
 ) -> None:
@@ -150,7 +123,7 @@ async def _settle_callbacks(
     for task in result.done - callbacks:
         _report_shutdown_failure(task, callbacks)
     if result.pending:
-        _report_abandoned(len(result.pending), allowance_s)
+        observation._report_abandoned(len(result.pending), allowance_s)
 
 
 async def _settle_generators(
@@ -162,7 +135,7 @@ async def _settle_generators(
     for completed in result.done:
         _report_shutdown_failure(completed, set())
     if result.pending:
-        _report_abandoned(len(result.pending), allowance_s, generators=True)
+        observation._report_abandoned(len(result.pending), allowance_s, generators=True)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -198,19 +171,19 @@ def _shutdown_sequence(
         )
     )
     if outcome is shutdown._ExecutorOutcome.EXPIRED:
-        _report_executor_expiry(policy.executor_allowance_s)
+        observation._report_executor_expiry(policy.executor_allowance_s)
 
 
 @contextlib.contextmanager
-def _callback_scope() -> cabc.Iterator[set[asyncio.Future[None]]]:
+def _callback_scope() -> cabc.Iterator[_CallbackScope]:
     """Own the callback registry for one synchronous invocation."""
-    tasks: set[asyncio.Future[None]] = set()
-    token = _CALLBACK_TASKS.set(tasks)
+    scope = _CallbackScope()
+    token = _CALLBACK_SCOPE.set(scope)
     try:
-        yield tasks
+        yield scope
     finally:
-        tasks.clear()
-        _CALLBACK_TASKS.reset(token)
+        scope.tasks.clear()
+        _CALLBACK_SCOPE.reset(token)
 
 
 def _run_private_loop[T](
@@ -243,7 +216,7 @@ def _run_with_sync_callbacks[T](
     loop_factory: cabc.Callable[[], asyncio.AbstractEventLoop] = asyncio.new_event_loop,
 ) -> T:
     """Run a command inside a callback scope with explicit shutdown policy."""
-    with _callback_scope() as tasks:
+    with _callback_scope() as scope:
         return _run_private_loop(
-            factory, tasks, policy=policy, loop_factory=loop_factory
+            factory, scope.tasks, policy=policy, loop_factory=loop_factory
         )

@@ -10,6 +10,7 @@ from unittest import mock
 
 import pytest
 
+from cuprum import _sync_callback_observation as observation
 from cuprum import _sync_callback_shutdown as policy
 from cuprum import _sync_callbacks
 
@@ -20,28 +21,26 @@ def test_retrieve_callback_discards_cancelled_and_successful_tasks() -> None:
     async def drive() -> None:
         """Exercise completion retrieval inside an owned event loop."""
         tasks: set[asyncio.Future[None]] = set()
-        token = _sync_callbacks._CALLBACK_TASKS.set(tasks)
-        reported: list[dict[str, object]] = []
-        loop = asyncio.get_running_loop()
-        loop.set_exception_handler(lambda _loop, context: reported.append(context))
-        try:
+        with _sync_callbacks._callback_scope() as scope:
+            tasks = scope.tasks
+            reported: list[dict[str, object]] = []
+            loop = asyncio.get_running_loop()
+            loop.set_exception_handler(lambda _loop, context: reported.append(context))
             await asyncio.sleep(0)
             cancelled = asyncio.get_running_loop().create_future()
             tasks.add(cancelled)
             cancelled.cancel()
-            _sync_callbacks._retrieve_callback(cancelled)
+            _sync_callbacks._retrieve_callback(cancelled, scope=scope)
             assert cancelled not in tasks, "cancelled callback must leave the owner set"
 
             successful = asyncio.get_running_loop().create_future()
             tasks.add(successful)
             successful.set_result(None)
-            _sync_callbacks._retrieve_callback(successful)
+            _sync_callbacks._retrieve_callback(successful, scope=scope)
             assert successful not in tasks, (
                 "successful callback must leave the owner set"
             )
             assert not reported, "non-failing outcomes must not reach the loop handler"
-        finally:
-            _sync_callbacks._CALLBACK_TASKS.reset(token)
 
     asyncio.run(drive())
 
@@ -52,17 +51,17 @@ def test_retrieve_callback_reports_a_failure_once_and_discards_it() -> None:
     async def drive() -> None:
         """Exercise late failure reporting inside an owned event loop."""
         tasks: set[asyncio.Future[None]] = set()
-        token = _sync_callbacks._CALLBACK_TASKS.set(tasks)
-        reports: list[dict[str, object]] = []
-        loop = asyncio.get_running_loop()
-        loop.set_exception_handler(lambda _loop, context: reports.append(context))
-        error = ValueError("callback failed after reader cancellation")
-        try:
+        with _sync_callbacks._callback_scope() as scope:
+            tasks = scope.tasks
+            reports: list[dict[str, object]] = []
+            loop = asyncio.get_running_loop()
+            loop.set_exception_handler(lambda _loop, context: reports.append(context))
+            error = ValueError("callback failed after reader cancellation")
             await asyncio.sleep(0)
             failed: asyncio.Future[None] = loop.create_future()
             failed.set_exception(error)
             tasks.add(failed)
-            _sync_callbacks._retrieve_callback(failed)
+            _sync_callbacks._retrieve_callback(failed, scope=scope)
             assert failed not in tasks, "failed callback must leave the owner set"
             assert len(reports) == 1, "late failure must be reported once"
             assert (
@@ -75,8 +74,6 @@ def test_retrieve_callback_reports_a_failure_once_and_discards_it() -> None:
             assert reports[0]["exception"] is error, (
                 "handler must receive the original error"
             )
-        finally:
-            _sync_callbacks._CALLBACK_TASKS.reset(token)
 
     asyncio.run(drive())
 
@@ -88,7 +85,7 @@ def test_shutdown_returns_immediately_when_only_its_caller_is_pending() -> None:
         """Measure shutdown with only the current task alive."""
         started = time.monotonic()
         await _sync_callbacks._settle_callbacks(
-            set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
+            set(),
             deadline=asyncio.get_running_loop().time() + 0.02,
             allowance_s=0.02,
         )
@@ -120,7 +117,7 @@ def test_shutdown_reports_an_unrelated_task_failure() -> None:
         try:
             await started.wait()
             await _sync_callbacks._settle_callbacks(
-                set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
+                set(),
                 deadline=asyncio.get_running_loop().time() + 0.02,
                 allowance_s=0.02,
             )
@@ -165,7 +162,7 @@ def test_shutdown_bounds_a_task_that_suppresses_cancellation(
             await started.wait()
             before = time.monotonic()
             await _sync_callbacks._settle_callbacks(
-                set(_sync_callbacks._CALLBACK_TASKS.get() or ()),
+                set(),
                 deadline=asyncio.get_running_loop().time() + 0.02,
                 allowance_s=0.02,
             )
@@ -176,7 +173,7 @@ def test_shutdown_bounds_a_task_that_suppresses_cancellation(
             records = [
                 record
                 for record in caplog.records
-                if record.name == _sync_callbacks._LOGGER.name
+                if record.name == observation._LOGGER.name
             ]
             assert len(records) == 1, (
                 f"one abandoned-task warning is required, got {records!r}"
@@ -205,7 +202,7 @@ def test_shutdown_bounds_a_task_that_suppresses_cancellation(
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    caplog.set_level(logging.WARNING, logger=_sync_callbacks._LOGGER.name)
+    caplog.set_level(logging.WARNING, logger=observation._LOGGER.name)
     asyncio.run(drive())
 
 
@@ -224,7 +221,7 @@ def test_shutdown_executor_uses_timeout_and_fails_open_on_log_error(verb: str) -
         with (
             mock.patch.object(loop, "shutdown_default_executor", shutdown),
             mock.patch.object(
-                _sync_callbacks._LOGGER,
+                observation._LOGGER,
                 "log",
                 side_effect=RuntimeError("handler failed"),
             ) as emit,
@@ -233,7 +230,7 @@ def test_shutdown_executor_uses_timeout_and_fails_open_on_log_error(verb: str) -
                 typ.cast("asyncio.BaseEventLoop", loop), (3, 12, 3)
             )
             if outcome is policy._ExecutorOutcome.EXPIRED:
-                _sync_callbacks._report_executor_expiry(policy._EXECUTOR_SETTLE_S)
+                observation._report_executor_expiry(policy._EXECUTOR_SETTLE_S)
         shutdown.assert_awaited_once_with(timeout=policy._EXECUTOR_SETTLE_S)
         emit.assert_called_once()
 
@@ -337,7 +334,7 @@ def test_executor_expiry_has_structured_diagnostics(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Executor expiry is observable even when warnings become exceptions."""
-    _sync_callbacks._report_executor_expiry(policy._EXECUTOR_SETTLE_S)
+    observation._report_executor_expiry(policy._EXECUTOR_SETTLE_S)
     record = caplog.records[-1]
     assert vars(record)["cuprum_action"] == "sync_executor_shutdown_expired", (
         "expected executor expiry action"

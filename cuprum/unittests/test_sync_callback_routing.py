@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
+import logging
 import sys
 from unittest import mock
 
@@ -76,12 +78,15 @@ def test_await_sync_callback_passes_through_without_a_sync_scope() -> None:
             await asyncio.sleep(0)
 
         outcome = callback()
-        assert _sync_callbacks._CALLBACK_TASKS.get() is None, (
+        assert _sync_callbacks._current_callback_scope() is None, (
             "no sync scope should be active"
         )
-        assert _sync_callbacks._scope_line_callback(outcome) is outcome, (
-            "async callback outcome must pass through unchanged without sync ownership"
-        )
+        assert (
+            _sync_callbacks._scope_line_callback(
+                outcome, scope=_sync_callbacks._current_callback_scope()
+            )
+            is outcome
+        ), "async callback outcome must pass through unchanged without sync ownership"
         await outcome
 
     asyncio.run(drive())
@@ -93,22 +98,22 @@ def test_scope_line_callback_uses_sync_owner_when_active() -> None:
     async def drive() -> None:
         """Exercise callback ownership in a private loop."""
         tasks: set[asyncio.Future[None]] = set()
-        token = _sync_callbacks._CALLBACK_TASKS.set(tasks)
-        called = asyncio.Event()
+        with _sync_callbacks._callback_scope() as scope:
+            tasks = scope.tasks
+            called = asyncio.Event()
 
-        async def callback() -> None:
-            """Mark successful completion of the line hook."""
-            await asyncio.sleep(0)
-            called.set()
+            async def callback() -> None:
+                """Mark successful completion of the line hook."""
+                await asyncio.sleep(0)
+                called.set()
 
-        try:
-            outcome = _sync_callbacks._scope_line_callback(callback())
+            outcome = _sync_callbacks._scope_line_callback(
+                callback(), scope=_sync_callbacks._current_callback_scope()
+            )
             assert outcome is not None, "a callback awaitable must be retained"
             await outcome
             assert called.is_set(), "scoped callback must complete normally"
             assert not tasks, f"settled callback must be discarded, got {tasks!r}"
-        finally:
-            _sync_callbacks._CALLBACK_TASKS.reset(token)
 
     asyncio.run(drive())
 
@@ -119,20 +124,18 @@ def test_await_sync_callback_tracks_normal_completion_and_discards_it() -> None:
     async def drive() -> None:
         """Exercise normal completion through the callback await helper."""
         tasks: set[asyncio.Future[None]] = set()
-        token = _sync_callbacks._CALLBACK_TASKS.set(tasks)
-        called = asyncio.Event()
+        with _sync_callbacks._callback_scope() as scope:
+            tasks = scope.tasks
+            called = asyncio.Event()
 
-        async def callback() -> None:
-            """Complete after one event-loop scheduling point."""
-            await asyncio.sleep(0)
-            called.set()
+            async def callback() -> None:
+                """Complete after one event-loop scheduling point."""
+                await asyncio.sleep(0)
+                called.set()
 
-        try:
-            await _sync_callbacks._await_sync_callback(callback())
+            await _sync_callbacks._await_sync_callback(callback(), scope=scope)
             assert called.is_set(), "callback must run to normal completion"
             assert not tasks, f"settled callback must be discarded, got {tasks!r}"
-        finally:
-            _sync_callbacks._CALLBACK_TASKS.reset(token)
 
     asyncio.run(drive())
 
@@ -143,50 +146,59 @@ def test_await_sync_callback_cancels_and_retrieves_inner_callback() -> None:
     async def drive() -> None:
         """Cancel a reader while its scoped callback is still waiting."""
         tasks: set[asyncio.Future[None]] = set()
-        token = _sync_callbacks._CALLBACK_TASKS.set(tasks)
-        started = asyncio.Event()
-        release = asyncio.Event()
+        with _sync_callbacks._callback_scope() as scope:
+            tasks = scope.tasks
+            started = asyncio.Event()
+            release = asyncio.Event()
 
-        async def callback() -> None:
-            """Hold the callback open until cancellation or release."""
-            started.set()
-            await release.wait()
+            async def callback() -> None:
+                """Hold the callback open until cancellation or release."""
+                started.set()
+                await release.wait()
 
-        async def reader() -> None:
-            """Await the callback through the active synchronous scope."""
-            outcome = _sync_callbacks._scope_line_callback(callback())
-            assert outcome is not None, "scoped callback must be awaitable"
-            await outcome
+            async def reader() -> None:
+                """Await the callback through the active synchronous scope."""
+                outcome = _sync_callbacks._scope_line_callback(
+                    callback(), scope=_sync_callbacks._current_callback_scope()
+                )
+                assert outcome is not None, "scoped callback must be awaitable"
+                await outcome
 
-        reader_task = asyncio.create_task(reader())
-        try:
-            await started.wait()
-            assert len(tasks) == 1, "the callback task must be retained while pending"
-            reader_task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await reader_task
-            callbacks = tuple(tasks)
-            assert len(callbacks) == 1, (
-                "cancelled callback must remain tracked until settled"
-            )
-            callback_task = callbacks[0]
-            assert callback_task.cancelled(), "reader cancellation must reach callback"
-            await asyncio.sleep(0)
-            assert callback_task not in tasks, (
-                "done callback must discard cancelled task"
-            )
-        finally:
-            release.set()
-            if not reader_task.done():
+            reader_task = asyncio.create_task(reader())
+            try:
+                await started.wait()
+                assert len(tasks) == 1, (
+                    "the callback task must be retained while pending"
+                )
                 reader_task.cancel()
-            await asyncio.gather(reader_task, *tasks, return_exceptions=True)
-            _sync_callbacks._CALLBACK_TASKS.reset(token)
+                with pytest.raises(asyncio.CancelledError):
+                    await reader_task
+                callbacks = tuple(tasks)
+                assert len(callbacks) == 1, (
+                    "cancelled callback must remain tracked until settled"
+                )
+                callback_task = callbacks[0]
+                assert callback_task.cancelled(), (
+                    "reader cancellation must reach callback"
+                )
+                await asyncio.sleep(0)
+                assert callback_task not in tasks, (
+                    "done callback must discard cancelled task"
+                )
+            finally:
+                release.set()
+                if not reader_task.done():
+                    reader_task.cancel()
+                await asyncio.gather(reader_task, *tasks, return_exceptions=True)
 
     asyncio.run(drive())
 
 
-def test_invoke_on_line_skips_hook_during_callback_scope_cancellation() -> None:
+def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Finalized capture can return while later user hooks stay uncalled."""
+    caplog.set_level(logging.DEBUG, logger="cuprum._sync_callbacks")
     called: list[str] = []
     context = _line_callbacks._LineEmissionContext(
         stream="stdout",
@@ -200,22 +212,37 @@ def test_invoke_on_line_skips_hook_during_callback_scope_cancellation() -> None:
         """Inject and catch cancellation before invoking the line hook."""
         task = asyncio.current_task()
         assert task is not None, "case requires a task cancellation counter"
-        scope = set()
-        token = _sync_callbacks._CALLBACK_TASKS.set(scope)
-        try:
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.sleep(0)
-            assert task.cancelling(), (
-                "caught cancellation must remain recorded on the task"
-            )
-            outcome = _line_callbacks._invoke_on_line("second line", context=context)
-            assert outcome is None, "a cancelled reader must skip the next hook"
-            assert not called, (
-                "the user callback must not run after reader cancellation"
-            )
-        finally:
-            task.uncancel()
-            _sync_callbacks._CALLBACK_TASKS.reset(token)
+        with _sync_callbacks._callback_scope() as scope:
+            try:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.sleep(0)
+                assert task.cancelling(), (
+                    "caught cancellation must remain recorded on the task"
+                )
+                context_with_scope = dc.replace(context, callback_scope=scope)
+                outcome = _line_callbacks._invoke_on_line(
+                    "second line", context=context_with_scope
+                )
+                assert outcome is None, "a cancelled reader must skip the next hook"
+                _line_callbacks._invoke_on_line(
+                    "third line", context=context_with_scope
+                )
+                records = [
+                    r
+                    for r in caplog.records
+                    if vars(r).get("cuprum_action") == "sync_callback_skipped"
+                ]
+                assert len(records) == 1, (
+                    f"one skip record per scope required: {records!r}"
+                )
+                assert vars(records[0])["cuprum_outcome"] == "cancelled", (
+                    "skip outcome must be bounded"
+                )
+                assert not called, (
+                    "the user callback must not run after reader cancellation"
+                )
+            finally:
+                task.uncancel()
 
     asyncio.run(drive())

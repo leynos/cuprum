@@ -15,6 +15,7 @@ if typ.TYPE_CHECKING:
 
 _DRIVER = r"""
 import asyncio
+import logging
 import os
 import sys
 import threading
@@ -22,6 +23,16 @@ from pathlib import Path
 
 from cuprum import Program, ProgramCatalogue, RunOutputOptions, TimeoutExpired, sh
 
+from cuprum.unittests._sync_callback_probe_support import _COMMAND_TIMEOUT_S
+
+class ExpiryRecorder(logging.StreamHandler):
+    def emit(self, record):
+        super().emit(record)
+        if getattr(record, "cuprum_action", None) == "sync_executor_shutdown_expired":
+            expiries.append((record.cuprum_outcome, record.cuprum_executor_allowance_s))
+
+expiries = []
+logging.getLogger("cuprum._sync_callbacks").addHandler(ExpiryRecorder())
 pid_path = Path(sys.argv[1])
 cooperative = sys.argv[2] == 'cooperative'
 release = threading.Event()
@@ -49,7 +60,8 @@ command = sh.make(program, catalogue=catalogue)(
 try:
     try:
         result = command.run_sync(
-            timeout=1.0, output=RunOutputOptions(capture=True, on_line=on_line),
+            timeout=_COMMAND_TIMEOUT_S,
+            output=RunOutputOptions(capture=True, on_line=on_line),
         )
     except TimeoutExpired:
         assert not cooperative, 'a completed worker must preserve normal completion'
@@ -65,6 +77,8 @@ try:
             'normal completion must preserve captured output'
         )
         print('cooperative executor completed', flush=True)
+    expected = [] if cooperative else [("expired", 0.25)]
+    assert expiries == expected, f"expected {expected}, got {expiries}"
     child = int(pid_path.read_text(encoding='ascii'))
     try:
         os.kill(child, 0)
@@ -80,7 +94,7 @@ finally:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="uses isolated process-group cleanup")
-@pytest.mark.parametrize("mode", ["warning", "error", "cooperative"])
+@pytest.mark.parametrize("mode", ["default", "error", "ignore", "cooperative"])
 def test_sync_executor_shutdown_returns_before_a_worker_needs_its_caller(
     tmp_path: Path,
     mode: str,
@@ -89,7 +103,7 @@ def test_sync_executor_shutdown_returns_before_a_worker_needs_its_caller(
     result = run_isolated_sync_probe(
         _DRIVER,
         [str(tmp_path / "command.pid"), mode],
-        warning_policy="error" if mode == "error" else "default",
+        warning_policy="default" if mode == "cooperative" else mode,
     )
     stdout, stderr = result.stdout, result.stderr
     assert result.returncode == 0, (
@@ -104,7 +118,11 @@ def test_sync_executor_shutdown_returns_before_a_worker_needs_its_caller(
     assert expected in stdout, (
         f"the probe must confirm {mode} behaviour; got {stdout!r}"
     )
-    if mode == "warning" and sys.version_info[:3] >= (3, 12, 3):
+    if mode != "cooperative":
+        assert "synchronous callback executor shutdown allowance expired" in stderr, (
+            f"a timed-out join must retain its diagnostic; got {stderr!r}"
+        )
+    if mode == "default" and sys.version_info[:3] >= (3, 12, 3):
         assert "The executor did not finish" in stderr, (
             f"ordinary executor timeout warnings must remain visible; got {stderr!r}"
         )
@@ -112,7 +130,7 @@ def test_sync_executor_shutdown_returns_before_a_worker_needs_its_caller(
         assert "executor" not in stderr, (
             f"completed executor work must need no abandonment warning; got {stderr!r}"
         )
-    else:
-        assert "synchronous callback executor shutdown allowance expired" in stderr, (
-            f"a timed-out join must retain its diagnostic; got {stderr!r}"
+    elif mode == "ignore":
+        assert "RuntimeWarning" not in stderr, (
+            f"ignored executor warnings must remain suppressed; got {stderr!r}"
         )

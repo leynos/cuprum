@@ -55,6 +55,11 @@ class RunningEventLoopError(RuntimeError):
         self.async_alternative = async_alternative
 
 
+def _current_shutdown_policy() -> _ShutdownPolicy:
+    """Sample interpreter version at the synchronous execution boundary."""
+    return _ShutdownPolicy(tuple(sys.version_info[:3]))
+
+
 def _run_sync[T](
     coroutine_factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
     *,
@@ -96,7 +101,7 @@ def _run_sync[T](
     except RuntimeError:
         if has_line_callback:
             return _run_with_sync_callbacks(
-                coroutine_factory, policy=_ShutdownPolicy(tuple(sys.version_info[:3]))
+                coroutine_factory, policy=_current_shutdown_policy()
             )
         return asyncio.run(coroutine_factory())
     raise RunningEventLoopError(
