@@ -59,8 +59,8 @@ changes. The work is additive at the API and corrective in the documentation.
   consumer type alias, and its conflict error.
 - `drain()` must not settle. It must not call `wait()`, close stdin, signal the
   child, or start settlement. Under ADR-032 settlement releases the live queues
-  before waiting for the child, so a concurrent `wait()` truncates live
-  delivery; the helper must leave that decision to the caller.
+  before waiting for the child, so a concurrent `wait()` can truncate live
+  delivery. The helper must leave that decision to the caller.
 - One owner per reader. `drain()` must consume the existing `ByteStreamReader`
   objects and their queues. No second pipe read, no second buffer, no new
   capture or settlement path, and no new dependency.
@@ -289,6 +289,10 @@ needed no budget increase, and the split-module style there is reused here.
   plan links in the contents index. Adopted the context manager convention from
   #897 for `_contained`. Its `cabc.AsyncGenerator[None, None]` annotation
   describes the existing yield and preserves the cancellation behaviour.
+- [x] (2026-12-24) Replayed 46 commits onto `5f654568f`. The two commits
+  after the previous replay clarified sequential reads and backpressure. The
+  tests added here invoke no Cargo builds or installations under #902. Restored
+  the original ADR date and qualified the closure guarantees.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions

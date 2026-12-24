@@ -4164,11 +4164,12 @@ does not bound a full capture or any memory a caller's own callback retains.
 
 `drain()` returns only once both readers have stopped and every invoked
 callback has completed. Inspect the `StreamClosures` before trusting the data:
-`EOF` means that stream delivered everything the drain received, while
-`READER_CLOSED` and `TRUNCATED_BY_SETTLEMENT` mean it did not. A reader that
-had already ended or been closed reports the closure it reached earlier, so the
-pair describes the readers, not proof that this call delivered every historical
-byte. Ordinary exhaustion alone does not establish a clean end-of-file.
+require `EOF` on both streams when complete live delivery matters. Reject
+`READER_CLOSED` even though closing an empty reader may lose no bytes, and
+reject `TRUNCATED_BY_SETTLEMENT`. An ended or closed reader reports its earlier
+closure. Even `EOF` cannot prove that this call delivered historical bytes
+already consumed or discarded. Ordinary exhaustion alone does not establish a
+clean end-of-file.
 
 `drain()` does not settle the run. It does not call `wait()`, close stdin,
 signal the child, or release the live queues, so a clean drain means both

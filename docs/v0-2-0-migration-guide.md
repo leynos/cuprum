@@ -418,11 +418,10 @@ _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 ### The live-byte example now drains both streams
 
 The `start_bytes()` recipe in the users' guide used to read `handle.stdout` to
-end-of-stream and only then read `handle.stderr`. That order never completes
-for a child that writes more than the unread slack to stderr before it writes
-anything to stdout: the child blocks on a full pipe, so stdout never reaches
-end-of-stream, and `wait()` is never reached. The failure is a silent hang, not
-an error. `RunningBytesCommand.drain()` is new and is now the example.
+end-of-stream and only then read `handle.stderr`. This can hang silently if the
+child blocks writing stderr before it can write or close stdout. The parent
+waits for stdout EOF while the child waits for space on stderr, so `wait()` is
+never reached. The example now uses `RunningBytesCommand.drain()`.
 
 The signatures of `start_bytes()` and `wait()` are unchanged. Read sequentially
 only when the protocol guarantees that the unread stream cannot block the child

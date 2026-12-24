@@ -17,7 +17,7 @@ readers with exclusive ownership and explicit failure handling. See the
 
 ## Date
 
-2026-12-16.
+2026-11-27.
 
 ## Context and problem statement
 
