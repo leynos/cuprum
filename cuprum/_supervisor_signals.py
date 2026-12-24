@@ -13,9 +13,10 @@ them twice, or restoring them early, is a defect the loop cannot detect. Keeping
 them in one module with one installer and one restorer gives that pair a single
 owner.
 
-The same module owns the last-resort reclaim of a command a failed supervision
-would otherwise leave running: it is the sibling of the dispositions, since both
-decide how a process is made to stop rather than what the supervision loop does.
+Failure reclaim belongs beside the signal operations because it can send a
+last-resort kill to the command. It needs the command ledger to distinguish
+an unreaped child from a PID that could already belong to another process.
+The normal supervision loop delegates these process-wide effects here.
 
 Only the standard library is imported: ``cuprum._supervise`` loads this module
 in a fresh interpreter that has not run Cuprum's package initializer.

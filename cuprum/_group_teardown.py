@@ -339,7 +339,7 @@ def report_group_teardown(
     Only the event half is protected. Every caller is already unwinding a run
     that has ended, so the hook that consumes the event is called under a
     suppression and cannot displace the error that ended it; the log record is
-    not, for the reason :func:`signal_target_or_report` gives — a handler the
+    not, for the reason :func:`signal_or_publish_refusal` gives — a handler the
     application installed can raise out of the ``warning`` call, and this does
     not add a second guard that would hide it. Claiming the whole call is
     non-raising would have been the stronger promise and the false one.

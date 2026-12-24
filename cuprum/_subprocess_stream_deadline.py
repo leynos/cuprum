@@ -199,11 +199,7 @@ def _supervised_deadline_expired(
     supervises_descendants: bool,
 ) -> bool:
     """Return whether a supervised run's own deadline has already expired."""
-    if not supervises_descendants:
-        return False
-    if remaining is None:
-        return False
-    return remaining <= 0
+    return supervises_descendants and remaining is not None and remaining <= 0
 
 
 def _pipe_window_bound(

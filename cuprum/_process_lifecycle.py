@@ -35,7 +35,7 @@ from cuprum._shielded_cleanup import (
 from cuprum._shielded_cleanup import (
     _ShieldedStepFailure as _ShieldedStepFailure,
 )
-from cuprum._signal_reporting import SignalDelivery, signal_target_or_report
+from cuprum._signal_reporting import SignalDelivery, signal_or_publish_refusal
 from cuprum._supervisor_process import terminate_supervised_process
 from cuprum._supervisor_teardown import supervised_view
 
@@ -150,7 +150,7 @@ async def _terminate_process_with_wait(
     not: the first phase asks every member of the target to exit, the second
     compels whichever of them outlived the grace period. Only the target of
     those signals, and of the settlement they wait on, differs.
-    :func:`~cuprum._signal_reporting.signal_target_or_report` delivers to it and
+    :func:`~cuprum._signal_reporting.signal_or_publish_refusal` delivers to it and
     :func:`~cuprum._process_signal._settlement` waits on it, so those are the
     two places that decide which target this run has.
 
@@ -180,7 +180,7 @@ async def _terminate_process_with_wait(
     ):
         return _NO_STOP
     if (
-        signal_target_or_report(
+        signal_or_publish_refusal(
             process,
             observation=observation,
             owns_group=owns_group,

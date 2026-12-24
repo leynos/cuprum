@@ -192,8 +192,8 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             self._exit_task = asyncio.create_task(self._record.read_and_publish_exit())
         return await asyncio.shield(self._exit_task)
 
-    # The protocol-facing name remains the generic adapter to the explicit
-    # record-publication operation.
+    # wait_for_exit publishes the command's status and usage on this handle.
+    # Protocol callers share the same exit task and start cleanup separately.
     wait_for_exit = read_and_publish_exit
 
     @typ.override

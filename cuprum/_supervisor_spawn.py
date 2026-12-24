@@ -144,6 +144,9 @@ async def _spawn_attached_supervisor(
 ) -> asyncio.subprocess.Process:
     """Write the request and spawn a supervisor attached to the channel.
 
+    Read the host's current ``os.environ`` here so an inherited command
+    environment is fixed before the supervisor initializes its own locale.
+
     A spawn that fails leaves no process to reclaim: ``spawn_direct_process``
     either returns a started supervisor or reports the failure after its own
     reclamation, so this frame's only cleanup is the channel's.

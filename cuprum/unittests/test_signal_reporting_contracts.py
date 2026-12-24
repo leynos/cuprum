@@ -12,7 +12,7 @@ import logging
 import signal
 import typing as typ
 
-from cuprum._signal_reporting import SignalDelivery, signal_target_or_report
+from cuprum._signal_reporting import SignalDelivery, signal_or_publish_refusal
 from cuprum.unittests._supervisor_review_support import _posix_only
 
 if typ.TYPE_CHECKING:
@@ -54,7 +54,7 @@ def _deliver(
     owns_group: bool = False,
 ) -> SignalDelivery:
     """Deliver *signal_number* to *process* through the reporting wrapper."""
-    return signal_target_or_report(
+    return signal_or_publish_refusal(
         typ.cast("asyncio.subprocess.Process", process),
         observation=None,
         owns_group=owns_group,
