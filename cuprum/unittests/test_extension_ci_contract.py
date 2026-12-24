@@ -80,6 +80,7 @@ EXPECTED_SHARED_ACTIONS_TARGETS = {
     },
     "rust-boundaries.yml": {
         ".github/actions/install-prover-tools",
+        ".github/actions/report-scheduled-failure",
     },
 }
 
