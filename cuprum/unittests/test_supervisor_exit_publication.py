@@ -14,6 +14,7 @@ from cuprum._supervisor_record import _SupervisorRecord
 from cuprum._supervisor_record_reader import _SupervisorRecordReader
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
+    _FinalReader,
     _SettledDelegate,
     _SplitReader,
 )
@@ -130,4 +131,50 @@ def test_channel_reader_returns_decode_errors_without_record_state() -> None:
     )
     assert isinstance(result.error, _ProtocolError), (
         f"a malformed message must return its protocol error, got {result.error!r}"
+    )
+
+
+@pytest.mark.parametrize("malformed", ["exited", "final", "neither"])
+def test_malformed_record_preserves_only_a_published_exit(
+    socket_pair: tuple[socket.socket, socket.socket],
+    malformed: str,
+) -> None:
+    """A bad terminal record cannot invent a status or erase a valid exit."""
+
+    class _RecordReader(_SplitReader):
+        """Keep valid wire fields except for the selected record's exit code."""
+
+        async def next_message(self) -> dict[str, object]:
+            """Damage the exit code while keeping the message type intact."""
+            message = await super().next_message()
+            if message["type"] == "final":
+                message = await _FinalReader.next_message()
+            if message["type"] == malformed:
+                message["exit_code"] = "three"
+            return message
+
+    reader = _RecordReader()
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", reader),
+        _COMMAND_PID,
+    )
+    if malformed == "exited":
+        with pytest.raises(RuntimeError, match="did not record the exit status") as exc:
+            asyncio.run(process.wait())
+        assert isinstance(exc.value.__cause__, _ProtocolError), (
+            f"expected the original decode failure, got {exc.value.__cause__!r}"
+        )
+        assert process.returncode is None, "a malformed exit must not invent a status"
+        return
+
+    result = asyncio.run(process.wait())
+    assert result == 3, (
+        f"the valid exit must survive final decode failure, got {result}"
+    )
+    assert reader.reads == 2, f"expected both records to be read, got {reader.reads}"
+    assert process.cleanup_incomplete is (malformed == "final"), (
+        f"only a malformed final leaves cleanup unproven, got {malformed=}"
     )
