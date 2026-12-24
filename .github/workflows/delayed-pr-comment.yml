@@ -21,7 +21,7 @@ jobs:
     permissions:
       pull-requests: write  # needed to post comments
     # shared-actions PR 706 merge, 2026-11-24
-    uses: leynos/shared-actions/.github/workflows/delayed-pr-comment.yml@a9e83dc3b9692e13912aeef001968007f99d232f
+    uses: leynos/shared-actions/.github/workflows/delayed-pr-comment.yml@705e71b7d83d14971184cd0184cc3e3eccf904b6
     with:
       pr_number: ${{ inputs.pr_number }}
       delay_minutes: ${{ inputs.delay_minutes }}

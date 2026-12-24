@@ -77,7 +77,7 @@ jobs:
           persist-credentials: false
 
       - name: Start CI telemetry
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@705e71b7d83d14971184cd0184cc3e3eccf904b6
 
       # Started before the first cache restore, so the archive downloads and
       # every build below fall inside the measured window. `ubicloud-standard-2`
@@ -166,7 +166,7 @@ jobs:
         # `UBICLOUD_RUNNERS == 'off'` lands this job on a hosted runner, which
         # has no proxy: the step is skipped and sccache takes the local disk.
         if: ${{ vars.UBICLOUD_RUNNERS != 'off' }}
-        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@a9e83dc3b9692e13912aeef001968007f99d232f"
+        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@705e71b7d83d14971184cd0184cc3e3eccf904b6"
 
       - name: Set up sccache
         id: sccache
@@ -192,7 +192,7 @@ jobs:
       # same pinned toolchain the pull-request coverage job uses rather than
       # whatever the runner image ships.
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@705e71b7d83d14971184cd0184cc3e3eccf904b6
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -202,7 +202,7 @@ jobs:
       # Trunk coverage runs the same native selector parity test as PR coverage.
       # The restored tool cache is optional, so provision the pinned binary.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@705e71b7d83d14971184cd0184cc3e3eccf904b6
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
@@ -211,7 +211,7 @@ jobs:
       # binary goes outside `~/.local/bin`, which the tool cache archives.
       - name: Install makeutil
         id: makeutil
-        uses: leynos/shared-actions/.github/actions/install-makeutil@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-makeutil@705e71b7d83d14971184cd0184cc3e3eccf904b6
         with:
           bin-dir: ${{ runner.temp }}/makeutil/bin
 
@@ -257,7 +257,7 @@ jobs:
       # and without the check `always` would publish its coverage as the
       # authoritative baseline.
       - name: Generate coverage
-        uses: leynos/shared-actions/.github/actions/generate-coverage@0c0b782314c1d5a9f610c874cb169135d80dcc9b
+        uses: leynos/shared-actions/.github/actions/generate-coverage@705e71b7d83d14971184cd0184cc3e3eccf904b6
         env:
           # The same warnings posture and the same core budget the
           # uninstrumented run used.
@@ -302,7 +302,7 @@ jobs:
         # A dispatch may start from any branch, and CodeScene accepts uploads
         # only for the branch it analyses, so the ref is part of the guard.
         if: steps.codescene-token.outputs.available == 'true' && github.ref == 'refs/heads/main'
-        uses: leynos/shared-actions/.github/actions/upload-codescene-coverage@0c0b782314c1d5a9f610c874cb169135d80dcc9b
+        uses: leynos/shared-actions/.github/actions/upload-codescene-coverage@705e71b7d83d14971184cd0184cc3e3eccf904b6
         with:
           format: cobertura
           mode: upload
@@ -386,7 +386,7 @@ jobs:
 
       - name: Report CI telemetry
         if: always()
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@705e71b7d83d14971184cd0184cc3e3eccf904b6
         with:
           sccache-status: ${{ steps.sccache.outputs.status }}
 

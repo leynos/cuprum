@@ -34,7 +34,7 @@ jobs:
     # (#816): `install-makeutil` puts the Makefile parser on the mutants job's
     # PATH, and `prepare-environment` puts the pinned mutmut on that job's
     # PYTHONPATH so a nested `uv`/`python` the baseline spawns can import it.
-    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@2d901a5632dcd7540800be299ce56f3251945a21
+    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@705e71b7d83d14971184cd0184cc3e3eccf904b6
     with:
       # Flat layout: the mutable source is the cuprum/ package at the
       # repository root, so change detection watches it directly.
