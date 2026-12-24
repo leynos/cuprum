@@ -4523,7 +4523,8 @@ on `cuprum_action` and `cuprum_outcome` to count them across runs:
 These warnings describe the whole loop and carry no individual pipeline stage's
 execution ID. At debug level, the same logger reports `sync_callback_skipped`
 with outcome `cancelled` once per run if cancellation prevents a new line hook
-from starting.
+from starting. For upgrade guidance, see
+[synchronous line hook shutdown](v0-2-0-migration-guide.md#synchronous-line-hook-shutdown).
 
 What reached the exception depends on each stream's capture policy, exactly as
 it would on a completed result; a bounded policy may also have discarded part

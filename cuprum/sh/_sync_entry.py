@@ -17,7 +17,7 @@ import asyncio
 import sys
 import typing as typ
 
-from cuprum._sync_callbacks import _run_with_sync_callbacks, _ShutdownPolicy
+from cuprum._sync_callback_loop import _run_with_sync_callbacks, _ShutdownPolicy
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

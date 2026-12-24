@@ -183,7 +183,9 @@ _Applications upgrading from 0.2.0-beta3 should follow
 
 - `run_sync()` now raises `TimeoutExpired` even when an asynchronous
   `on_line` callback catches cancellation and keeps waiting. Previously the
-  callback could hold the caller indefinitely after the child had exited.
+  callback could hold the caller indefinitely after the child had exited. See
+  [synchronous line hook shutdown](docs/v0-2-0-migration-guide.md#synchronous-line-hook-shutdown)
+  for cleanup limits and worker lifetimes.
 
 - **A configured timeout is one budget from the spawn onwards, not one per
   wait:** the exit wait used to start a fresh relative `timeout` after the

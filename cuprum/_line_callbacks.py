@@ -29,7 +29,6 @@ from cuprum import _sync_callback_observation as callback_observation
 from cuprum._line_event_emitter import _LineEventEmitter
 from cuprum._sync_callbacks import (
     _CallbackScope,
-    _current_callback_scope,
     _scope_line_callback,
     _sync_callback_cancelled,
 )
@@ -192,10 +191,10 @@ def _compose_line_callbacks(
     def emit_line(line: str) -> _LineHookOutcome:
         """Fan one line out, deferring observation when the bound is reached."""
         if emitter is None:
-            return _invoke_on_line(line, context=context)
+            return _skip_or_invoke_line_hook(line, context=context)
         if emitter.admit_observation():
             emitter.emit_line(line)
-            return _invoke_on_line(line, context=context)
+            return _skip_or_invoke_line_hook(line, context=context)
         # Stamp the line now, while it is still the line just decoded. The wait
         # inside the coroutine can last as long as a slow observer takes, and
         # ``LineEvent.at`` promises the decode moment, not the delivery one.
@@ -214,33 +213,42 @@ def _compose_line_callbacks(
     return emit_line
 
 
-def _invoke_on_line(
-    line: str,
-    *,
-    context: _LineEmissionContext,
-    event: LineEvent | None = None,
-) -> _LineHookOutcome:
-    """Stamp a line unless its synchronous callback scope is cancelling.
+def _skip_line_hook(context: _LineEmissionContext) -> bool:
+    """Return whether the captured callback scope is unwinding cancellation."""
+    return context.on_line is not None and _sync_callback_cancelled(
+        context.callback_scope
+    )
 
-    The explicitly captured scope skips new hooks while preserving capture
-    finalized by a reader that is already unwinding cancellation.
+
+def _skip_or_invoke_line_hook(
+    line: str, *, context: _LineEmissionContext, event: LineEvent | None = None
+) -> _LineHookOutcome:
+    """Report a skipped hook once or dispatch the next line to the caller.
 
     Returns
     -------
     _LineHookOutcome
         The callback result, or None when no hook may be invoked.
     """
-    if context.on_line is None:
-        return None
-    if _sync_callback_cancelled(context.callback_scope):
-        if (
-            context.callback_scope is not None
-            and not context.callback_scope.skip_reported
-        ):
-            context.callback_scope.skip_reported = True
+    if _skip_line_hook(context):
+        scope = context.callback_scope
+        if scope is not None and scope.record_skip():
             callback_observation._report_skipped()
-        # The reader may already have finalized a preserving capture. Skip
-        # new hooks without cancelling the return of those captured bytes.
+        return None
+    return _invoke_on_line(line, context=context, event=event)
+
+
+def _invoke_on_line(
+    line: str, *, context: _LineEmissionContext, event: LineEvent | None = None
+) -> _LineHookOutcome:
+    """Stamp a line, invoke its hook and retain asynchronous callback ownership.
+
+    Returns
+    -------
+    _LineHookOutcome
+        The caller's result, or None when no hook is installed.
+    """
+    if context.on_line is None:
         return None
     outcome = context.on_line(
         _stamp_line(line, context=context) if event is None else event
@@ -268,7 +276,7 @@ async def _emit_line_when_capacity(
     """
     await emitter.await_capacity()
     emitter.emit_line(line)
-    outcome = _invoke_on_line(line, context=context, event=event)
+    outcome = _skip_or_invoke_line_hook(line, context=context, event=event)
     if outcome is not None:
         await outcome
 
@@ -277,6 +285,8 @@ def _compose_observation_line_callback(
     observation: _StageObservation,
     stream: LineStreamName,
     context: _StageStreamCallbacks,
+    *,
+    callback_scope: _CallbackScope | None = None,
 ) -> cabc.Callable[[str], _LineHookOutcome] | None:
     """Compose one stream's callbacks, taking its clock from the observation.
 
@@ -300,6 +310,6 @@ def _compose_observation_line_callback(
             on_line=context.on_line,
             started_at=context.started_at,
             monotonic_clock=observation.monotonic_clock,
-            callback_scope=_current_callback_scope(),
+            callback_scope=callback_scope,
         ),
     )

@@ -12,6 +12,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from cuprum import _sync_callback_loop as callback_loop
 from cuprum import _sync_callbacks
 
 if typ.TYPE_CHECKING:
@@ -142,11 +143,11 @@ async def _drive_batch(cases: list[tuple[bool, bool, bool]]) -> _ShutdownOutcome
             await batch.start(scope)
             pending_before = asyncio.all_tasks() - {asyncio.current_task()}
             started_at = time.monotonic()
-            await _sync_callbacks._settle_callbacks(
+            result = await callback_loop._settle_callbacks(
                 set(tracked),
                 deadline=asyncio.get_running_loop().time() + _SETTLE_WINDOW_S,
-                allowance_s=_SETTLE_WINDOW_S,
             )
+            callback_loop._report_settlement(result, _SETTLE_WINDOW_S)
             elapsed = time.monotonic() - started_at
             assert all(task.cancelling() > 0 for task in pending_before), (
                 "shutdown must request cancellation for every live callback layer"

@@ -398,21 +398,40 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default, corrects one defect beta3 shipped, and
-adds one opt-in field whose name becomes a reserved builder keyword. All three
-are deliberate: a standalone command given no input used to inherit the
-parent's stdin and now reads end-of-file; an explicit relative executable path
-no longer falls back to `PATH`; and a live byte handle's teardown can be
-bounded. Audit the application against all three rows in Table 3 before
-upgrading.
+Before upgrading to beta4, check the four changes in Table 3. Commands without
+input now read end-of-file by default. Relative executable paths stay explicit.
+Live byte handles gain a teardown bound whose name becomes a reserved builder
+keyword. Synchronous commands can return before all line hook cleanup finishes.
 
 | Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
 | Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
 | Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
+| Review if enabled  | [Synchronous line hook shutdown](#synchronous-line-hook-shutdown)                                           | returns an awaitable from `on_line` or runs work in the default executor                                    |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
+
+### Synchronous line hook shutdown
+
+In beta3, an `on_line` hook that returned an awaitable and suppressed
+cancellation could keep `run_sync()` waiting after the command timed out. In
+beta4, `run_sync()` can raise `TimeoutExpired` with that work unfinished. Keep
+line hooks synchronous. A hook that blocks the event-loop thread still prevents
+the timeout from running.
+
+Callback tasks and asynchronous generator finalizers share 250 ms for shutdown.
+The default executor has a separate 250 ms allowance. Cancelling an
+`asyncio.to_thread()` call leaves the worker running. Give workers a way to
+stop and release their resources, since they can outlive the run and delay
+interpreter exit.
+
+For monitoring, filter the `cuprum._sync_callbacks` logger by `cuprum_action`.
+The warnings are `sync_callback_shutdown_abandoned`,
+`sync_asyncgen_shutdown_abandoned` and `sync_executor_shutdown_expired`. At
+debug level, `sync_callback_skipped` records the first hook skipped during
+reader cancellation. See [Timeouts](users-guide.md#timeouts) for the outcome
+fields and Python version differences.
 
 ### A command with no input reads end-of-file
 

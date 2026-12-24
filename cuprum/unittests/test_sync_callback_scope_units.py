@@ -10,6 +10,7 @@ from unittest import mock
 
 import pytest
 
+from cuprum import _sync_callback_loop as callback_loop
 from cuprum import _sync_callback_observation as observation
 from cuprum import _sync_callback_shutdown as policy
 from cuprum import _sync_callbacks
@@ -84,11 +85,11 @@ def test_shutdown_returns_immediately_when_only_its_caller_is_pending() -> None:
     async def drive() -> float:
         """Measure shutdown with only the current task alive."""
         started = time.monotonic()
-        await _sync_callbacks._settle_callbacks(
+        result = await callback_loop._settle_callbacks(
             set(),
             deadline=asyncio.get_running_loop().time() + 0.02,
-            allowance_s=0.02,
         )
+        callback_loop._report_settlement(result, 0.02)
         return time.monotonic() - started
 
     assert asyncio.run(drive()) < 0.1, "empty shutdown must not consume its allowance"
@@ -116,11 +117,11 @@ def test_shutdown_reports_an_unrelated_task_failure() -> None:
         task = asyncio.create_task(fail_during_cancel())
         try:
             await started.wait()
-            await _sync_callbacks._settle_callbacks(
+            result = await callback_loop._settle_callbacks(
                 set(),
                 deadline=asyncio.get_running_loop().time() + 0.02,
-                allowance_s=0.02,
             )
+            callback_loop._report_settlement(result, 0.02)
             assert task.done(), (
                 "shutdown must observe the task's cancellation finalizer"
             )
@@ -161,11 +162,11 @@ def test_shutdown_bounds_a_task_that_suppresses_cancellation(
         try:
             await started.wait()
             before = time.monotonic()
-            await _sync_callbacks._settle_callbacks(
+            result = await callback_loop._settle_callbacks(
                 set(),
                 deadline=asyncio.get_running_loop().time() + 0.02,
-                allowance_s=0.02,
             )
+            callback_loop._report_settlement(result, 0.02)
             elapsed = time.monotonic() - before
             assert 0.02 <= elapsed < 0.5, (
                 f"shutdown should wait one bounded interval, got {elapsed:.3f}s"
@@ -305,8 +306,8 @@ def test_legacy_executor_join_warning_preserves_command_result() -> None:
     with (
         mock.patch.object(asyncio.BaseEventLoop, "shutdown_default_executor", shutdown),
     ):
-        result = _sync_callbacks._run_with_sync_callbacks(
-            command, policy=_sync_callbacks._ShutdownPolicy((3, 12, 2))
+        result = callback_loop._run_with_sync_callbacks(
+            command, policy=callback_loop._ShutdownPolicy((3, 12, 2))
         )
     assert result == 42, "a promoted join warning must preserve command success"
     shutdown.assert_awaited_once_with(timeout=0)
@@ -365,12 +366,12 @@ def test_private_loop_preserves_an_existing_thread_loop(failed: bool) -> None:
     try:
         if failed:
             with pytest.raises(LookupError, match="command failed"):
-                _sync_callbacks._run_with_sync_callbacks(
-                    command, policy=_sync_callbacks._ShutdownPolicy((3, 12, 3))
+                callback_loop._run_with_sync_callbacks(
+                    command, policy=callback_loop._ShutdownPolicy((3, 12, 3))
                 )
         else:
-            result = _sync_callbacks._run_with_sync_callbacks(
-                command, policy=_sync_callbacks._ShutdownPolicy((3, 12, 3))
+            result = callback_loop._run_with_sync_callbacks(
+                command, policy=callback_loop._ShutdownPolicy((3, 12, 3))
             )
             assert result == 42, "private command result must survive shutdown"
         assert asyncio.get_event_loop() is ambient, (

@@ -10706,7 +10706,7 @@ Preserve any event loop already installed on the caller's thread. Check for
 reader cancellation before invoking another hook. Keep this policy out of
 shared drain settlement, where an asynchronous caller owns the event loop.
 
-Capture the synchronous callback scope when composing the stream callbacks.
+The stream owner captures the synchronous callback scope before composition.
 Pass it to the line handler so the handler can report a skipped hook once per
 scope without consulting the caller's context during delivery.
 
@@ -10736,12 +10736,12 @@ after a timeout warning. Observe the allowance with a private-loop timer and
 cancel it after the join so the expiry record is independent of the caller's
 warning filters.
 
-During shutdown, `_retrieve_callback` owns late callback failures.
-`_report_shutdown_failure` reports failures from other tasks to the loop
-exception handler. A nested task can propagate the same exception object to its
-parent callback. Compare exceptions by identity so that only the callback
-reports that failure and independent failures with matching messages remain
-visible.
+During shutdown, `_retrieve_callback` owns late callback failures. Pass the
+settled tasks, abandonment count and unowned failures back to the shutdown
+sequence. Report unowned failures to the loop exception handler. A nested task
+can propagate the same exception object to its parent callback. Compare
+exceptions by identity so that only the callback reports that failure and
+independent failures with matching messages remain visible.
 
 Use `run_isolated_sync_probe` from
 `cuprum/unittests/_sync_callback_probe_support.py` for line-hook regressions

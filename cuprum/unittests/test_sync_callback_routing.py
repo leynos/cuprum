@@ -6,65 +6,44 @@ import asyncio
 import dataclasses as dc
 import logging
 import sys
-from unittest import mock
+import typing as typ
 
 import pytest
 
 from cuprum import _line_callbacks, _sync_callbacks
-from cuprum.sh import _sync_entry
+
+if typ.TYPE_CHECKING:
+    from cuprum.lines import LineEvent
 
 
 @pytest.mark.parametrize("has_line_callback", [False, True])
 def test_sync_entry_routes_by_line_callback_presence(has_line_callback: bool) -> None:
-    """Only calls that own line callbacks use bounded callback shutdown."""
-    with pytest.raises(RuntimeError, match="no running event loop"):
-        asyncio.get_running_loop()
+    """Public synchronous runs retain output and invoke registered line hooks."""
+    from cuprum import Program, ProgramCatalogue, RunOutputOptions, sh
 
-    async def operation() -> str:
-        """Provide one coroutine factory for sync entry routing."""
-        await asyncio.sleep(0)
-        return "ran"
+    program = Program(sys.executable)
+    make = sh.make(program, catalogue=ProgramCatalogue.from_programs(program))
+    seen: list[str] = []
 
-    with (
-        mock.patch.object(
-            _sync_entry.asyncio, "run", return_value="asyncio-run"
-        ) as run,
-        mock.patch.object(
-            _sync_entry,
-            "_run_with_sync_callbacks",
-            return_value="callback-runner",
-        ) as callback_runner,
-    ):
-        result = _sync_entry._run_sync(
-            operation,
-            entry_point="run_sync()",
-            async_alternative="run()",
-            has_line_callback=has_line_callback,
+    def on_line(event: LineEvent) -> None:
+        """Observe the line inside its synchronous callback ownership scope."""
+        assert _sync_callbacks._current_callback_scope() is not None, (
+            "synchronous hooks require an ownership scope"
         )
-    expected = "callback-runner" if has_line_callback else "asyncio-run"
-    assert result == expected, f"sync routing must select {expected!r}, got {result!r}"
-    assert callback_runner.call_count == int(has_line_callback), (
-        "callback runner call count must follow the flag, "
-        f"got {callback_runner.call_count}"
+        seen.append(event.text)
+
+    result = make("-c", "print('callback-route')").run_sync(
+        timeout=5.0,
+        output=RunOutputOptions(
+            capture=True, on_line=on_line if has_line_callback else None
+        ),
     )
-    assert run.call_count == int(not has_line_callback), (
-        f"asyncio.run call count must follow the flag, got {run.call_count}"
+    assert result.stdout == "callback-route\n", (
+        f"command output must survive: {result!r}"
     )
-    if has_line_callback:
-        assert run.call_args is None, "callback route must bypass asyncio.run"
-        assert callback_runner.call_args == mock.call(
-            operation, policy=_sync_entry._ShutdownPolicy(tuple(sys.version_info[:3]))
-        ), "callback runner must receive the factory without constructing a coroutine"
-    else:
-        assert callback_runner.call_args is None, (
-            "plain route must bypass the callback runner"
-        )
-        assert run.call_count == 1, "plain route must call asyncio.run once"
-        coroutine = run.call_args.args[0]
-        assert asyncio.iscoroutine(coroutine), (
-            "asyncio.run must receive the factory's coroutine"
-        )
-        coroutine.close()
+    assert seen == (["callback-route"] if has_line_callback else []), (
+        f"hook delivery must follow registration: {seen!r}"
+    )
 
 
 def test_await_sync_callback_passes_through_without_a_sync_scope() -> None:
@@ -194,8 +173,10 @@ def test_await_sync_callback_cancels_and_retrieves_inner_callback() -> None:
     asyncio.run(drive())
 
 
+@pytest.mark.parametrize("has_hook", [False, True])
 def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
     caplog: pytest.LogCaptureFixture,
+    has_hook: bool,
 ) -> None:
     """Finalized capture can return while later user hooks stay uncalled."""
     caplog.set_level(logging.DEBUG, logger="cuprum._sync_callbacks")
@@ -203,7 +184,7 @@ def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
     context = _line_callbacks._LineEmissionContext(
         stream="stdout",
         pid=1,
-        on_line=lambda _event: called.append("called"),
+        on_line=(lambda _event: called.append("called")) if has_hook else None,
         started_at=0.0,
         monotonic_clock=lambda: 1.0,
     )
@@ -221,11 +202,11 @@ def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
                     "caught cancellation must remain recorded on the task"
                 )
                 context_with_scope = dc.replace(context, callback_scope=scope)
-                outcome = _line_callbacks._invoke_on_line(
+                outcome = _line_callbacks._skip_or_invoke_line_hook(
                     "second line", context=context_with_scope
                 )
                 assert outcome is None, "a cancelled reader must skip the next hook"
-                _line_callbacks._invoke_on_line(
+                _line_callbacks._skip_or_invoke_line_hook(
                     "third line", context=context_with_scope
                 )
                 records = [
@@ -233,12 +214,13 @@ def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
                     for r in caplog.records
                     if vars(r).get("cuprum_action") == "sync_callback_skipped"
                 ]
-                assert len(records) == 1, (
+                assert len(records) == int(has_hook), (
                     f"one skip record per scope required: {records!r}"
                 )
-                assert vars(records[0])["cuprum_outcome"] == "cancelled", (
-                    "skip outcome must be bounded"
-                )
+                if has_hook:
+                    assert vars(records[0])["cuprum_outcome"] == "cancelled", (
+                        "skip outcome must be bounded"
+                    )
                 assert not called, (
                     "the user callback must not run after reader cancellation"
                 )
