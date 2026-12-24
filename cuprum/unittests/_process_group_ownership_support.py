@@ -31,6 +31,7 @@ from tests.helpers.timeouts import (
     pipe_holding_child_argv,
     python_interpreter,
     wait_for_pid_file,
+    wait_for_process_death,
 )
 
 if typ.TYPE_CHECKING:
@@ -200,6 +201,21 @@ async def _terminate_owned_run(run: _OwnedRun) -> None:
         context="owned-group teardown",
     )
     await run.process.wait()
+
+
+async def _stop_unrelated(run: _OwnedRun) -> None:
+    """Stop the process started beside *run*, and wait until it is collected.
+
+    A child left running would outlive its test. mutmut runs the suite inside
+    the process that later waits for its own workers, and it fails on a child
+    it did not start.
+    """
+    _kill_ignoring_missing(run.unrelated_pid, group=False)
+    await asyncio.to_thread(
+        wait_for_process_death,
+        run.unrelated_pid,
+        context="unrelated process cleanup",
+    )
 
 
 def _kill_ignoring_missing(pid: int, *, group: bool) -> None:
