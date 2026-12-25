@@ -637,12 +637,13 @@ that captures one stream and leaves the other uncaptured returns a
 `FileBackedCapture` spilled a stream to a file also returns a `CommandResult`,
 and that stream's `stdout` or `stderr` is `None`: the text is not in the
 payload. The spill file is available only when the policy sets
-`keep_file=True`, and the record then names it under `captures`. With the
-default `keep_file=False`, the run removes the file before returning, so the
-spilled text is discarded and only the record's byte count and path metadata
-remain. `require_captured()` raises `ValueError` naming such a stream rather
-than reporting an empty string, because an absent payload and an empty stream
-are different facts. See
+`keep_file=True`, and the record then names it under `captures`; see
+[file-backed capture](#file-backed-capture). With the default
+`keep_file=False`, the run removes the file before returning, so the spilled
+text is discarded and only the record's byte count and path metadata remain.
+`require_captured()` raises `ValueError` naming such a stream rather than
+reporting an empty string, because an absent payload and an empty stream are
+different facts. See
 [ADR-026](adrs/adr-0026-narrowed-results-only-for-complete-text-capture.md).
 
 ### Read any result through one typed output interface
@@ -3066,14 +3067,14 @@ are kept. `capture=True` and `capture=False` are the shorthands for the
 whole-run switch, and each stream can name its own policy with `capture_stdout`
 and `capture_stderr`:
 
-| Policy                            | What the run reports                                     |
-| --------------------------------- | -------------------------------------------------------- |
-| `True`                            | Complete text, held in the parent's memory. The default. |
-| `False`                           | Nothing: `None` for that stream, and no record.          |
-| `FullCapture()`                   | The same as `True`, stated explicitly.                   |
-| `BoundedCapture(max_bytes=N)`     | The last `N` bytes, held in memory.                      |
-| `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                     |
-| `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file.   |
+| Policy                            | What the run reports                                                                   |
+| --------------------------------- | -------------------------------------------------------------------------------------- |
+| `True`                            | Complete text, held in the parent's memory. The default.                               |
+| `False`                           | Nothing: `None` for that stream, and no record.                                        |
+| `FullCapture()`                   | The same as `True`, stated explicitly.                                                 |
+| `BoundedCapture(max_bytes=N)`     | The last `N` bytes, held in memory.                                                    |
+| `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                                                   |
+| `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file kept only with `keep_file=True`. |
 
 _Table 8: Capture policies and what each stream reports._
 
@@ -3244,9 +3245,11 @@ that text mode does.
 survives the run, `record.owned` is `False`, and removing it is the caller's
 job. Without it, `record.owned` is `True` and the run removes the file before
 returning the result — on the success path, on a non-zero exit, on a timeout,
-and on cancellation alike. One cancellation is the exception: if the run stops
-before the initial spill's prefix is written, the file has not become the
-caller's yet and cleanup removes it even under `keep_file=True`.
+and on cancellation alike — so the spilled text is discarded and only the
+record's byte count and path metadata remain. One cancellation is the
+exception: if the run stops before the initial spill's prefix is written, the
+file has not become the caller's yet and cleanup removes it even under
+`keep_file=True`.
 
 Spill I/O runs off the event loop but is shielded, so a write already handed to
 a worker is never abandoned mid-flight. The operational cost is that a stalled
