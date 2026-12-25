@@ -3245,8 +3245,9 @@ that text mode does.
 survives the run, `record.owned` is `False`, and removing it is the caller's
 job. Without it, `record.owned` is `True` and the run removes the file before
 returning the result — on the success path, on a non-zero exit, on a timeout,
-and on cancellation alike — so the spilled text is discarded and only the
-record's byte count and path metadata remain. One cancellation is the
+and on cancellation alike. In text mode the spilled text is then discarded, and
+only the record's byte count and path metadata remain; byte mode has already
+read the bytes back into the result, as above. One cancellation is the
 exception: if the run stops before the initial spill's prefix is written, the
 file has not become the caller's yet and cleanup removes it even under
 `keep_file=True`.
