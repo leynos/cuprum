@@ -512,6 +512,15 @@ state in `Outcomes & retrospective` and the PR.
   and the repair push, main advanced to `ca71c3b8f` (#902–#912), including
   #901's contract tests, #853's inherited-stdio guidance and #908's #854 spill
   wording, so the branch was rebased and the empty #854 commit was dropped.
+- The ExecPlan assessment `execplan-890-a1eb86512-20261225-assess08` (reply
+  `8055604183`) found one in-scope documentation defect after the rebase: the
+  Plumbum capture recipe's spill paragraph and conclusion still promised
+  unconditional cleanup under `keep_file=False`, while the rebased reference
+  says a failed removal is absorbed silently and leaves the file behind. Both
+  passages now say the default attempts removal, qualify the metadata-only
+  result to successful removal, note that a failed removal can leave the file
+  without a diagnostic, and advise treating default cleanup as best-effort for
+  sensitive output.
 
 ## Decision log
 

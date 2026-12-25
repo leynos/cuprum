@@ -2510,15 +2510,18 @@ whose `StreamOperationEvent.outcome` distinguishes an `eof` drain from
 
 `FileBackedCapture` keeps small streams in memory and spills past its threshold
 to a temporary file. In text mode the result's stream is `None` once spilled.
-With the default `keep_file=False` the run removes the file before returning;
-`record.owned` is `True` and the path remains only as metadata. With
-`keep_file=True` the file survives, `record.owned` is `False`, and the caller
-must read it with `record.read_text()` before removing it. In byte mode
-(`run_bytes_sync()`), Cuprum reads a spill back into the payload at a memory
-cost proportional to the stream and still cleans up the file under the default
-policy. A failed spill leaves `storage_failed=True`; that flag rejects the
-payload as evidence of complete storage even when the bytes are still in
-memory. See [File-backed capture](#file-backed-capture).
+With the default `keep_file=False` the run attempts to remove the file before
+returning; `record.owned` is `True` and, when removal succeeds, the path
+remains only as metadata. A failed removal is absorbed without a diagnostic and
+can leave the file behind, so treat `keep_file=False` as best-effort cleanup
+rather than a guarantee for sensitive output. With `keep_file=True` the file
+survives, `record.owned` is `False`, and the caller must read it with
+`record.read_text()` before removing it. In byte mode (`run_bytes_sync()`),
+Cuprum reads a spill back into the payload at a memory cost proportional to the
+stream and still attempts to clean up the file under the default policy. A
+failed spill leaves `storage_failed=True`; that flag rejects the payload as
+evidence of complete storage even when the bytes are still in memory. See
+[File-backed capture](#file-backed-capture).
 
 <!-- tested-example: plumbum-complete-vs-truncated -->
 
@@ -2896,9 +2899,11 @@ bounded bytes parse, malformed complete bytes fail decoding, and a complete
 empty byte stream is `b""` with a record rather than `None`; an uncaptured
 stream has no record or payload. A failed spill sets `storage_failed` and is
 rejected even if the complete payload stayed in memory. A kept spill is the
-caller's file to read and delete, a default spill cleans itself up and leaves
-the path only as metadata, and byte mode reads a spill back at memory cost
-proportional to the stream while still removing it under the default policy.
+caller's file to read and delete; under the default policy the run attempts to
+clean the spill up and, when removal succeeds, leaves the path only as
+metadata, though a failed removal can leave the file behind without a
+diagnostic. Byte mode reads a spill back at memory cost proportional to the
+stream while still attempting cleanup under the default policy.
 
 Those checks confirm what the policy retained; they do not establish
 end-of-file for a producer with descendants that may keep the pipe open, or for
