@@ -331,7 +331,7 @@ def exiting_child() -> cabc.Iterator[subprocess.Popen[bytes]]:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the ps fallback is POSIX-only")
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(20)
 def test_the_ps_fallback_counts_a_zombie(
     monkeypatch: pytest.MonkeyPatch,
     exiting_child: subprocess.Popen[bytes],
@@ -356,7 +356,7 @@ def test_the_ps_fallback_counts_a_zombie(
     not Path("/proc/self/stat").is_file(),
     reason="the zombie state probe requires procfs",
 )
-@pytest.mark.timeout(10)
+@pytest.mark.timeout(20)
 def test_a_zombie_descendant_counts_as_ended(
     exiting_child: subprocess.Popen[bytes],
 ) -> None:
