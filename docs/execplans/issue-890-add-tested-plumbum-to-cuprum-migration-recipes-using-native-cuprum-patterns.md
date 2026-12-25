@@ -228,6 +228,10 @@ candidate, and the guide states the beta4 default in prose.
   `ce7fdb5c1`: update the stale ExecPlan exclusion passage to say the gate
   executes the PEP 723 body without resolving its standalone pins, and qualify
   the guide's example-execution claim with platform prerequisites.
+- [x] Repair the ExecPlan assessment `execplan-890-8873dba7c-20261225-assess09`
+  finding: qualify invariant V6 so it no longer says spill files are readable
+  only under `keep_file=True`; default cleanup is best-effort and can leave a
+  readable file without a diagnostic.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -371,9 +375,12 @@ Acceptance requires all of the following:
   `require_value()` is presence only; metadata checks are qualified as
   retention rather than EOF, with the public lifecycle diagnostics linked; an
   independent bounded stderr tail accompanies full stdout JSON for diagnostics;
-  spill files are readable only under `keep_file=True`, with ownership and
-  byte-mode read-back checked. Evidence: capture records, `read_text`, union
-  payloads, parser-negative assertions, and cleanup assertions. Non-vacuity: a
+  spill files are retained for the caller only under `keep_file=True`, with
+  ownership and byte-mode read-back checked; default cleanup is best-effort, so
+  a failed removal can leave a readable file at `record.path` without a
+  diagnostic, and `CapturedStream.read_text()` does not reject a file by
+  ownership. Evidence: capture records, `read_text`, union payloads,
+  parser-negative assertions, and cleanup assertions. Non-vacuity: a
   valid-looking truncated head/suffix would parse under `json.loads` if the
   metadata guard were removed.
 - **Invariant V7 — CmdMox integration.** A real public command resolves the
@@ -521,6 +528,13 @@ state in `Outcomes & retrospective` and the PR.
   result to successful removal, note that a failed removal can leave the file
   without a diagnostic, and advise treating default cleanup as best-effort for
   sensitive output.
+- The ExecPlan assessment `execplan-890-8873dba7c-20261225-assess09` (reply
+  `8055888829`) found that invariant V6 still said spill files are readable
+  only under `keep_file=True`. `CapturedStream.read_text()` does not reject a
+  file by ownership, so a failed default cleanup could leave a readable file.
+  V6 now says `keep_file=True` retains the spill for the caller and that
+  default cleanup is best-effort and can leave a readable file without a
+  diagnostic.
 
 ## Decision log
 
