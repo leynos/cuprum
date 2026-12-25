@@ -4337,13 +4337,16 @@ allowance for drain and close.
 Bounded workers write directly to the raw file only for an exact built-in
 `io.TextIOWrapper` over `io.BufferedWriter` over `io.FileIO` on file descriptor
 1 or 2. This keeps a blocked daemon from holding the buffer lock needed at
-interpreter shutdown. Flush caller-owned buffered output before the run if
-ordering matters. Caller buffers and custom adapters can still block shutdown.
-On this raw route, generated frames and heartbeat lines use UTF-8 with LF,
-without a byte-order mark. Lone surrogates in text are backslash-escaped so
-later output can still be delivered. Binary child data passes through
-unchanged. Select inline delivery to preserve Python text stream encoding,
-newline translation and buffered ordering.
+interpreter shutdown. Caller buffers and custom adapters can still block
+shutdown. On this raw route, generated frames and heartbeat lines use UTF-8
+with LF, without a byte-order mark. Lone surrogates in text are
+backslash-escaped so later output can still be delivered. Binary child data
+passes through unchanged.
+
+Flush caller-owned text buffers before the run when ordering matters in either
+mode. Inline delivery uses the stream's encoding and newline rules for text
+writes, but binary echo can bypass pending text by writing directly to
+`stream.buffer`.
 
 Other stream stacks retain their usual methods. For example, `python -u`
 removes the buffered writer. GitHub Actions frames then use the text stream's
