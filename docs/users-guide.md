@@ -3068,14 +3068,14 @@ are kept. `capture=True` and `capture=False` are the shorthands for the
 whole-run switch, and each stream can name its own policy with `capture_stdout`
 and `capture_stderr`:
 
-| Policy                            | What the run reports                                                                       |
-| --------------------------------- | ------------------------------------------------------------------------------------------ |
-| `True`                            | Complete text, held in the parent's memory. The default.                                   |
-| `False`                           | Nothing: `None` for that stream, and no record.                                            |
-| `FullCapture()`                   | The same as `True`, stated explicitly.                                                     |
-| `BoundedCapture(max_bytes=N)`     | The last `N` bytes, held in memory.                                                        |
-| `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                                                       |
-| `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file retained only with `keep_file=True`. |
+| Policy                            | What the run reports                                                                                                               |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `True`                            | Complete text, held in the parent's memory. The default.                                                                           |
+| `False`                           | Nothing: `None` for that stream, and no record.                                                                                    |
+| `FullCapture()`                   | The same as `True`, stated explicitly.                                                                                             |
+| `BoundedCapture(max_bytes=N)`     | The last `N` bytes, held in memory.                                                                                                |
+| `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                                                                                               |
+| `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file retained on request by `keep_file=True`; failed removal can leave it behind. |
 
 _Table 8: Capture policies and what each stream reports._
 
