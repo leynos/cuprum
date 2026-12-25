@@ -8479,6 +8479,19 @@ present in the environment. CI's `extension-tests` and
 the extension identically. The Makefile keeps only a pointer to this section
 rather than repeating the reasoning.
 
+Maturin warns that `build-backend` in `pyproject.toml` is not set to `maturin`
+during `make develop`. The warning is expected: `pyproject.toml` declares
+`uv_build` for the pure Python source distribution and wheel route, while the
+pinned Maturin CLI builds the native extension directly. Maturin reads the root
+`pyproject.toml` while resolving `rust/cuprum-rust/Cargo.toml`; the warning
+describes what a packaging frontend such as pip would select, not a failure of
+the direct command, so it can be disregarded when `make develop` succeeds and
+the extension imports. The suppression under
+[Building distributable wheels](#building-distributable-wheels) is scoped to
+native-wheel builds (issue
+[#430](https://github.com/leynos/cuprum/issues/430)), leaving this test-setup
+diagnostic visible.
+
 The Windows job provisions Python 3.13, `uv`, Rust 1.88.0, and GNU Make before
 it runs those targets in Git Bash. To reproduce it from a Windows checkout,
 make those tools available in Git Bash, let `setup-uv` (or an equivalent
