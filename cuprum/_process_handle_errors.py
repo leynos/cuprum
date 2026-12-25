@@ -153,10 +153,9 @@ class StreamClaimedError(RuntimeError):
     ``drain()``, two overlapping ``drain()`` calls, or a second manual reader
     starting before the first one's read has returned.
 
-    That a sequence is *permitted* does not make it *safe*. Reading one stream
-    to its end before the other deadlocks a child that filled the unread stream
-    first, so both live streams must otherwise be serviced concurrently, by
-    ``drain()`` or by a task per stream.
+    Sequential reads can deadlock if the child blocks writing the unread
+    stream before it can close the first. Service both live streams
+    concurrently with ``drain()`` or a task per stream.
 
     Attributes
     ----------

@@ -6627,11 +6627,10 @@ and nothing in this section runs.
 #### 13.11.5b A concurrent drain over both readers
 
 `RunningBytesCommand.drain(stdout=..., stderr=...)` is the supported way to
-observe both streams at once. Reading one to end-of-stream before the other
-deadlocks a child that filled the unread stream first, because the lossless
-queue applies backpressure; the helper services both readers concurrently,
-which is exactly the choreography the guide used to leave to the caller. It
-returns a `StreamClosures` pair with each reader's actual terminal closure.
+observe both streams at once. Reading one to end-of-stream before the other can
+deadlock if the child blocks writing the unread stream before it can close the
+first. The helper services both readers concurrently and returns a
+`StreamClosures` pair with each reader's actual terminal closure.
 
 The helper adds no delivery machinery. It consumes the two existing
 `ByteStreamReader` objects through a claim-free read, so the queues, the single

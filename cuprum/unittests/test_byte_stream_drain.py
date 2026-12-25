@@ -100,10 +100,9 @@ def test_drain_completes_where_a_sequential_reader_would_block(
 ) -> None:
     """A child that fills either stream first completes under ``drain``.
 
-    This is the downstream hang reported against beta3 in miniature. Reading a
-    stream to its end before the other cannot complete a child that filled the
-    unread stream first, so the assertion is that the concurrently-drained run
-    ends within the await bound.
+    This reproduces the beta3 workload. Sequential reads risk a deadlock if
+    the child blocks writing the unread stream before closing the first.
+    The concurrent drain must finish within the await bound.
     """
 
     async def scenario() -> tuple[StreamClosures, bytes, bytes, bool]:
