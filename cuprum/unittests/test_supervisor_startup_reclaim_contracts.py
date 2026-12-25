@@ -92,7 +92,7 @@ def test_the_supervisor_spawn_phase_uses_the_run_budget(
 ) -> None:
     """A stalled interruptible spawn expires within the run's budget."""
 
-    async def slow_spawn(_config: object) -> object:
+    async def slow_spawn(_config: object, *, inherited_environment: object) -> object:
         """Never finish the spawn."""
         await asyncio.sleep(3600)
         return None
@@ -105,7 +105,7 @@ def test_the_supervisor_spawn_phase_uses_the_run_budget(
     )
 
     with pytest.raises(TimeoutExpired):
-        asyncio.run(_start_with_deadline(config))
+        asyncio.run(_start_with_deadline(config, inherited_environment={}))
 
 
 def test_the_handshake_cap_is_not_a_run_timeout(

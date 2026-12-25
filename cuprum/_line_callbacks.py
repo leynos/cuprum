@@ -1,12 +1,8 @@
 """Composition of per-line callbacks for subprocess output streams.
 
-Both the single-command path (``cuprum._subprocess_execution``) and the
-pipeline path (``cuprum._pipeline_stage_streams``) turn one decoded line into
-the same set of fan-outs: the observe-hook emission that already exists, and
-the caller's ``on_line`` callback with a stamped ``LineEvent``. Owning that
-composition here keeps the two paths from growing divergent closures and keeps
-the stamping seam — a reading of the run's monotonic clock relative to its start
-reference — in one place.
+Single commands and pipelines fan out each decoded line to observation
+hooks and the caller's ``on_line`` hook. Stamp the event once against the
+run's monotonic start so deferred observation cannot change its timestamp.
 
 When nothing observes lines (no observe hooks, no ``on_line``), composition
 returns ``None`` so the zero-callback drain path keeps its current cost.

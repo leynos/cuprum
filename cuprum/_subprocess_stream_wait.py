@@ -19,6 +19,7 @@ from cuprum._subprocess_stream_deadline import (
     _drain_bound,
     _drain_clock,
     _DrainState,
+    _DrainTransition,
     _IdleActivity,
     _work_active,
 )
@@ -30,7 +31,6 @@ from cuprum._subprocess_wait_types import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum._line_callbacks import _LineActivity
     from cuprum._stream_writer_completion import _WriterCompletion
     from cuprum._subprocess_wait_types import _DrainPair
 
@@ -60,10 +60,9 @@ def _round_waiters(
     """Return the auxiliary waits one round of the drain needs.
 
     While work is active the idle events are the ones that wake the round when
-    it settles. While the pipe window runs with no work, the line activity's
-    own idle event is cleared by ``begin()``, so waiting on it as well wakes
-    the round at the moment a callback starts and lets it return to the work
-    budget instead of running out the pipe allowance.
+    it settles. During an idle pipe window the started event
+    wakes the round as soon as a callback begins, so the drain can switch
+    back to the work budget.
 
     Returns
     -------
@@ -73,7 +72,7 @@ def _round_waiters(
     """
     if not state.unproven:
         return []
-    if _work_active(ctx.execution, ctx.tasks):
+    if _work_active(ctx.execution, ctx.tasks, state):
         return _idle_waiters(activity, state.writer)
     if activity is None:
         return []
@@ -131,11 +130,19 @@ async def _abandon_suppressed(consumer: asyncio.Task[_DrainPair]) -> None:
         await asyncio.gather(consumer, return_exceptions=True)
 
 
-def _renewed_proven_window(
+def _apply_drain_transition(state: _DrainState, transition: _DrainTransition) -> None:
+    """Apply one policy decision, then report its expiry if required."""
+    state.settled_since = transition.settled_since
+    state.preserve = transition.preserve
+    if transition.expired:
+        raise _CollectionExpiredError(preserve=transition.preserve)
+
+
+def _renew_proven_window(
     ctx: _CollectionContext,
     state: _DrainState,
 ) -> bool:
-    """Re-decide a proven drain's bound after an empty round.
+    """Renew a proven drain's bound while its consumer is pending.
 
     The round chose its bound before waiting, so a deadline that expired
     *during* the wait would otherwise raise with the pre-wait classification —
@@ -151,25 +158,26 @@ def _renewed_proven_window(
     bool
         ``True`` when a renewed window means the drain should keep waiting.
     """
-    bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
-    return bound is not None and bound > 0
+    bound = _apply_next_bound(ctx, state)
+    return bound is None or bound > 0
 
 
-def _next_bound(
+def _apply_next_bound(
     ctx: _CollectionContext,
     state: _DrainState,
 ) -> float | None:
-    """Return the bound for one round of the drain."""
-    bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
-    return bound
+    """Apply the next window and return its bound for the wait."""
+    transition = _drain_bound(ctx.execution, ctx.tasks, state)
+    _apply_drain_transition(state, transition)
+    return transition.bound
 
 
-def _round_may_continue(
+def _apply_post_round_transition(
     ctx: _CollectionContext,
     state: _DrainState,
     now: float,
 ) -> bool:
-    """Return whether the drain keeps waiting after an empty round.
+    """Apply expiry rules after a notification or an empty round.
 
     An unproven drain re-arms its windows and continues; a proven one stops
     once its deadline has expired and no renewed window replaces it.
@@ -180,9 +188,11 @@ def _round_may_continue(
         ``True`` when another round should run.
     """
     if state.unproven:
-        _continue_after_wait(ctx.execution, ctx.tasks, state, now)
+        _apply_drain_transition(
+            state, _continue_after_wait(ctx.execution, ctx.tasks, state, now)
+        )
         return True
-    return _renewed_proven_window(ctx, state)
+    return _renew_proven_window(ctx, state)
 
 
 async def _drain_consumer_rounds(
@@ -207,19 +217,17 @@ async def _drain_consumer_rounds(
     _CollectionExpiredError
         When the work window or the EOF window expires.
     """
-    activity = typ.cast("_IdleActivity | None", state.activity)
+    activity = state.activity
     try:
         while True:
             done = await _wait_one_round(
                 consumer,
                 _round_waiters(activity, state, ctx),
-                bound=_next_bound(ctx, state),
+                bound=_apply_next_bound(ctx, state),
             )
             if consumer in done:
                 return consumer.result()
-            if done:
-                continue
-            if not _round_may_continue(ctx, state, state.clock()):
+            if not _apply_post_round_transition(ctx, state, state.clock()):
                 raise _CollectionExpiredError(preserve=state.preserve)
     finally:
         await _abandon_suppressed(consumer)
@@ -249,21 +257,14 @@ async def _await_consumers_bounded(
     # The run's tracker is the context's, so the drain state and the round
     # waiters observe the same record the callbacks update. The execution
     # bundle is consulted only for a context built without one.
-    activity = typ.cast(
-        "_LineActivity | None",
-        ctx.activity
-        if ctx.activity is not None
-        else getattr(ctx.execution, "line_activity", None),
-    )
+    activity = ctx.activity if ctx.activity is not None else ctx.execution.line_activity
     state = _DrainState(
         unproven=unproven,
         work_started=started,
         clock=clock,
         writer=writer,
         activity=activity,
-        supervises_descendants=bool(
-            getattr(ctx.execution, "supervises_descendants", False)
-        ),
+        supervises_descendants=ctx.execution.supervises_descendants,
     )
     # The fixed settle window belongs to an unproven cleanup: it exists because
     # a survivor may still hold the pipe, not because every run has a budget.

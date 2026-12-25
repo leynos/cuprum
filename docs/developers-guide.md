@@ -3218,11 +3218,12 @@ is `_supervisor_runtime.py`; `_supervisor_pipes.py` owns stream transport work,
 `_supervisor_supervision.py` owns the command lifetime, including reaping.
 `_supervisor_messages.py` builds and sends the wire records. A `spawn_input`
 failure tells the host to raise `ValueError` before assuming a command exists.
-`_supervisor_spawn_request.py` encodes the supplied environment or a snapshot
-of the host environment so supervisor locale coercion cannot leak into the
-command. If wake-up pipe or signal handler installation fails before command
-creation, the host logs `cuprum.supervisor_unavailable` with `stage=signals`
-and the error number when available.
+At the outer spawn boundary, take a snapshot of the host environment before the
+first suspension if the command inherits its environment. Pass the snapshot
+explicitly through startup to request encoding so supervisor locale coercion
+cannot leak into the command. If wake-up pipe or signal handler installation
+fails before command creation, the host logs `cuprum.supervisor_unavailable`
+with `stage=signals` and the error number when available.
 
 Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
 through the `cuprum._group_teardown` logger and delegates event publication to
@@ -3256,6 +3257,14 @@ budget instead of spending the pipe allowance on work that has only just
 started. The drain's work and pipe windows are measured from the work-start and
 settlement samples; when the run deadline has already expired, the record's
 last-completion time also classifies line work that finished late.
+
+The drain loop applies each window decision explicitly. A `_DrainTransition`
+carries the next bound, the output preservation decision, the settlement anchor
+and any expiry. Only the wait loop applies these changes to `_DrainState`.
+Check expiry after every round that leaves the consumer pending, even when a
+callback has started or finished. Otherwise a steady stream of notifications
+could keep the drain running beyond its deadline. A proven drain with no
+timeout can keep waiting.
 
 The host side of that settlement is split so each decision has one home.
 `_supervisor_teardown.py` owns the allowance: `settle_cleanup` waits for the

@@ -206,6 +206,9 @@ def _execution() -> _SubprocessExecution:
     return typ.cast(
         "_SubprocessExecution",
         types.SimpleNamespace(
+            line_activity=None,
+            supervises_descendants=False,
+            on_line=None,
             timeout=None,
             idle=None,
             capture_stdout=None,

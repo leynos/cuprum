@@ -84,7 +84,7 @@ def test_relocation_failure_releases_acquired_descriptors(
     )
     try:
         with pytest.raises(OSError, match="too many open files"):
-            loop.run_until_complete(_start_supervisor(config))
+            loop.run_until_complete(_start_supervisor(config, inherited_environment={}))
     finally:
         loop.close()
 

@@ -15,6 +15,8 @@ import typing as typ
 
 import pytest
 
+from cuprum._subprocess_stream_wait import _apply_drain_transition
+
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair
@@ -113,6 +115,8 @@ def _assert_drain_bound(case: _BoundCase) -> None:
     execution = types.SimpleNamespace(
         timeout=case.timeout,
         started_at=100.0,
+        on_line=None,
+        line_activity=None,
         observation=types.SimpleNamespace(monotonic_clock=lambda: case.clock),
     )
     state = _DrainState(
@@ -120,13 +124,16 @@ def _assert_drain_bound(case: _BoundCase) -> None:
         work_started=100.0 if case.unproven else 0.0,
         clock=lambda: case.clock,
         writer=_WriterCompletion(finished_at=0.0),
+        activity=execution.line_activity,
     )
 
-    bound, got_preserve = _drain_bound(
+    decision = _drain_bound(
         typ.cast("_SubprocessExecution", execution),
         _empty_tasks(),
         state,
     )
+    bound, got_preserve = decision.bound, decision.preserve
+    _apply_drain_transition(state, decision)
 
     assert bound == pytest.approx(case.expected), (
         f"the drain bound was wrong; got {bound!r}"
@@ -226,13 +233,16 @@ def test_drain_bound_separates_work_from_eof(case: _DrainCase) -> None:
         work_started=100.0,
         clock=lambda: case.clock,
         writer=_WriterCompletion(finished_at=0.0),
+        activity=execution.line_activity,
     )
 
-    bound, preserve = _drain_bound(
+    decision = _drain_bound(
         typ.cast("_SubprocessExecution", execution),
         _empty_tasks(),
         state,
     )
+    bound, preserve = decision.bound, decision.preserve
+    _apply_drain_transition(state, decision)
 
     assert bound == pytest.approx(case.expected), (
         f"the drain bound was wrong; got {bound!r}"

@@ -33,6 +33,7 @@ if typ.TYPE_CHECKING:
 
     from cuprum._capture_types import CaptureSink
     from cuprum._idle_heartbeat import _IdleMonitor
+    from cuprum._line_callbacks import _LineActivity
     from cuprum._pipeline_types import _StageObservation
     from cuprum._stream_drain_state import _RelayDiagnostics
     from cuprum._subprocess_rendezvous import _StdinWriterLog
@@ -164,7 +165,7 @@ class _CollectionContext:
     execution: typ.Any
     tasks: _RunTaskOwnership
     pid: int | None
-    activity: typ.Any = None
+    activity: _LineActivity | None = None
     exited_at: float | None = None
 
 

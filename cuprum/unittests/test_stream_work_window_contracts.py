@@ -172,6 +172,7 @@ async def _drain_with_clock(
     execution = typ.cast(
         "_SubprocessExecution",
         types.SimpleNamespace(
+            supervises_descendants=False,
             timeout=None,
             started_at=command_started,
             on_line=object(),

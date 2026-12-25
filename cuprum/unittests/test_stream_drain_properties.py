@@ -27,25 +27,19 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
+from cuprum._line_callbacks import _LineActivity
 from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S
 from cuprum._stream_writer_completion import _WriterCompletion
 from cuprum._subprocess_stream_deadline import (
-    _CollectionExpiredError,
     _continue_after_wait,
     _drain_bound,
     _DrainState,
 )
+from cuprum._subprocess_stream_wait import _apply_drain_transition
+from cuprum._subprocess_wait_types import _CollectionExpiredError
 
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
-
-
-@dc.dataclass(slots=True)
-class _Activity:
-    """The line-activity record the drain reads."""
-
-    in_flight: int = 0
-    last_completed: float | None = None
 
 
 @dc.dataclass(slots=True)
@@ -70,7 +64,7 @@ class _Clock:
         return self.now
 
 
-def _execution(clock: _Clock, activity: _Activity) -> _SubprocessExecution:
+def _execution(clock: _Clock, activity: _LineActivity) -> _SubprocessExecution:
     """Return the execution bundle the drain reads."""
     return typ.cast(
         "_SubprocessExecution",
@@ -212,7 +206,7 @@ class _Case:
     """
 
     clock: _Clock
-    activity: _Activity
+    activity: _LineActivity
     stdin: _StdinTask
     writer: _WriterCompletion
     state: _DrainState
@@ -264,7 +258,9 @@ def _run_step(case: _Case, step: str, delta: float) -> None:
             case.clock.now,
         )
     was_settled = case.state.settled_since is not None
-    bound, preserve = _drain_bound(case.execution, case.tasks, case.state)
+    decision = _drain_bound(case.execution, case.tasks, case.state)
+    bound, preserve = decision.bound, decision.preserve
+    _apply_drain_transition(case.state, decision)
     _assert_bound(
         case,
         was_settled=was_settled,
@@ -282,7 +278,12 @@ def _run_step(case: _Case, step: str, delta: float) -> None:
     )
     raised: _CollectionExpiredError | None = None
     try:
-        _continue_after_wait(case.execution, case.tasks, case.state, case.clock.now)
+        _apply_drain_transition(
+            case.state,
+            _continue_after_wait(
+                case.execution, case.tasks, case.state, case.clock.now
+            ),
+        )
     except _CollectionExpiredError as error:
         raised = error
     _assert_expiry(
@@ -302,7 +303,7 @@ def test_the_unproven_drain_bound_obeys_its_windows(
 ) -> None:
     """Every generated work/EOF sequence keeps the drain's invariants."""
     clock = _Clock()
-    activity = _Activity()
+    activity = _LineActivity()
     stdin = _StdinTask()
     writer = _WriterCompletion(finished_at=None)
     tasks = types.SimpleNamespace(
@@ -321,6 +322,7 @@ def test_the_unproven_drain_bound_obeys_its_windows(
             work_started=0.0,
             clock=clock,
             writer=writer,
+            activity=activity,
         ),
         execution=_execution(clock, activity),
         tasks=tasks,

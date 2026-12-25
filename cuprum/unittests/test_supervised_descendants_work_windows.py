@@ -31,7 +31,7 @@ if typ.TYPE_CHECKING:
     import pytest
 
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_stream_deadline import _DrainState
+    from cuprum._subprocess_stream_deadline import _DrainState, _DrainTransition
     from cuprum._subprocess_wait_types import _RunTaskOwnership
     from cuprum._supervisor_process import _SupervisedProcess
     from cuprum.sh import CommandResult
@@ -154,13 +154,13 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
 def _record_pipe_window(
     real: cabc.Callable[
         [_SubprocessExecution, _RunTaskOwnership, _DrainState],
-        tuple[float | None, bool],
+        _DrainTransition,
     ],
     recorded: list[float],
     release: Path | None = None,
 ) -> cabc.Callable[
     [_SubprocessExecution, _RunTaskOwnership, _DrainState],
-    tuple[float | None, bool],
+    _DrainTransition,
 ]:
     """Return a drain-bound wrapper that records the first pipe window.
 
@@ -178,14 +178,14 @@ def _record_pipe_window(
         execution: _SubprocessExecution,
         tasks: _RunTaskOwnership,
         state: _DrainState,
-    ) -> tuple[float | None, bool]:
+    ) -> _DrainTransition:
         """Record the first pipe-window selection, then delegate."""
-        remaining, preserve = real(execution, tasks, state)
-        if preserve and not recorded:
+        transition = real(execution, tasks, state)
+        if transition.preserve and not recorded:
             recorded.append(time.monotonic())
             if release is not None:
                 release.write_text("released")
-        return remaining, preserve
+        return transition
 
     return bound
 
