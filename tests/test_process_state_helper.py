@@ -16,6 +16,7 @@ import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed interpre
 import sys
 import time
 import typing as typ
+from unittest import mock
 
 import pytest
 
@@ -101,8 +102,13 @@ def _stop_and_reap(child: subprocess.Popen[bytes]) -> None:
         child.wait(timeout=_REAP_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         child.kill()
-        with contextlib.suppress(subprocess.TimeoutExpired):
+        try:
             child.wait(timeout=_REAP_TIMEOUT_S)
+        except subprocess.TimeoutExpired as timeout:
+            pytest.fail(
+                f"child {child.pid} was not reaped within "
+                f"{_REAP_TIMEOUT_S:g}s: {timeout}"
+            )
 
 
 @contextlib.contextmanager
@@ -154,6 +160,27 @@ def test_process_state_distinguishes_zombie_from_reaped_child() -> None:
     assert not child_pipes(pid), (
         f"a reaped pid holds no descriptors, got {child_pipes(pid)!r}"
     )
+
+
+def test_stop_and_reap_fails_when_both_bounded_waits_expire() -> None:
+    """An unreaped child is reported, after both kills and bounded waits."""
+    child = mock.Mock(spec=subprocess.Popen, pid=4242)
+    child.poll.return_value = None
+    child.wait.side_effect = subprocess.TimeoutExpired("child", _REAP_TIMEOUT_S)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _stop_and_reap(typ.cast("subprocess.Popen[bytes]", child))
+
+    assert "4242" in str(failure.value), (
+        f"the failure must name the unreaped child, got {failure.value!s}"
+    )
+    assert child.mock_calls == [
+        mock.call.poll(),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+    ], f"both bounded waits must be attempted, got {child.mock_calls!r}"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux procfs")

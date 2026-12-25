@@ -17,6 +17,8 @@ import select
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed interpreter argv, no shell.
 import sys
 import time
+import typing as typ
+from unittest import mock
 
 import pytest
 
@@ -124,8 +126,13 @@ def _stop_and_reap(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=_REAP_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         process.kill()
-        with contextlib.suppress(subprocess.TimeoutExpired):
+        try:
             process.wait(timeout=_REAP_TIMEOUT_S)
+        except subprocess.TimeoutExpired as timeout:
+            pytest.fail(
+                f"child {process.pid} was not reaped within "
+                f"{_REAP_TIMEOUT_S:g}s: {timeout}"
+            )
 
 
 def _close_streams(process: subprocess.Popen[bytes]) -> None:
@@ -207,6 +214,27 @@ def test_the_captured_pipe_name_outlives_the_child() -> None:
             _stop_and_reap(process)
         finally:
             _close_streams(process)
+
+
+def test_stop_and_reap_fails_when_a_child_never_reaps() -> None:
+    """A child that outlives both bounded waits fails instead of passing."""
+    process = mock.Mock(spec=subprocess.Popen, pid=6262)
+    process.poll.return_value = None
+    process.wait.side_effect = subprocess.TimeoutExpired("child", _REAP_TIMEOUT_S)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _stop_and_reap(typ.cast("subprocess.Popen[bytes]", process))
+
+    assert "6262" in str(failure.value), (
+        f"the failure must name the unreaped child, got {failure.value!s}"
+    )
+    assert process.mock_calls == [
+        mock.call.poll(),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+    ], f"both bounded waits must be attempted, got {process.mock_calls!r}"
 
 
 def test_an_unrecorded_child_yields_no_parent_output() -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed interpreter argv for process-state probes.
 import sys
@@ -10,6 +9,7 @@ import time
 import typing as typ
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -23,32 +23,6 @@ from tests.helpers.live_byte_support import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-_PORTABLE_SCENARIOS = (
-    "prefix_before_input",
-    "malformed_split_utf8",
-    "large_simultaneous",
-    "stalled_then_wait",
-    "cancel_while_blocked",
-    "close_one_stream",
-    "cancel_context_while_output_blocked",
-    "cancel_waiter_while_stdin_blocked",
-    "repeated_cancellation_during_teardown",
-    "stalled_then_resumed",
-)
-
-_POSIX_SCENARIOS = (
-    # Windows' asyncio named-pipe transport does not surface a pipe closed by
-    # a live child as EOF; a plain asyncio probe shows the same. POSIX only.
-    "independent_eof",
-    "terminate_releases_a_blocked_trailer",
-    "descendant_own_group",
-    "descendant_inherit",
-    # This scenario observes the child's raw PID to prove it was reaped, and
-    # the standard library offers no non-signalling liveness probe on Windows.
-    "live_failure_stops_held_child",
-    "stdin_failure_stops_held_child",
-)
 
 
 def _tree_process(calls: list[object]) -> subprocess.Popen[str]:
@@ -331,8 +305,13 @@ def _stop_and_reap(child: subprocess.Popen[bytes]) -> None:
         child.wait(timeout=_REAP_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         child.kill()
-        with contextlib.suppress(subprocess.TimeoutExpired):
+        try:
             child.wait(timeout=_REAP_TIMEOUT_S)
+        except subprocess.TimeoutExpired as timeout:
+            pytest.fail(
+                f"child {child.pid} was not reaped within "
+                f"{_REAP_TIMEOUT_S:g}s: {timeout}"
+            )
 
 
 @pytest.fixture
@@ -390,3 +369,24 @@ def test_a_zombie_descendant_counts_as_ended(
         time.sleep(0.01)
     assert has_ended(pid), "a zombie must count as ended"
     assert is_alive(pid), "signal zero must still answer for a zombie"
+
+
+def test_stop_and_reap_reports_a_child_it_cannot_reap() -> None:
+    """An unreaped child fails the test after both kills and bounded waits."""
+    child = mock.Mock(spec=subprocess.Popen, pid=5151)
+    child.poll.return_value = None
+    child.wait.side_effect = subprocess.TimeoutExpired("child", _REAP_TIMEOUT_S)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _stop_and_reap(typ.cast("subprocess.Popen[bytes]", child))
+
+    assert "5151" in str(failure.value), (
+        f"the failure must name the unreaped child, got {failure.value!s}"
+    )
+    assert child.mock_calls == [
+        mock.call.poll(),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+    ], f"both bounded waits must be attempted, got {child.mock_calls!r}"
