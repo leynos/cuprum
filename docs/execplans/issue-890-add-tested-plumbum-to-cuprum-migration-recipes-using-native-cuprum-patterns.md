@@ -159,7 +159,8 @@ candidate, and the guide states the beta4 default in prose.
   `uv.lock` (`d02ffedc6`); no runtime dependency or transitive Cuprum pin was
   added.
 - [x] Fix the #854 spill `keep_file` wording in `docs/users-guide.md`
-  (`74784eb97`).
+  (`74784eb97`); after main's #908 supplied the fuller wording, that commit
+  became empty on rebase and was dropped.
 - [x] Resolve CmdMox cwd evidence by filing
   [`leynos/cmd-mox#544`](https://github.com/leynos/cmd-mox/issues/544); the
   issue records the adopter, minimal reproducer, expected and actual behaviour,
@@ -219,6 +220,14 @@ candidate, and the guide states the beta4 default in prose.
   `352d022ce..c49dc047c`: remove the spelling-exception recommendation from the
   ExecPlan risk, make the PEP 723 script a `tested-example` with outcome
   assertions, and launch the cwd witness through a quoted `/bin/sh` wrapper.
+- [x] Rebase onto main `ca71c3b8f` (#902–#912) on 2026-12-25 after the pull
+  request became conflicting; all 19 non-empty commits replayed and the #854
+  spill-clarification commit became empty because main #908 supplied the fuller
+  wording, so it was dropped and its progress item recorded accordingly.
+- [x] Repair the 2026-12-25 formal-review findings (`6503783004`) on
+  `ce7fdb5c1`: update the stale ExecPlan exclusion passage to say the gate
+  executes the PEP 723 body without resolving its standalone pins, and qualify
+  the guide's example-execution claim with platform prerequisites.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -406,9 +415,10 @@ state in `Outcomes & retrospective` and the PR.
   output reports its working directory.
 - `cmd-mox==0.3.0b1` has no transitive Cuprum dependency; CmdMox `main` pins
   `cuprum==0.2.0b3`.
-- #854 is still open; the guide's narrowed-results paragraph said spilled text
-  was in the record's file without qualifying `keep_file=True`. That wording is
-  corrected in `74784eb97`.
+- #854 was open at survey time; the guide's narrowed-results paragraph said
+  spilled text was in the record's file without qualifying `keep_file=True`.
+  That wording was corrected in `74784eb97`, and main's #908 later supplied the
+  fuller retained-or-discarded wording, which replaces it on the rebased base.
 - #826 and #830 are open at survey time; main still has inline delivery default
   and no concurrent byte-drain helper. PR #881 exposes explicit `delivery=None`
   as the inline compatibility choice and makes omitted delivery bounded by
@@ -428,8 +438,8 @@ state in `Outcomes & retrospective` and the PR.
   The mocks therefore observed no invocations. This is the existing upstream
   report [`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425).
   Passing `PYTHONSAFEPATH=1` in the Cuprum invocation environments avoids the
-  shadowing without changing CmdMox or weakening validation; the recipe and
-  illustrative script now do so.
+  shadowing without changing CmdMox or weakening validation; the recipe and the
+  PEP 723 script now do so.
 - The CodeRabbit ExecPlan assessment
   (`execplan-890-7da7b72-20261223-assess01`) found three in-scope omissions:
   capture metadata was described as proving completeness without qualifying
@@ -449,11 +459,13 @@ state in `Outcomes & retrospective` and the PR.
   and found two documentation points: the bare-name/`cwd` wording could be read
   as anchoring every bare name, when only a static binding is anchored (a
   resolver result is used verbatim and an unbound catalogued name keeps its
-  platform lookup, as the CmdMox recipe relies on), and the illustrative PEP
-  723 bullet named an application script to import when the displayed script is
-  standalone. Both are now stated explicitly, with the standalone script's
-  external dependency-resolution reason for exclusion and its post-release
-  beta4 qualification recorded.
+  platform lookup, as the CmdMox recipe relies on), and the then-illustrative
+  PEP 723 bullet named an application script to import when the displayed
+  script is standalone. The bare-name wording is now explicit. The PEP 723
+  script is now a `tested-example` (`plumbum-cmdmox-pep723`): the example gate
+  executes its Python body against the checkout candidate, while the script's
+  standalone `uv run --script` dependency pins remain outside what the gate
+  resolves and are qualified separately after release.
 - On the repaired tree commit `72ad5335c`, two `test_msrv_check_behaviour.py`
   cases hit the suite's 30 s `pytest-timeout` while their `make msrv-check`
   subprocess waited behind the shared compile-admission queue; no assertion
@@ -485,6 +497,19 @@ state in `Outcomes & retrospective` and the PR.
   quoted script path. The guide introduction no longer claims an illustrative
   fence exists in the users' guide. Pre-existing `report-failure` contract-test
   coverage from main #900 is tracked in follow-up issue #901.
+- CodeRabbit's formal review `6503783004` on `ce7fdb5c1` (CHANGES_REQUESTED,
+  Merge Risk Low, 14/14 pre-merge checks passed) raised two minor findings: (1)
+  the ExecPlan still described the PEP 723 script as excluded, whereas it is
+  now a `tested-example`; the passage now says the gate executes its Python
+  body against the checkout candidate without resolving its standalone
+  `uv run --script` pins; (2) the guide introduction's claim that every Python
+  example runs as printed did not mention platform prerequisites, and the
+  file-redirection example uses `StdioTarget.path()`, which raises `ValueError`
+  on Windows; the introduction now states the Linux execution and the Windows
+  prerequisite explicitly. Between the review and the repair push, main
+  advanced to `ca71c3b8f` (#902–#912), including #901's contract tests, #853's
+  inherited-stdio guidance and #908's #854 spill wording, so the branch was
+  rebased and the empty #854 commit was dropped.
 
 ## Decision log
 
@@ -574,6 +599,13 @@ state in `Outcomes & retrospective` and the PR.
   the candidate is founded on current main and the shared `pyproject.toml` and
   developer-guide context is revalidated; all 17 commits replayed with no
   conflicts and unchanged patches.
+- Rebase onto main `ca71c3b8f` (#902–#912) on 2026-12-25 because the pull
+  request was conflicting. The two conflicts in `docs/users-guide.md` were both
+  the narrowed-results spill paragraph: main's #908 wording is kept (it adds
+  the discarded-text and silent-removal-failure cases) while the branch's link
+  to the file-backed-capture section is retained. Main also merged #853
+  inherited stdio guidance and #901 `report-failure` contract tests; those
+  changes are kept on top of the branch's disjoint Plumbum section.
 - Describe bounded presentation as the beta4 change required by #826, while
   explicitly stating that beta3 and a pre-#826 tree keep inline echo and that
   explicit `delivery=None` is the compatibility path; #881 (`640db6ea7`)
@@ -596,18 +628,18 @@ events, and its passthrough witness injects the shim path through
 helpers that accept command results use the public `CommandResult` annotation
 and observed events use `ExecEvent`.
 
-PR [#896](https://github.com/leynos/cuprum/pull/896) is open on base
-`352d022ce`; the earlier base `ce2efae2f` is historical. On that historical
-base, content commit `72ad5335c` / empty CI-trigger head `79e91ac46` hosted CI
-completed with all 25 checks terminal: 24 successes, one skip (`extended`),
-including `coverage`, `lint-test`, Python 3.13/3.14/3.15 suites, native-wheel
-legs, and wheel-install verification. Local gates on `72ad5335c` passed for
-`make check-fmt`, `make markdownlint` (0 issues including spelling),
-`make nixie`, `make typecheck`, `make lint`, `make test-selection`, and
-`make test-rust`; the full `make test-python` run hit two queue-induced
-`pytest-timeout` failures in `test_msrv_check_behaviour.py`, and the focused
-rerun passed (see `Surprises & Discoveries`). Logs are under
-`/tmp/*-72ad5335c.out`.
+PR [#896](https://github.com/leynos/cuprum/pull/896) is open on rebased base
+`ca71c3b8f` (previous bases `352d022ce` and `ce2efae2f` are historical). On the
+historical `ce2efae2f` base, content commit `72ad5335c` / empty CI-trigger head
+`79e91ac46` hosted CI completed with all 25 checks terminal: 24 successes, one
+skip (`extended`), including `coverage`, `lint-test`, Python 3.13/3.14/3.15
+suites, native-wheel legs, and wheel-install verification. Local gates on
+`72ad5335c` passed for `make check-fmt`, `make markdownlint` (0 issues
+including spelling), `make nixie`, `make typecheck`, `make lint`,
+`make test-selection`, and `make test-rust`; the full `make test-python` run
+hit two queue-induced `pytest-timeout` failures in
+`test_msrv_check_behaviour.py`, and the focused rerun passed (see
+`Surprises & Discoveries`). Logs are under `/tmp/*-72ad5335c.out`.
 
 On the rebased formal-review repair tree (content commit `6ce81449a`, published
 with identical tree at `91e917bea`; base `352d022ce`), all eight local gates
@@ -635,8 +667,8 @@ terminal guarantees on Windows. The documentation-example gate was not run on
 Windows, and no Windows recipe coverage is claimed. Published beta4 artefact
 qualification remains outstanding until beta4 is released and release tracker
 [#873](https://github.com/leynos/cuprum/issues/873) completes. PRs #881 (#826)
-and #874 (#830) were still open on 2026-12-24; the branch is rebased onto main
-`352d022ce` and carries the formal-review repairs for the current candidate.
+and #874 (#830) were still open on 2026-12-25; the branch is rebased onto main
+`ca71c3b8f` and carries the formal-review repairs for the current candidate.
 Integrated-candidate recheck belongs to that release workflow.
 
 ## Verification commands and expected output

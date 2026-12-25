@@ -11,14 +11,19 @@ The guide assumes working Python and some experience of running programs from a
 terminal. It does not assume `subprocess` or `asyncio`: everything up to
 [Going further](#going-further) uses the synchronous `run_sync()`.
 
-Every Python example in this guide is executed by the project's test suite, so
-it runs as printed. Copy any of them into a file and run it with `python` to
-experiment. Each example checks its own outcome with `assert`, so most print
-nothing: silence means the example behaved as described, and a failed check
-raises `AssertionError`. Add a `print()` wherever a value is worth seeing. The
-examples that launch a child use the current Python interpreter
-(`sys.executable`), which avoids assuming that an optional executable such as
-git is installed. The [glossary](#glossary) at the end defines recurring terms.
+Every Python example in this guide is executed by the project's test suite on
+Linux, so it runs as printed there. Some examples have platform prerequisites;
+for example, the
+[file-redirection example](#send-a-stream-to-a-file-or-the-parent) uses
+`StdioTarget.path()`, which raises `ValueError` on Windows rather than
+producing the asserted result. Copy a Linux-compatible example into a file and
+run it with `python` to experiment. Each example checks its own outcome with
+`assert`, so most print nothing: silence means the example behaved as
+described, and a failed check raises `AssertionError`. Add a `print()` wherever
+a value is worth seeing. The examples that launch a child use the current
+Python interpreter (`sys.executable`), which avoids assuming that an optional
+executable such as git is installed. The [glossary](#glossary) at the end
+defines recurring terms.
 
 ## Choose a path
 
