@@ -26,8 +26,15 @@ The caller opts into the shared environment preflight. It checks the
 enumerates a mutant, and the pinned shared revision uploads both the
 preflight report and a failing baseline's bounded capture under
 ``always()``. That is why the caller declares no diagnostics job of its
-own. These tests cover the mutation job only; other jobs, such as the one
-that reports a failed scheduled run, are free to change.
+own.
+
+The workflow also declares a ``report-failure`` job that reports a failed
+scheduled run through the shared ``report-scheduled-failure`` action. These
+tests pin that job's exact name set, dependency, schedule-only failure guard,
+least-privilege permission, concurrency and shared-action pin. The reporting
+job's runner, timeout, action inputs, step-level conditions and live issue
+creation are intentionally unasserted, as is the particular commit SHA
+(Dependabot owns that value) and any behaviour owned by the shared action.
 """
 
 from __future__ import annotations
@@ -36,6 +43,8 @@ import re
 import typing as typ
 from pathlib import Path
 
+from tests.helpers.ci_expression_arms import normalized
+from tests.helpers.ci_shared_actions import SHARED_ACTIONS_PREFIX, uses_shared_action
 from tests.helpers.strict_yaml import load
 
 WORKFLOW_PATH = (
@@ -71,6 +80,22 @@ EXPECTED_WITH = {
     "preflight": True,
 }
 
+REPORT_FAILURE_JOB = "report-failure"
+REPORT_SCHEDULED_FAILURE = "report-scheduled-failure"
+REPORT_SCHEDULED_FAILURE_PATH = f"{SHARED_ACTIONS_PREFIX}{REPORT_SCHEDULED_FAILURE}"
+
+#: Compared as a complete, whitespace-normalized expression: dropping
+#: ``always()``, widening the event or failure check, or appending a bypass
+#: such as ``|| true`` changes the comparison result.
+EXPECTED_REPORT_FAILURE_IF = (
+    "always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')"
+)
+
+EXPECTED_REPORT_FAILURE_CONCURRENCY = {
+    "group": "report-failure-mutation-testing",
+    "cancel-in-progress": False,
+}
+
 
 def _load() -> dict[typ.Any, typ.Any]:
     """Parse the workflow file."""
@@ -96,6 +121,27 @@ def _jobs(workflow: dict[typ.Any, typ.Any]) -> dict[typ.Any, typ.Any]:
 def _mutation_job(workflow: dict[typ.Any, typ.Any]) -> dict[typ.Any, typ.Any]:
     """Return the job calling the shared reusable workflow."""
     return _jobs(workflow)["mutation-python"]
+
+
+def _report_failure_job(
+    workflow: dict[typ.Any, typ.Any],
+) -> dict[typ.Any, typ.Any]:
+    """Return the job that reports a failed scheduled run."""
+    job = _jobs(workflow).get(REPORT_FAILURE_JOB)
+    assert isinstance(job, dict), "the workflow must declare a report-failure job"
+    return job
+
+
+def _report_failure_steps(
+    workflow: dict[typ.Any, typ.Any],
+) -> list[dict[typ.Any, typ.Any]]:
+    """Return the steps of the scheduled-failure reporting job."""
+    steps = _report_failure_job(workflow).get("steps")
+    assert isinstance(steps, list), "jobs.report-failure must declare steps"
+    assert all(isinstance(step, dict) for step in steps), (
+        "every jobs.report-failure step must be a mapping"
+    )
+    return steps
 
 
 def test_uses_reference_is_pinned_to_a_commit_sha() -> None:
@@ -166,4 +212,72 @@ def test_with_block_is_exactly_the_documented_configuration() -> None:
         "(flat cuprum/ layout: watch the package, strip no prefix, pin the "
         "mutmut release with the async-generator fix, and enable the shared "
         f"environment preflight), got {with_block!r}"
+    )
+
+
+def test_jobs_are_exactly_the_mutation_call_and_the_failure_reporter() -> None:
+    """The workflow declares only the mutation job and its failure reporter."""
+    job_names = set(_jobs(_load()))
+    assert job_names == {"mutation-python", REPORT_FAILURE_JOB}, (
+        "the workflow must declare exactly the mutation-python and "
+        f"report-failure jobs, got {job_names!r}"
+    )
+
+
+def test_report_failure_needs_only_the_mutation_job() -> None:
+    """The reporter waits on mutation-python and nothing else."""
+    needs = _report_failure_job(_load()).get("needs")
+    assert needs == ["mutation-python"], (
+        f"jobs.report-failure.needs must be exactly ['mutation-python'], got {needs!r}"
+    )
+
+
+def test_report_failure_runs_only_for_a_scheduled_failure() -> None:
+    """The guard keeps always(), schedule-only, and failure detection intact."""
+    condition = _report_failure_job(_load()).get("if")
+    assert isinstance(condition, str), (
+        f"jobs.report-failure.if must be a string expression, got {condition!r}"
+    )
+    guard = normalized(condition)
+    assert guard == EXPECTED_REPORT_FAILURE_IF, (
+        "jobs.report-failure.if must be the complete normalized guard "
+        f"{EXPECTED_REPORT_FAILURE_IF!r}, got {guard!r}"
+    )
+
+
+def test_report_failure_permissions_are_exactly_issue_write() -> None:
+    """The reporter may write issues and nothing else."""
+    permissions = _report_failure_job(_load()).get("permissions")
+    assert permissions == {"issues": "write"}, (
+        "jobs.report-failure.permissions must be exactly {'issues': 'write'}, "
+        f"got {permissions!r}"
+    )
+
+
+def test_report_failure_concurrency_serializes_without_cancelling() -> None:
+    """The reporter uses its own non-cancelling concurrency group."""
+    concurrency = _report_failure_job(_load()).get("concurrency")
+    assert concurrency == EXPECTED_REPORT_FAILURE_CONCURRENCY, (
+        "jobs.report-failure.concurrency must be exactly "
+        f"{EXPECTED_REPORT_FAILURE_CONCURRENCY!r}, got {concurrency!r}"
+    )
+
+
+def test_report_failure_action_is_pinned_to_a_commit_sha() -> None:
+    """The reporter calls report-scheduled-failure at a full commit SHA."""
+    matching = [
+        step
+        for step in _report_failure_steps(_load())
+        if isinstance(step.get("uses"), str)
+        and step["uses"].partition("@")[0] == REPORT_SCHEDULED_FAILURE_PATH
+    ]
+    assert len(matching) == 1, (
+        "jobs.report-failure must invoke "
+        f"{REPORT_SCHEDULED_FAILURE_PATH} exactly once, found {len(matching)}"
+    )
+    uses = matching[0].get("uses")
+    assert uses_shared_action(uses, REPORT_SCHEDULED_FAILURE), (
+        "jobs.report-failure must pin "
+        f"{REPORT_SCHEDULED_FAILURE_PATH} to a full 40-character lowercase "
+        f"hex commit SHA (not a branch or tag), got {uses!r}"
     )
