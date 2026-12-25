@@ -91,10 +91,7 @@ EXPECTED_REPORT_FAILURE_IF = (
     "always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')"
 )
 
-EXPECTED_REPORT_FAILURE_CONCURRENCY = {
-    "group": "report-failure-mutation-testing",
-    "cancel-in-progress": False,
-}
+EXPECTED_REPORT_FAILURE_CONCURRENCY_GROUP = "report-failure-mutation-testing"
 
 
 def _load() -> dict[typ.Any, typ.Any]:
@@ -257,9 +254,22 @@ def test_report_failure_permissions_are_exactly_issue_write() -> None:
 def test_report_failure_concurrency_serializes_without_cancelling() -> None:
     """The reporter uses its own non-cancelling concurrency group."""
     concurrency = _report_failure_job(_load()).get("concurrency")
-    assert concurrency == EXPECTED_REPORT_FAILURE_CONCURRENCY, (
-        "jobs.report-failure.concurrency must be exactly "
-        f"{EXPECTED_REPORT_FAILURE_CONCURRENCY!r}, got {concurrency!r}"
+    assert isinstance(concurrency, dict), (
+        f"jobs.report-failure.concurrency must be a mapping, got {concurrency!r}"
+    )
+    assert set(concurrency) == {"group", "cancel-in-progress"}, (
+        "jobs.report-failure.concurrency must declare exactly group and "
+        f"cancel-in-progress, got {sorted(concurrency)!r}"
+    )
+    group = concurrency.get("group")
+    assert group == EXPECTED_REPORT_FAILURE_CONCURRENCY_GROUP, (
+        f"jobs.report-failure.concurrency.group must be "
+        f"{EXPECTED_REPORT_FAILURE_CONCURRENCY_GROUP!r}, got {group!r}"
+    )
+    cancel_in_progress = concurrency.get("cancel-in-progress")
+    assert cancel_in_progress is False, (
+        "jobs.report-failure.concurrency.cancel-in-progress must be the boolean "
+        f"false, got {cancel_in_progress!r}"
     )
 
 
