@@ -10431,9 +10431,14 @@ A full mutmut pass runs it as well, through the same `also_copy` entry that puts
 - job permissions are least-privilege (`contents: read`, `id-token: write`)
   and the workflow-level default token scope is empty;
 - `concurrency` serializes runs per ref without cancelling one in progress;
-  and
 - the triggers keep the daily 08:20 UTC schedule and a plain
-  `workflow_dispatch` with no inputs.
+  `workflow_dispatch` with no inputs; and
+- the `report-failure` job is the only other job, needs only `mutation-python`,
+  runs only for a failed scheduled run, has exactly `issues: write`, uses the
+  non-cancelling `report-failure-mutation-testing` concurrency group, and pins
+  the shared `report-scheduled-failure` action to a full commit SHA. Its
+  runner, timeout, action inputs, step-level conditions and live issue creation
+  are intentionally unasserted; the shared action owns the reporting behaviour.
 
 ## Compile-time contracts
 
