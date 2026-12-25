@@ -13,7 +13,12 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
+import select
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed interpreter argv, no shell.
+import sys
 import time
+
+import pytest
 
 from cuprum.events import ExecEvent
 from cuprum.program import Program
@@ -23,6 +28,23 @@ from tests.behaviour._native_pipeline_hand_off import (
     _stdout_parent_output,
 )
 from tests.helpers.process_state import child_pipes, process_state
+
+_READY_TIMEOUT_S = 5.0
+_EXIT_TIMEOUT_S = 5.0
+_REAP_TIMEOUT_S = 5.0
+_READY_MARKER = b"r"
+_UNCOLLECTED_PAYLOAD = b"uncollected output"
+_GATED_STDOUT_SCRIPT = (
+    "import select, sys\n"
+    "sys.stdout.buffer.write(b'r')\n"
+    "sys.stdout.buffer.flush()\n"
+    "select.select([sys.stdin], [], [], 5)\n"
+)
+_WRITING_STDOUT_SCRIPT = (
+    "import sys\n"
+    "sys.stdout.buffer.write(b'uncollected output')\n"
+    "sys.stdout.buffer.flush()\n"
+)
 
 
 def _start_event(pid: int | None) -> ExecEvent:
@@ -53,60 +75,98 @@ def _pipe_name(fd: int) -> str:
     return str(pathlib.Path(f"/proc/self/fd/{fd}").readlink())
 
 
-def _fork_child_with_stdout(write_fd: int, ready_fd: int) -> int:
-    """Fork a child whose stdout is ``write_fd``.
+def _spawn_gated_child() -> subprocess.Popen[bytes]:
+    """Start a child that announces stdout readiness and waits on stdin."""
+    return subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv, no shell.
+        [sys.executable, "-c", _GATED_STDOUT_SCRIPT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
 
-    The child signals on ``ready_fd`` only after its descriptors are arranged,
-    so the returned pid is safe to observe without racing the child's startup.
 
-    Returns
-    -------
-    int
-        The forked child's pid.
-    """
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - the child never returns
-        os.dup2(write_fd, 1)  # the child's stdout becomes our pipe
-        os.write(ready_fd, b"r")
-        os.close(ready_fd)
-        time.sleep(5)  # stay alive to be observed
-        os._exit(0)
-    return pid
+def _spawn_output_child() -> subprocess.Popen[bytes]:
+    """Start a child that writes the uncollected payload to stdout and exits."""
+    return subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv, no shell.
+        [sys.executable, "-c", _WRITING_STDOUT_SCRIPT],
+        stdout=subprocess.PIPE,
+    )
+
+
+def _await_ready(process: subprocess.Popen[bytes]) -> None:
+    """Wait for the child's one-byte readiness marker on its stdout pipe."""
+    assert process.stdout is not None, "the child must expose its stdout pipe"
+    read_fd = process.stdout.fileno()
+    readable, _, _ = select.select([read_fd], [], [], _READY_TIMEOUT_S)
+    assert readable, f"the child must signal readiness within {_READY_TIMEOUT_S:g}s"
+    marker = os.read(read_fd, len(_READY_MARKER))
+    assert marker == _READY_MARKER, (
+        f"the child must signal readiness with {_READY_MARKER!r}, got {marker!r}"
+    )
 
 
 def _await_exit(pid: int) -> None:
     """Wait for ``pid`` to reach a state procfs reports as exited."""
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + _EXIT_TIMEOUT_S
     while time.monotonic() < deadline:
         if process_state(pid).exited:
             return
         time.sleep(0.01)
+    pytest.fail(
+        f"child {pid} did not report an exited state within {_EXIT_TIMEOUT_S:g}s"
+    )
 
 
+def _stop_and_reap(process: subprocess.Popen[bytes]) -> None:
+    """Kill *process* if it still runs, then reap it within a bound."""
+    if process.poll() is None:
+        process.kill()
+    try:
+        process.wait(timeout=_REAP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=_REAP_TIMEOUT_S)
+
+
+def _close_streams(process: subprocess.Popen[bytes]) -> None:
+    """Close the parent's pipe streams, ignoring close errors."""
+    for stream in (process.stdin, process.stdout):
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
+@pytest.mark.skipif(
+    not pathlib.Path("/proc/self/fd").is_dir(),
+    reason="the stdout pipe identity requires Linux procfs",
+)
 def test_the_tracker_records_the_stdout_pipe_of_a_started_child() -> None:
     """A ``start`` observation captures the child's stdout pipe while it lives."""
-    read_fd, write_fd = os.pipe()
-    ready_r, ready_w = os.pipe()
-    pid = _fork_child_with_stdout(write_fd, ready_w)
-    os.close(write_fd)
-    os.close(ready_w)
+    process = _spawn_gated_child()
     try:
-        os.read(ready_r, 1)  # the child's stdout is only now in place
+        _await_ready(process)
+        assert process.stdout is not None, "the child must expose its stdout pipe"
         tracker = _ProgressTracker()
-        tracker.observe(_start_event(pid))
+        tracker.observe(_start_event(process.pid))
 
-        assert pid in tracker.pids, "a started child must be tracked by pid"
-        assert tracker.stdout_target_by_pid.get(pid) == _pipe_name(read_fd), (
+        assert process.pid in tracker.pids, "a started child must be tracked by pid"
+        assert tracker.stdout_target_by_pid.get(process.pid) == _pipe_name(
+            process.stdout.fileno()
+        ), (
             "the child's stdout pipe name must be recorded at start, "
             f"got {tracker.stdout_target_by_pid!r}"
         )
     finally:
-        os.close(ready_r)
-        os.kill(pid, 9)
-        os.waitpid(pid, 0)
-        os.close(read_fd)
+        try:
+            _stop_and_reap(process)
+        finally:
+            _close_streams(process)
 
 
+@pytest.mark.skipif(
+    not pathlib.Path("/proc/self/fd").is_dir(),
+    reason="the stdout pipe identity requires Linux procfs",
+)
 def test_the_captured_pipe_name_outlives_the_child() -> None:
     """A name recorded on start still resolves a parent read end after exit.
 
@@ -114,21 +174,17 @@ def test_the_captured_pipe_name_outlives_the_child() -> None:
     stall time the child's own descriptors are gone, so a naive lookup would
     find nothing precisely when the diagnostic needs the evidence.
     """
-    read_fd, write_fd = os.pipe()
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - the child never returns
-        os.close(read_fd)
-        os.write(write_fd, b"uncollected output")
-        os._exit(0)
-    os.close(write_fd)
+    process = _spawn_output_child()
     try:
+        assert process.stdout is not None, "the child must expose its stdout pipe"
+        read_fd = process.stdout.fileno()
         tracker = _ProgressTracker()
-        tracker.pids.add(pid)
-        tracker.stdout_target_by_pid[pid] = _pipe_name(read_fd)
-        _await_exit(pid)
+        tracker.pids.add(process.pid)
+        tracker.stdout_target_by_pid[process.pid] = _pipe_name(read_fd)
+        _await_exit(process.pid)
 
-        pipes_after_exit = child_pipes(pid)
-        snapshot = _snapshot_child(pid, tracker)
+        pipes_after_exit = child_pipes(process.pid)
+        snapshot = _snapshot_child(process.pid, tracker)
 
         assert not pipes_after_exit, (
             "the premise of the capture: an exited child exposes no descriptors, "
@@ -138,15 +194,19 @@ def test_the_captured_pipe_name_outlives_the_child() -> None:
         assert snapshot.stdout_parent is not None, (
             "the recorded pipe name must still resolve the parent's read end"
         )
-        assert snapshot.stdout_parent.pending_bytes == len(b"uncollected output"), (
+        assert snapshot.stdout_parent.pending_bytes == len(_UNCOLLECTED_PAYLOAD), (
             "the uncollected payload must be measurable, got "
             f"{snapshot.stdout_parent!r}"
         )
+        returncode = process.wait(timeout=_REAP_TIMEOUT_S)
+        assert returncode == 0, (
+            f"the exiting child must report success, got {returncode!r}"
+        )
     finally:
-        with contextlib.suppress(ChildProcessError):
-            os.kill(pid, 9)
-            os.waitpid(pid, 0)
-        os.close(read_fd)
+        try:
+            _stop_and_reap(process)
+        finally:
+            _close_streams(process)
 
 
 def test_an_unrecorded_child_yields_no_parent_output() -> None:
@@ -156,6 +216,10 @@ def test_an_unrecorded_child_yields_no_parent_output() -> None:
     )
 
 
+@pytest.mark.skipif(
+    not pathlib.Path("/proc/self/fd").is_dir(),
+    reason="the stdout pipe identity requires Linux procfs",
+)
 def test_a_name_this_process_no_longer_holds_yields_no_parent_output() -> None:
     """A pipe whose parent end was closed is reported as absent, not as zero."""
     read_fd, write_fd = os.pipe()

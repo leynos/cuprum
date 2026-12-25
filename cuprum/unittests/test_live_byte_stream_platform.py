@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - starts a real session leader for the reclaim test.
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed interpreter argv for process-state probes.
+import sys
 import time
 import typing as typ
 from pathlib import Path
@@ -12,7 +14,15 @@ from types import SimpleNamespace
 import pytest
 
 from tests.helpers import supervised_scenario as _supervised
-from tests.helpers.live_byte_support import _proc_state, has_ended, is_alive
+from tests.helpers.live_byte_support import (
+    _proc_state,
+    has_ended,
+    is_alive,
+    wait_ended,
+)
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 _PORTABLE_SCENARIOS = (
     "prefix_before_input",
@@ -309,10 +319,44 @@ def test_a_rescued_scenario_with_an_orphaned_pipe_returns(
     assert result.ok is False, "a rescued scenario must never report success"
 
 
+_EXIT_TIMEOUT_S = 5.0
+_REAP_TIMEOUT_S = 5.0
+
+
+def _stop_and_reap(child: subprocess.Popen[bytes]) -> None:
+    """Kill *child* if it still runs, then reap it within a bound."""
+    if child.poll() is None:
+        child.kill()
+    try:
+        child.wait(timeout=_REAP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=_REAP_TIMEOUT_S)
+
+
+@pytest.fixture
+def exiting_child() -> cabc.Iterator[subprocess.Popen[bytes]]:
+    """Yield a child that exits at once, reaping it when the test ends."""
+    # The child must stay unreaped so the probes can observe its zombie state,
+    # so its lifecycle is owned explicitly rather than by a context manager.
+    # pylint: disable-next=consider-using-with
+    child = subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        yield child
+    finally:
+        _stop_and_reap(child)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the ps fallback is POSIX-only")
 @pytest.mark.timeout(10)
 def test_the_ps_fallback_counts_a_zombie(
     monkeypatch: pytest.MonkeyPatch,
+    exiting_child: subprocess.Popen[bytes],
 ) -> None:
     """Without procfs, the ps state letter still recognizes a zombie."""
     from tests.helpers import process_exit
@@ -322,16 +366,12 @@ def test_the_ps_fallback_counts_a_zombie(
         "process_state",
         lambda _pid: SimpleNamespace(available=False),
     )
-    pid = os.fork()
-    if pid == 0:
-        os._exit(0)
-    try:
-        deadline = time.monotonic() + 5.0
-        while not has_ended(pid):
-            assert time.monotonic() < deadline, "ps must report the zombie"
-            time.sleep(0.02)
-    finally:
-        os.waitpid(pid, 0)
+    assert wait_ended(exiting_child.pid, _EXIT_TIMEOUT_S), (
+        "ps must report the unreaped child as ended"
+    )
+    assert is_alive(exiting_child.pid), (
+        "the ended child must still answer signal zero, proving it is a zombie"
+    )
 
 
 @pytest.mark.skipif(
@@ -339,17 +379,14 @@ def test_the_ps_fallback_counts_a_zombie(
     reason="the zombie state probe requires procfs",
 )
 @pytest.mark.timeout(10)
-def test_a_zombie_descendant_counts_as_ended() -> None:
+def test_a_zombie_descendant_counts_as_ended(
+    exiting_child: subprocess.Popen[bytes],
+) -> None:
     """A zombie has ended for the descendant probe but still answers signal 0."""
-    pid = os.fork()
-    if pid == 0:
-        os._exit(0)
-    try:
-        deadline = time.monotonic() + 5.0
-        while _proc_state(pid) != "Z":
-            assert time.monotonic() < deadline, "the child must become a zombie"
-            time.sleep(0.01)
-        assert has_ended(pid), "a zombie must count as ended"
-        assert is_alive(pid), "signal zero must still answer for a zombie"
-    finally:
-        os.waitpid(pid, 0)
+    pid = exiting_child.pid
+    deadline = time.monotonic() + _EXIT_TIMEOUT_S
+    while _proc_state(pid) != "Z":
+        assert time.monotonic() < deadline, "the child must become a zombie"
+        time.sleep(0.01)
+    assert has_ended(pid), "a zombie must count as ended"
+    assert is_alive(pid), "signal zero must still answer for a zombie"
