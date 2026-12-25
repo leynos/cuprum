@@ -108,7 +108,7 @@ jobs:
           df -m /
 
       - name: Start CI telemetry
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@124e252701c3fe8be910f79924f465a2e4cf401b
 
       - name: Start resource sampler
         uses: ./.github/actions/resource-sampler
@@ -251,7 +251,7 @@ jobs:
       # Merman CLI 0.7.0 needs Rust 1.95+, while the project gates must keep
       # running with the supported Rust 1.88.0 toolchain below.
       - name: Install Rust toolchain for Nixie
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.95.0'
           cache-provider: external
@@ -273,24 +273,24 @@ jobs:
       - name: Install mdtablefix
         # The shared action accepts only releases with correct multi-platform
         # metadata and fails closed instead of compiling a formatter in CI.
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
       - name: Install Nixie
-        uses: leynos/shared-actions/.github/actions/install-nixie@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-nixie@124e252701c3fe8be910f79924f465a2e4cf401b
 
       # The formatter profile needs nightly-only settings. Install its pinned
       # maintenance toolchain before restoring the supported project compiler.
       - name: Install formatter Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: 'nightly-2026-05-28'
           cache-provider: external
           use-sccache: 'false'
 
       - name: Install project Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -342,7 +342,7 @@ jobs:
       # Installs the pinned yamllint, actionlint and shellcheck, each verified
       # against a digest embedded in the action, ahead of the `make lint` below.
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@124e252701c3fe8be910f79924f465a2e4cf401b
 
       # The accelerated lint pass uses a maintenance nightly, so retain a
       # separate fragment-free compilation check on the published Rust MSRV. It
@@ -355,10 +355,10 @@ jobs:
         run: /usr/bin/make lint
 
       - name: Dead-code gate
-        uses: leynos/shared-actions/.github/actions/df12-skylos@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/df12-skylos@124e252701c3fe8be910f79924f465a2e4cf401b
 
       - name: Duplication gate
-        uses: leynos/shared-actions/.github/actions/df12-duplication@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/df12-duplication@124e252701c3fe8be910f79924f465a2e4cf401b
 
       # The Windows wheel build compiles this arm but without `-D warnings`,
       # so it catches a Windows arm that fails to build and nothing else. This
@@ -479,7 +479,7 @@ jobs:
 
       - name: Report CI telemetry
         if: always()
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           sccache-status: ${{ steps.sccache.outputs.status }}
 
@@ -633,7 +633,7 @@ jobs:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -651,7 +651,7 @@ jobs:
       # binary goes outside `~/.local/bin`, which the tool cache archives.
       - name: Install makeutil
         id: makeutil
-        uses: leynos/shared-actions/.github/actions/install-makeutil@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-makeutil@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           bin-dir: ${{ runner.temp }}/makeutil/bin
 
@@ -668,7 +668,7 @@ jobs:
       # The full Python suite exercises the native mdtablefix file selector.
       # Restoring the tool cache is an optimization, not a prerequisite.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
@@ -1077,7 +1077,7 @@ jobs:
       # pinned toolchain the other Rust-touching jobs use rather than whatever
       # the runner image happens to ship.
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -1332,7 +1332,7 @@ jobs:
           enable-cache: false
 
       - name: Install project Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -1572,7 +1572,7 @@ jobs:
           persist-credentials: false
 
       - name: Start CI telemetry
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@124e252701c3fe8be910f79924f465a2e4cf401b
 
       # Started before the first cache restore, so the archive downloads and
       # every build below fall inside the measured window. `ubicloud-standard-2`
@@ -1663,7 +1663,7 @@ jobs:
           ${{ !(vars.UBICLOUD_RUNNERS == 'off'
           || github.event.pull_request.head.repo.fork
           || github.event.pull_request.user.login == 'dependabot[bot]') }}
-        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@a9e83dc3b9692e13912aeef001968007f99d232f"
+        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@124e252701c3fe8be910f79924f465a2e4cf401b"
 
       - name: Set up sccache
         id: sccache
@@ -1692,7 +1692,7 @@ jobs:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -1702,7 +1702,7 @@ jobs:
       # Coverage runs the full Python suite, including native selector parity.
       # The restored tool cache is optional, so provision the pinned binary.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
@@ -1711,7 +1711,7 @@ jobs:
       # binary goes outside `~/.local/bin`, which the tool cache archives.
       - name: Install makeutil
         id: makeutil
-        uses: leynos/shared-actions/.github/actions/install-makeutil@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-makeutil@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           bin-dir: ${{ runner.temp }}/makeutil/bin
 
@@ -1750,7 +1750,7 @@ jobs:
       # treats changes within one percentage point as measurement noise.
       #
       - name: Generate coverage
-        uses: leynos/shared-actions/.github/actions/generate-coverage@0c0b782314c1d5a9f610c874cb169135d80dcc9b
+        uses: leynos/shared-actions/.github/actions/generate-coverage@124e252701c3fe8be910f79924f465a2e4cf401b
         env:
           # The same warnings posture and the same core budget the
           # uninstrumented run used.
@@ -1824,7 +1824,7 @@ jobs:
 
       - name: Report CI telemetry
         if: always()
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           sccache-status: ${{ steps.sccache.outputs.status }}
 
@@ -2132,7 +2132,7 @@ jobs:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.88.0'
           cache-provider: external

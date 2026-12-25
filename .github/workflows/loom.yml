@@ -99,7 +99,7 @@ jobs:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -164,7 +164,7 @@ jobs:
       group: report-failure-loom
       cancel-in-progress: false
     steps:
-      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@705e71b7d83d14971184cd0184cc3e3eccf904b6
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           lane: loom
           needs: ${{ toJSON(needs) }}
