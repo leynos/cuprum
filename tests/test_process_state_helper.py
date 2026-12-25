@@ -5,6 +5,14 @@ real zombie. They pin what the helpers answer when the host *does* respond.
 The answers they give when it does not -- the degradations the helper module
 documents -- cannot be produced by any host state, so they are driven
 separately in :mod:`tests.test_process_state_degradations`.
+
+The module also holds a mock-driven failure-path probe,
+:func:`test_stop_and_reap_fails_when_both_bounded_waits_expire`, which runs the
+shared ``_stop_and_reap`` cleanup contract from
+:mod:`cuprum.unittests.test_live_byte_stream_platform` and
+:mod:`tests.test_native_pipeline_stdout_capture` against a fake ``Popen`` whose
+bounded wait always expires, so each module's cleanup implementation is held
+to the same contract.
 """
 
 from __future__ import annotations
@@ -12,10 +20,17 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed interpreter argv, no shell.
 import sys
+import time
+import typing as typ
+from unittest import mock
 
 import pytest
 
+from cuprum.unittests.test_live_byte_stream_platform import (
+    _stop_and_reap as _platform_stop_and_reap,
+)
 from tests.helpers.process_state import (
     child_pipes,
     parent_pid_from_stat,
@@ -24,6 +39,12 @@ from tests.helpers.process_state import (
     process_state,
     read_end_pending_bytes,
 )
+from tests.test_native_pipeline_stdout_capture import (
+    _stop_and_reap as _stdout_stop_and_reap,
+)
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux procfs")
@@ -63,43 +84,68 @@ def test_child_pipes_report_pending_bytes_and_parent_writer() -> None:
         os.close(write_fd)
 
 
-def _fork_immediately_exiting_child() -> int:
-    """Fork a child that exits at once, and return its pid."""
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - the child never returns from _exit
-        os._exit(0)
-    return pid
+_EXIT_TIMEOUT_S = 5.0
+_REAP_TIMEOUT_S = 5.0
 
 
-def _wait_for_exit(pid: int) -> None:
-    """Reap ``pid``, blocking until it exits if it has not already.
+def _await_zombie(pid: int) -> None:
+    """Wait until ``pid`` has exited, leaving its zombie in place to observe.
 
-    The wait blocks on purpose. ``WNOHANG`` would return without reaping a
-    child that was still live -- the case when the caller's own ``waitid``
-    raised first -- leaving a zombie behind for the rest of the session. The
-    child under test calls ``os._exit(0)`` immediately, so the block is
-    bounded.
-
-    Reaping is still best effort: the test's assertions are about the
-    observations taken around this call, so a child that has already been
-    collected -- or a pid this process no longer owns -- must not turn that
-    into an error.
+    ``WNOWAIT`` reaps nothing, so the observation of ``"Z"`` is deterministic:
+    the kernel publishes the zombie state before it reports the child exited.
+    The non-blocking poll keeps a wedged child from hanging the suite past the
+    deadline, and the deadline turns that into an explicit failure.
     """
-    with contextlib.suppress(ChildProcessError, OSError):
-        os.waitpid(pid, 0)
+    deadline = time.monotonic() + _EXIT_TIMEOUT_S
+    while True:
+        info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        if info is not None:
+            return
+        if time.monotonic() >= deadline:
+            pytest.fail(
+                f"child {pid} did not reach an exited state within {_EXIT_TIMEOUT_S:g}s"
+            )
+        time.sleep(0.01)
+
+
+def _stop_and_reap(child: subprocess.Popen[bytes]) -> None:
+    """Kill *child* if it still runs, then reap it within a bound."""
+    if child.poll() is None:
+        child.kill()
+    try:
+        child.wait(timeout=_REAP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        try:
+            child.wait(timeout=_REAP_TIMEOUT_S)
+        except subprocess.TimeoutExpired as timeout:
+            pytest.fail(
+                f"child {child.pid} was not reaped within "
+                f"{_REAP_TIMEOUT_S:g}s: {timeout}"
+            )
+
+
+@contextlib.contextmanager
+def _exiting_child() -> cabc.Generator[subprocess.Popen[bytes], None, None]:
+    """Own an immediately exiting child and reap it on every exit path."""
+    # Spawned rather than forked: forking the multi-threaded test process is
+    # deprecated, and the child here needs nothing from its parent's memory.
+    # pylint: disable-next=consider-using-with
+    child = subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+    )
+    try:
+        yield child
+    finally:
+        _stop_and_reap(child)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux procfs")
 def test_process_state_distinguishes_zombie_from_reaped_child() -> None:
     """A zombie stays observable; a reaped pid is reported as exited and gone."""
-    pid = _fork_immediately_exiting_child()
-    try:
-        # ``WNOWAIT`` reaps nothing: it blocks until the child has exited, then
-        # returns and leaves the zombie in place to be observed. The kernel
-        # publishes the zombie state before it wakes this waiter, so the
-        # unreaped observation is deterministic -- where polling for ``"Z"``
-        # would make the assertion depend on winning a race on a loaded host.
-        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+    with _exiting_child() as child:
+        pid = child.pid
+        _await_zombie(pid)
 
         zombie = process_state(pid)
         assert zombie.available, (
@@ -112,8 +158,10 @@ def test_process_state_distinguishes_zombie_from_reaped_child() -> None:
         assert not child_pipes(pid), (
             f"a zombie holds no descriptors to report, got {child_pipes(pid)!r}"
         )
-    finally:
-        _wait_for_exit(pid)
+        returncode = child.wait(timeout=_REAP_TIMEOUT_S)
+        assert returncode == 0, (
+            f"the exiting child must report success, got {returncode!r}"
+        )
 
     reaped = process_state(pid)
     assert reaped.available, (
@@ -126,6 +174,38 @@ def test_process_state_distinguishes_zombie_from_reaped_child() -> None:
     assert not child_pipes(pid), (
         f"a reaped pid holds no descriptors, got {child_pipes(pid)!r}"
     )
+
+
+_STOP_AND_REAP_CASES = (
+    pytest.param(_stop_and_reap, 4242, id="process-state"),
+    pytest.param(_platform_stop_and_reap, 5151, id="live-byte-stream-platform"),
+    pytest.param(_stdout_stop_and_reap, 6262, id="native-pipeline-stdout-capture"),
+)
+
+
+@pytest.mark.parametrize(("stop_and_reap", "pid"), _STOP_AND_REAP_CASES)
+def test_stop_and_reap_fails_when_both_bounded_waits_expire(
+    stop_and_reap: cabc.Callable[[subprocess.Popen[bytes]], None],
+    pid: int,
+) -> None:
+    """An unreaped child is reported, after both kills and bounded waits."""
+    child = mock.Mock(spec=subprocess.Popen, pid=pid)
+    child.poll.return_value = None
+    child.wait.side_effect = subprocess.TimeoutExpired("child", _REAP_TIMEOUT_S)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        stop_and_reap(typ.cast("subprocess.Popen[bytes]", child))
+
+    assert str(pid) in str(failure.value), (
+        f"the failure must name the unreaped child, got {failure.value!s}"
+    )
+    assert child.mock_calls == [
+        mock.call.poll(),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+        mock.call.kill(),
+        mock.call.wait(timeout=_REAP_TIMEOUT_S),
+    ], f"both bounded waits must be attempted, got {child.mock_calls!r}"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux procfs")
