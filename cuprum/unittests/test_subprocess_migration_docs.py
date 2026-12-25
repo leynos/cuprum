@@ -49,6 +49,12 @@ def test_inherited_stdout_row_uses_stdio_target_inherit_without_echo() -> None:
     )
 
     options = _options_call(cells[1])
+    assert isinstance(options.func, ast.Name), (
+        "the output option must name RunOutputOptions"
+    )
+    assert options.func.id == "RunOutputOptions", (
+        f"the output option must construct RunOutputOptions, got {options.func.id!r}"
+    )
     assert not options.args, "the output options must be named keywords"
     assert all(keyword.arg is not None for keyword in options.keywords), (
         "the output options must not use ** unpacking"

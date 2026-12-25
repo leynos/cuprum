@@ -1792,11 +1792,10 @@ arbitrarily long lines arrive intact. `echo=True` is not descriptor
 inheritance: it mirrors parsed lines through a pipe and truncates each mirrored
 line at `max_echo_line_bytes`, which defaults to 64 KiB. Use it to _also_ see
 captured output, or to mirror a piped stream with `capture=False` while keeping
-no copy ([Capture and echo](#capture-and-echo)); combining it with
-`StdioTarget.inherit()` is rejected, because an inherited stream has no pipe. A
-`subprocess` call that leaves stderr at its inherited default needs
-`stderr=StdioTarget.inherit()` as well, because an unset stream whose pipe
-nobody reads is discarded.
+no copy ([Capture and echo](#capture-and-echo)); enabling echo for an inherited
+stream is rejected, because that stream has no pipe. A `subprocess` call that
+leaves stderr at its inherited default needs `stderr=StdioTarget.inherit()` as
+well, because an unset stream whose pipe nobody reads is discarded.
 
 Keep flags positional unless the tool accepts `--name=value`; see
 [Build arguments deliberately](#build-arguments-deliberately). Applications
