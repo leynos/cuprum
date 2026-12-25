@@ -19,15 +19,12 @@ Roadmap item: the `0.2.0` live-byte-streams item in `docs/roadmap.md`.
 is live: its queue waits for capacity rather than dropping a byte, so a
 consumer that stops reading applies backpressure all the way to the child.
 
-That losslessness is a deadlock hazard for the most natural way to read the
-documented example. A child that writes more to stderr than the whole unread
-slack — the live queue, asyncio's transport buffer, and the operating system's
-pipe — before it writes anything to stdout cannot make progress until somebody
-reads stderr, and a parent reading stdout first waits for stdout to reach
-end-of-stream. The slack threshold must be measured on the host running the
-suite rather than assumed. The current users' guide shows the stdout-first
-shape and then warns, in prose, to read concurrently. An adopter who copies the
-example gets a silent hang rather than an error; that is what
+The original guide read stdout to EOF before servicing stderr. If the child
+blocks writing stderr before it can write or close stdout, the parent can wait
+indefinitely for stdout EOF. The live queue, asyncio transport and OS pipe all
+contribute to unread capacity, so the control checks for blocking on the test
+host. The original warning to read concurrently did not prevent adopters from
+copying the sequential example. The silent hang is what
 [leynos/ishiban#117](https://github.com/leynos/ishiban/issues/117) reported
 against `cuprum==0.2.0b3`.
 
@@ -293,6 +290,9 @@ needed no budget increase, and the split-module style there is reused here.
   after the previous replay clarified sequential reads and backpressure. The
   tests added here invoke no Cargo builds or installations under #902. Restored
   the original ADR date and qualified the closure guarantees.
+- [x] (2026-12-25) Replayed 47 patches onto `98e2bc49c`. Retained the
+  upstream environment lock and Skylos changes. Qualified sequential read and
+  settlement risks across the design, release notes and test guidance.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
@@ -678,11 +678,10 @@ Obligations, with the method that discharges each:
 1. Concurrency of delivery. Invariant: with both consumers supplied, a slow
    consumer on one stream does not stop delivery on the other stream. A
    producer may park on a full queue while its consumer is awaited, which is
-   the intended backpressure. Method: the real-child scenarios, which use a
-   queue bound small enough that the child cannot complete without both streams
-   being serviced. Non-vacuity: the scenario's own red state — the same child
-   under a stdout-first sequential read hangs — is executed as a negative
-   control and must time out under the supervisor.
+   the intended backpressure. The real-child scenarios use a small queue.
+   Because the transport and pipe can still buffer bytes, the sequential
+   negative control must observe a producer waiting for capacity and time out
+   under supervision on the test host.
 2. Per-stream order and exact bytes. Invariant: the bytes delivered to a
    consumer, concatenated, equal the child's bytes for that stream, in order.
    Method: the deterministic unit table with many chunks plus a Hypothesis

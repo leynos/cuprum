@@ -51,8 +51,7 @@ __all__ = [
 #: Bytes each child writes to one stream before its four bytes to the other.
 PAYLOAD = 8 * 1024 * 1024
 
-#: The child writes far more to stderr than the slack before its four stdout
-#: bytes, so a sequential reader cannot complete it.
+#: The child flushes the large stderr payload before writing four stdout bytes.
 STDERR_FIRST = (
     "import sys\n"
     f"sys.stderr.write('e' * {PAYLOAD})\n"
@@ -61,7 +60,7 @@ STDERR_FIRST = (
     "sys.stdout.flush()\n"
 )
 
-#: The symmetric child: stdout exceeds the slack before stderr writes.
+#: The symmetric child flushes stdout before writing stderr.
 STDOUT_FIRST = (
     "import sys\n"
     f"sys.stdout.write('o' * {PAYLOAD})\n"

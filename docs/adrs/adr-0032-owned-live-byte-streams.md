@@ -316,11 +316,10 @@ backpressure.
 Three properties are at least as important as the concurrency itself.
 
 The helper does **not** settle. It does not call `wait()`, close stdin, signal
-the child, or release the live queues. Settlement's queue release — the part of
-this ADR that makes a stalled consumer unable to hold teardown open — would
-otherwise truncate a drain that raced it. The child's exit and the two stream
-ends remain three distinct events, and the caller still obtains the
-`BytesCommandResult` from `wait()` afterwards.
+the child, or release the live queues. Settlement can truncate a concurrent
+drain when bytes no longer fit, but a tail that fits can still be delivered.
+The child's exit and the two stream ends remain three distinct events, and the
+caller still obtains the `BytesCommandResult` from `wait()` afterwards.
 
 Ownership is exclusive. A reader carries a claim that is `FREE` between reads,
 `MANUAL` while a manual `__anext__` awaits the queue, and `DRAIN` for a whole

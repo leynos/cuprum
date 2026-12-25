@@ -6,12 +6,10 @@ nears the 400-line limit. A story runs inside one ``asyncio.run`` because a
 handle binds asyncio primitives to the loop that spawned it, and returns an
 immutable observation the steps assert.
 
-The payload is larger than the whole unread slack — the live queue, asyncio's
-transport buffer, and the operating system's pipe — so a child that fills
-stderr first provably cannot progress until stderr is being read. The
-supervised sequential control in
-``cuprum/unittests/test_live_byte_drain_scenarios.py`` proves that fact on the
-host the suite runs on.
+The payload targets the combined capacity of the live queue, asyncio
+transport and OS pipe. The sequential control in
+``cuprum/unittests/test_live_byte_drain_scenarios.py`` checks for a blocked
+producer and a timeout on the test host.
 """
 
 from __future__ import annotations
