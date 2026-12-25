@@ -1788,11 +1788,15 @@ the same; opting into `OWN_GROUP` for descendant reclamation gives that up. See
 
 Note also the inherited-stdout row. `StdioTarget.inherit()` passes the child's
 stream straight to the parent's own descriptor, as `stdout=None` does, so
-arbitrarily long lines arrive intact. `echo=True` is not equivalent: it mirrors
-parsed lines through a sink and truncates each mirrored line at
-`max_echo_line_bytes`, which defaults to 64 KiB. A `subprocess` call that
-leaves stderr at its inherited default needs `stderr=StdioTarget.inherit()` as
-well, because an unset stream whose pipe nobody reads is discarded.
+arbitrarily long lines arrive intact. `echo=True` is not descriptor
+inheritance: it mirrors parsed lines through a pipe and truncates each mirrored
+line at `max_echo_line_bytes`, which defaults to 64 KiB. Use it to _also_ see
+captured output, or to mirror a piped stream with `capture=False` while keeping
+no copy ([Capture and echo](#capture-and-echo)); combining it with
+`StdioTarget.inherit()` is rejected, because an inherited stream has no pipe. A
+`subprocess` call that leaves stderr at its inherited default needs
+`stderr=StdioTarget.inherit()` as well, because an unset stream whose pipe
+nobody reads is discarded.
 
 Keep flags positional unless the tool accepts `--name=value`; see
 [Build arguments deliberately](#build-arguments-deliberately). Applications
