@@ -9,7 +9,6 @@ import time
 import typing as typ
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 
@@ -369,24 +368,3 @@ def test_a_zombie_descendant_counts_as_ended(
         time.sleep(0.01)
     assert has_ended(pid), "a zombie must count as ended"
     assert is_alive(pid), "signal zero must still answer for a zombie"
-
-
-def test_stop_and_reap_reports_a_child_it_cannot_reap() -> None:
-    """An unreaped child fails the test after both kills and bounded waits."""
-    child = mock.Mock(spec=subprocess.Popen, pid=5151)
-    child.poll.return_value = None
-    child.wait.side_effect = subprocess.TimeoutExpired("child", _REAP_TIMEOUT_S)
-
-    with pytest.raises(pytest.fail.Exception) as failure:
-        _stop_and_reap(typ.cast("subprocess.Popen[bytes]", child))
-
-    assert "5151" in str(failure.value), (
-        f"the failure must name the unreaped child, got {failure.value!s}"
-    )
-    assert child.mock_calls == [
-        mock.call.poll(),
-        mock.call.kill(),
-        mock.call.wait(timeout=_REAP_TIMEOUT_S),
-        mock.call.kill(),
-        mock.call.wait(timeout=_REAP_TIMEOUT_S),
-    ], f"both bounded waits must be attempted, got {child.mock_calls!r}"

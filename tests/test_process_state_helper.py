@@ -20,6 +20,9 @@ from unittest import mock
 
 import pytest
 
+from cuprum.unittests.test_live_byte_stream_platform import (
+    _stop_and_reap as _platform_stop_and_reap,
+)
 from tests.helpers.process_state import (
     child_pipes,
     parent_pid_from_stat,
@@ -27,6 +30,9 @@ from tests.helpers.process_state import (
     parent_write_fds,
     process_state,
     read_end_pending_bytes,
+)
+from tests.test_native_pipeline_stdout_capture import (
+    _stop_and_reap as _stdout_stop_and_reap,
 )
 
 if typ.TYPE_CHECKING:
@@ -162,16 +168,27 @@ def test_process_state_distinguishes_zombie_from_reaped_child() -> None:
     )
 
 
-def test_stop_and_reap_fails_when_both_bounded_waits_expire() -> None:
+_STOP_AND_REAP_CASES = (
+    pytest.param(_stop_and_reap, 4242, id="process-state"),
+    pytest.param(_platform_stop_and_reap, 5151, id="live-byte-stream-platform"),
+    pytest.param(_stdout_stop_and_reap, 6262, id="native-pipeline-stdout-capture"),
+)
+
+
+@pytest.mark.parametrize(("stop_and_reap", "pid"), _STOP_AND_REAP_CASES)
+def test_stop_and_reap_fails_when_both_bounded_waits_expire(
+    stop_and_reap: cabc.Callable[[subprocess.Popen[bytes]], None],
+    pid: int,
+) -> None:
     """An unreaped child is reported, after both kills and bounded waits."""
-    child = mock.Mock(spec=subprocess.Popen, pid=4242)
+    child = mock.Mock(spec=subprocess.Popen, pid=pid)
     child.poll.return_value = None
     child.wait.side_effect = subprocess.TimeoutExpired("child", _REAP_TIMEOUT_S)
 
     with pytest.raises(pytest.fail.Exception) as failure:
-        _stop_and_reap(typ.cast("subprocess.Popen[bytes]", child))
+        stop_and_reap(typ.cast("subprocess.Popen[bytes]", child))
 
-    assert "4242" in str(failure.value), (
+    assert str(pid) in str(failure.value), (
         f"the failure must name the unreaped child, got {failure.value!s}"
     )
     assert child.mock_calls == [
