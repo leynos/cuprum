@@ -504,12 +504,14 @@ state in `Outcomes & retrospective` and the PR.
   body against the checkout candidate without resolving its standalone
   `uv run --script` pins; (2) the guide introduction's claim that every Python
   example runs as printed did not mention platform prerequisites, and the
-  file-redirection example uses `StdioTarget.path()`, which raises `ValueError`
-  on Windows; the introduction now states the Linux execution and the Windows
-  prerequisite explicitly. Between the review and the repair push, main
-  advanced to `ca71c3b8f` (#902–#912), including #901's contract tests, #853's
-  inherited-stdio guidance and #908's #854 spill wording, so the branch was
-  rebased and the empty #854 commit was dropped.
+  file-redirection example uses `StdioTarget.path()`, and running it raises
+  `ValueError` on Windows; the introduction now states the Linux execution and
+  the Windows prerequisite explicitly. A follow-up wording check in reply
+  `8055233758` clarified that `StdioTarget.path()` itself constructs a target
+  and the platform check rejects it during run preparation. Between the review
+  and the repair push, main advanced to `ca71c3b8f` (#902–#912), including
+  #901's contract tests, #853's inherited-stdio guidance and #908's #854 spill
+  wording, so the branch was rebased and the empty #854 commit was dropped.
 
 ## Decision log
 

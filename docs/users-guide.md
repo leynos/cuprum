@@ -15,7 +15,7 @@ Every Python example in this guide is executed by the project's test suite on
 Linux, so it runs as printed there. Some examples have platform prerequisites;
 for example, the
 [file-redirection example](#send-a-stream-to-a-file-or-the-parent) uses
-`StdioTarget.path()`, which raises `ValueError` on Windows rather than
+`StdioTarget.path()`, and running it raises `ValueError` on Windows instead of
 producing the asserted result. Copy a Linux-compatible example into a file and
 run it with `python` to experiment. Each example checks its own outcome with
 `assert`, so most print nothing: silence means the example behaved as
