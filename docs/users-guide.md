@@ -3280,9 +3280,10 @@ together with `storage`, because the pair distinguishes the cases:
   what tells the difference between a short capture and an incomplete one.
 - Byte-mode read-back failed. `storage` is `"file"` but no text or bytes are
   reported, because the bytes could not be recovered. The file follows the
-  policy rather than the failure: it is kept when `keep_file=True`, so retrying
-  the read at `record.path` requires that setting. Under the default, cleanup
-  removes the file before the run returns, unless removal fails.
+  policy rather than the failure: it is kept when `keep_file=True`, which lets
+  the caller retry the read at `record.path`. Under the default, cleanup
+  removes the file before the run returns unless removal fails, in which case
+  it remains at `record.path` and a retry can succeed.
 
 A failed removal sets nothing: it is housekeeping, and cleanup runs on the way
 out of every run, including one already carrying the caller's own timeout or
