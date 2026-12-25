@@ -640,7 +640,8 @@ payload. The spill file is available only when the policy sets
 `keep_file=True`, and the record then names it under `captures`; see
 [file-backed capture](#file-backed-capture). With the default
 `keep_file=False`, the run removes the file before returning, so the spilled
-text is discarded and only the record's byte count and path metadata remain.
+text is discarded and only the record's byte count and path metadata remain; a
+failed removal is absorbed silently and leaves the file behind.
 `require_captured()` raises `ValueError` naming such a stream rather than
 reporting an empty string, because an absent payload and an empty stream are
 different facts. See
@@ -3247,10 +3248,11 @@ job. Without it, `record.owned` is `True` and the run removes the file before
 returning the result — on the success path, on a non-zero exit, on a timeout,
 and on cancellation alike. In text mode the spilled text is then discarded, and
 only the record's byte count and path metadata remain; byte mode has already
-read the bytes back into the result, as above. One cancellation is the
-exception: if the run stops before the initial spill's prefix is written, the
-file has not become the caller's yet and cleanup removes it even under
-`keep_file=True`.
+read the bytes back into the result, as above. A failed removal is absorbed
+silently and leaves the file behind, as described under the failure policy
+below. One cancellation is the exception: if the run stops before the initial
+spill's prefix is written, the file has not become the caller's yet and cleanup
+removes it even under `keep_file=True`.
 
 Spill I/O runs off the event loop but is shielded, so a write already handed to
 a worker is never abandoned mid-flight. The operational cost is that a stalled
