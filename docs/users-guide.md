@@ -635,11 +635,14 @@ The narrowed type is promised only when both streams are decoded text. A run
 that captures one stream and leaves the other uncaptured returns a
 `CommandResult` with `None` for the stream it did not capture. A run whose
 `FileBackedCapture` spilled a stream to a file also returns a `CommandResult`,
-and that stream's `stdout` or `stderr` is `None`: the text is in the file the
-stream's record names under `captures`, not in the payload.
-`require_captured()` raises `ValueError` naming such a stream rather than
-reporting an empty string, because an absent payload and an empty stream are
-different facts. See
+and that stream's `stdout` or `stderr` is `None`: the text is not in the
+payload. The spill file is available only when the policy sets
+`keep_file=True`, and the record then names it under `captures`. With the
+default `keep_file=False`, the run removes the file before returning, so the
+spilled text is discarded and only the record's byte count and path metadata
+remain. `require_captured()` raises `ValueError` naming such a stream rather
+than reporting an empty string, because an absent payload and an empty stream
+are different facts. See
 [ADR-026](adrs/adr-0026-narrowed-results-only-for-complete-text-capture.md).
 
 ### Read any result through one typed output interface
