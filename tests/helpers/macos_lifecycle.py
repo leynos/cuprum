@@ -98,6 +98,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_cancellation_contracts.py",
     "cuprum/unittests/test_stream_reconciliation_contracts.py",
     "cuprum/unittests/test_stream_pipe_window_contracts.py",
+    "cuprum/unittests/test_stream_notification_expiry.py",
     "cuprum/unittests/test_stream_work_window_contracts.py",
     "cuprum/unittests/test_stream_late_eof_contracts.py",
     "cuprum/unittests/test_stream_abandonment_contracts.py",
