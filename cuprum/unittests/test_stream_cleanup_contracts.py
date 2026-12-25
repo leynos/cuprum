@@ -13,6 +13,8 @@ import typing as typ
 
 import pytest
 
+from cuprum._subprocess_stream_wait import _apply_drain_transition
+
 if typ.TYPE_CHECKING:
     import socket
 
@@ -212,10 +214,12 @@ def test_a_missing_final_record_bounds_the_drain(
         clock=lambda: 5.0,
         writer=_WriterCompletion(finished_at=0.0),
     )
-    remaining, bounded = _drain_bound(
+    decision = _drain_bound(
         typ.cast(
             "_SubprocessExecution",
             types.SimpleNamespace(
+                on_line=None,
+                line_activity=None,
                 timeout=None,
                 started_at=0.0,
                 observation=types.SimpleNamespace(monotonic_clock=lambda: 5.0),
@@ -224,6 +228,8 @@ def test_a_missing_final_record_bounds_the_drain(
         _empty_tasks(),
         state,
     )
+    remaining, bounded = decision.bound, decision.preserve
+    _apply_drain_transition(state, decision)
 
     assert remaining == pytest.approx(2.0), (
         f"an unproven cleanup must use the EOF window; got {remaining!r}"

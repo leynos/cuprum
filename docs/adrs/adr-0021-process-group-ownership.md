@@ -5,7 +5,8 @@
 Amended by
 [ADR-036](adr-0036-session-leadership-inseparable-from-process-group-ownership.md)
 (2026-12-16). Addenda dated 2026-10-03, 2026-10-11, 2026-10-21, 2026-10-22,
-and 2026-12-22 also amend this record in place (see [Amendments](#amendments)).
+2026-12-22, and 2026-12-25 also amend this record in place (see
+[Amendments](#amendments)).
 
 Accepted on 2026-10-02. Cuprum adds `ProcessGroupPolicy` to `ExecutionContext`:
 `INHERIT` (the unchanged default) tears down only the direct child, while
@@ -241,6 +242,7 @@ addendum governs:
   is what it costs a caller that needs the terminal.
 - **2026-12-22** records that signal refusal reporting moved to
   `_signal_reporting.py` and returns `SignalDelivery`.
+- **2026-12-25** records the signal helper rename.
 
 ## Addendum (2026-10-03): settlement for an owning run is the group, not the child
 
@@ -275,8 +277,8 @@ moves the implementation towards it rather than away: what the option promises
 is now what teardown performs. The bounds already recorded still bound it — a
 descendant that leaves the group with `setsid()` or `setpgid()` remains out of
 reach, as do ancestors and siblings. Teardown of a child that never had a pid
-falls back to the direct route, matching where `signal_or_publish_refusal`
-would signal, so there is no group name to probe and nothing to probe it with.
+falls back to the direct route, matching where `signal_target_or_report` would
+signal, so there is no group name to probe and nothing to probe it with.
 
 ## Addendum (2026-10-11): settlement is decided in `_settlement_of`
 
@@ -299,8 +301,8 @@ the kernel argument is why it can be stated once. The question "is this
 teardown target settled?" has one answer per run, and the answer turns on the
 same fact wherever it is asked — a group stays addressable for as long as it
 holds a member, so a name that still answers cannot have been recycled onto an
-unrelated group. The probe is asked only where `signal_or_publish_refusal`
-would signal the group: a child with no pid has no group name to ask about, and
+unrelated group. The probe is asked only where `signal_target_or_report` would
+signal the group: a child with no pid has no group name to ask about, and
 settlement for that child is the same question the inherited route asks. A
 child with a pid that the run does not own keeps the `is_done()` short-circuit
 byte for byte.
@@ -726,3 +728,9 @@ records a wider `OSError`. The helper reports `REFUSED` through
 `report_group_teardown` in `cuprum/_group_teardown.py` before returning it.
 This clarifies the signal decision and reporting boundary without changing the
 accepted ownership decision above.
+
+## Addendum (2026-12-25): name the refusal publication
+
+The internal helper `signal_target_or_report` is now
+`signal_or_publish_refusal`. The new name makes the publication of a refused
+signal explicit. The ownership rules and delivery outcomes are unchanged.

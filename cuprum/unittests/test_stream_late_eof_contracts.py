@@ -62,6 +62,7 @@ def _controlled_execution(
     return typ.cast(
         "_SubprocessExecution",
         types.SimpleNamespace(
+            supervises_descendants=False,
             timeout=None,
             started_at=clock.now,
             on_line=object(),

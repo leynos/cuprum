@@ -14,6 +14,8 @@ import typing as typ
 
 import pytest
 
+from cuprum._subprocess_stream_wait import _apply_drain_transition
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
@@ -58,6 +60,7 @@ def _bound_for(
         work_started=settled,
         clock=clock,
         writer=_WriterCompletion(finished_at=0.0),
+        activity=activity,
     )
     state.settled_since = settled
     execution = types.SimpleNamespace(
@@ -67,11 +70,12 @@ def _bound_for(
         line_activity=activity,
         observation=types.SimpleNamespace(monotonic_clock=clock),
     )
-    return _drain_bound(
+    decision = _drain_bound(
         typ.cast("_SubprocessExecution", execution),
         _owned_tasks((None, None)),
         state,
     )
+    return decision.bound, decision.preserve
 
 
 def test_a_callback_starting_in_the_pipe_window_returns_to_the_deadline() -> None:
@@ -99,6 +103,7 @@ def test_a_callback_starting_in_the_pipe_window_returns_to_the_deadline() -> Non
             execution=typ.cast(
                 "_SubprocessExecution",
                 types.SimpleNamespace(
+                    supervises_descendants=False,
                     timeout=0.5,
                     started_at=loop.time(),
                     on_line=object(),
@@ -261,14 +266,18 @@ def test_an_unproven_round_renews_its_window_from_an_on_time_completion() -> Non
         work_started=started,
         clock=clock,
         writer=_WriterCompletion(finished_at=0.0),
+        activity=activity,
         settled_since=started,
     )
 
-    _continue_after_wait(
-        typ.cast("_SubprocessExecution", execution),
-        _owned_tasks((None, None)),
+    _apply_drain_transition(
         state,
-        completed,
+        _continue_after_wait(
+            typ.cast("_SubprocessExecution", execution),
+            _owned_tasks((None, None)),
+            state,
+            completed,
+        ),
     )
 
     assert state.settled_since == completed, (
@@ -303,15 +312,19 @@ def test_an_unproven_round_without_completion_expires_at_its_deadline() -> None:
         work_started=started,
         clock=clock,
         writer=_WriterCompletion(finished_at=0.0),
+        activity=activity,
         settled_since=started,
     )
 
     with pytest.raises(_CollectionExpiredError) as excinfo:
-        _continue_after_wait(
-            typ.cast("_SubprocessExecution", execution),
-            _owned_tasks((None, None)),
+        _apply_drain_transition(
             state,
-            expired,
+            _continue_after_wait(
+                typ.cast("_SubprocessExecution", execution),
+                _owned_tasks((None, None)),
+                state,
+                expired,
+            ),
         )
 
     assert excinfo.value.preserve is True, (

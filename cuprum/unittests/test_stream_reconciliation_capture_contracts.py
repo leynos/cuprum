@@ -31,6 +31,28 @@ _READER_READY_S = 5.0
 _ABANDON_OBSERVATION_S = 10.0
 
 
+def _reader_context() -> _CollectionContext:
+    """Build a real-clock drain with no command deadline."""
+    return _CollectionContext(
+        process=typ.cast("asyncio.subprocess.Process", None),
+        execution=typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                line_activity=None,
+                on_line=None,
+                supervises_descendants=False,
+                timeout=None,
+                started_at=0.0,
+                observation=types.SimpleNamespace(
+                    monotonic_clock=time.monotonic,
+                ),
+            ),
+        ),
+        tasks=_owned_tasks((None, None)),
+        pid=None,
+    )
+
+
 def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
     """A reader that suppresses cancellation cannot hold the run open."""
 
@@ -48,21 +70,7 @@ def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
                 await release.wait()
             return typ.cast("_DrainPair", None)
 
-        ctx = _CollectionContext(
-            process=typ.cast("asyncio.subprocess.Process", None),
-            execution=typ.cast(
-                "_SubprocessExecution",
-                types.SimpleNamespace(
-                    timeout=None,
-                    started_at=0.0,
-                    observation=types.SimpleNamespace(
-                        monotonic_clock=time.monotonic,
-                    ),
-                ),
-            ),
-            tasks=_owned_tasks((None, None)),
-            pid=None,
-        )
+        ctx = _reader_context()
         task = asyncio.ensure_future(
             _await_consumers_bounded(
                 ctx,
@@ -136,6 +144,9 @@ def test_a_failed_stream_does_not_hide_its_neighbours_capture() -> None:
             execution=typ.cast(
                 "_SubprocessExecution",
                 types.SimpleNamespace(
+                    line_activity=None,
+                    on_line=None,
+                    supervises_descendants=False,
                     capture_stdout=FullCapture(),
                     capture_stderr=FullCapture(),
                     capture_bytes=False,
@@ -201,6 +212,9 @@ def _capture_ctx(consumers: tuple[asyncio.Task[typ.Any], ...]) -> _CollectionCon
         execution=typ.cast(
             "_SubprocessExecution",
             types.SimpleNamespace(
+                line_activity=None,
+                on_line=None,
+                supervises_descendants=False,
                 capture_stdout=FullCapture(),
                 capture_stderr=FullCapture(),
                 capture_bytes=False,
