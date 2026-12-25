@@ -5,6 +5,14 @@ real zombie. They pin what the helpers answer when the host *does* respond.
 The answers they give when it does not -- the degradations the helper module
 documents -- cannot be produced by any host state, so they are driven
 separately in :mod:`tests.test_process_state_degradations`.
+
+The module also holds a mock-driven failure-path probe,
+:func:`test_stop_and_reap_fails_when_both_bounded_waits_expire`, which runs the
+shared ``_stop_and_reap`` cleanup contract from
+:mod:`cuprum.unittests.test_live_byte_stream_platform` and
+:mod:`tests.test_native_pipeline_stdout_capture` against a fake ``Popen`` whose
+bounded wait always expires, so each module's cleanup implementation is held
+to the same contract.
 """
 
 from __future__ import annotations

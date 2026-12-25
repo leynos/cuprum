@@ -1,4 +1,18 @@
-"""Platform probes: the Windows rescue path and zombie-aware liveness."""
+"""Platform probes for scenario rescue and zombie-aware liveness.
+
+The rescue tests pin the behaviour of :mod:`tests.helpers.supervised_scenario`:
+how a rescued scenario's process tree is terminated, how output collection is
+bounded when pipes stay open, and how an interrupted supervision is still
+cleaned up. The zombie liveness probes run a fixture-owned
+``subprocess.Popen`` child that exits at once and stays unreaped, so the ``ps``
+fallback and the procfs state probe can observe a real zombie and its
+signal-zero liveness before teardown reaps it.
+
+``_stop_and_reap`` is the shared bounded-cleanup contract: the fixture uses it,
+and :mod:`tests.test_process_state_helper` imports it to exercise the same
+double-timeout failure path. :mod:`tests.helpers.live_byte_support` supplies
+the liveness probes those tests call.
+"""
 
 from __future__ import annotations
 
