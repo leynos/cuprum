@@ -293,6 +293,12 @@ needed no budget increase, and the split-module style there is reused here.
 - [x] (2026-12-25) Replayed 47 patches onto `98e2bc49c`. Retained the
   upstream environment lock and Skylos changes. Qualified sequential read and
   settlement risks across the design, release notes and test guidance.
+- [x] (2026-12-26) Replayed 48 patches onto `dfd541246`, retaining the
+  upstream spill guidance and process probes. Aligned the acceptance criterion
+  with the supervised control and corrected the API choices.
+- [x] (2026-12-26) Retained the Plumbum recipes from `f43017ccb`. The
+  bounded capture example now rejects EOF grace expiry independently of
+  retention flags. Windows early EOF guidance relies on handle lifetime.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
@@ -612,9 +618,10 @@ Files and content:
   `typ.assert_type` checks for the drain result, both consumer parameters, and
   the discarded-default overload-free signature.
 
-Acceptance evidence: `make test` passes, and the stderr-first scenario exits
-zero only with the helper; before Milestone 1 it times out under the
-supervisor's watch, which is the red state recorded in `Progress`.
+Acceptance requires `make test` to pass. The stderr-first child must finish with
+`drain()`. The supervised stdout-first control must observe capacity waiting
+and time out. Reading stderr first or servicing both readers concurrently can
+also let this child finish.
 
 ## Milestone 3: documentation
 
@@ -628,13 +635,13 @@ Files and content:
   rewrite the lead example to use `drain()`, add the one-consumer example, add
   the causal explanation (independent OS streams, finite pipe and queue
   capacity, intentional backpressure, the child that fills one stream first),
-  add the API-choice table (`run_bytes`, `start_bytes` + `wait`, `start_bytes`
-  - `drain`), state that `wait()` is settlement rather than a lossless drain,
-  add explicit closure checking, the deadline and cancellation recipe, and the
-  capture-policy choice. Add a subsection, "Why the independent readers
-  remain", with an interactive example and a low-level concurrent example that
-  uses `asyncio.gather`, the early-close limit, per-stream ordering, and the
-  handoff to `drain()`.
+  explain when to use `run_bytes()`, `start_bytes()` with `wait()`, or
+  `start_bytes()` with `drain()`. Explain that settlement can truncate live
+  delivery, and add explicit closure checking, the deadline and cancellation
+  recipe, and the capture-policy choice. Add a subsection, "Why the independent
+  readers remain", with an interactive example and a low-level concurrent
+  example that uses `asyncio.gather`, the early-close limit, per-stream
+  ordering, and the handoff to `drain()`.
 - `docs/users-guide.md`, in "Bounded capture": add a fail-closed example that
   establishes the record exists and is not truncated, and distinguish capture
   truncation, missing capture, and live-reader closure.

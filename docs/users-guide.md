@@ -4312,9 +4312,9 @@ buffered output and close the descriptor with `os.close(1)` or redirect it with
 `os.dup2()`. A duplicate write handle or a descendant that inherited the pipe
 can delay `EOF` even past the direct child's exit.
 
-A running child that closed descriptor 1 produced `EOF` at once there, about
-three seconds before it exited, on CPython 3.12, 3.13, and 3.14 on a Windows
-Server 2022 runner, and stderr stayed live throughout.
+On Windows, too, early EOF depends on closing the last write handle. A protocol
+that needs a signal while the child is running should use an explicit record
+unless it controls the lifetime of every write handle.
 
 While a reader is live, delivery is lossless: a consumer that stops reading
 applies backpressure to the child rather than losing a byte. This is the
@@ -4850,16 +4850,17 @@ A bound is a decision about what the _result_ keeps. It never shortens what a
 pipeline stage hands to the stage after it, and it never shortens the mirrored
 copy an echo sink receives; those read the child's own pipe.
 
-For an application that cannot tolerate a truncated or incomplete capture — a
-signature check, a checksum, a parser that must see the closing delimiter — the
-record is the fail-closed signal. A bound that dropped anything sets
-`truncated`, and a failed spill route sets `storage_failed` even when
-`truncated` is false. Require a record for the stream, refuse a truncated one,
-and refuse one whose storage failed. This is stronger than inspecting
-`result.stdout`: text capture returns `None` for a stream that was not captured
-or was spilled to a file. An empty retained bounded tail is `""`, which is
-distinct from `None`. A missing payload is not by itself proof of a complete
-one.
+A capture record reports retention, not whether the reader reached EOF. Require
+a record for the stream and reject either `truncated` (the bound dropped bytes)
+or `storage_failed` (the spill route failed). An empty retained text tail is
+`""`. A missing or file-backed text payload is `None`.
+
+A descendant can keep a pipe open after the direct child exits. If the capture
+EOF grace expires, the retained prefix may pass both record checks. Observe the
+run with `sh.observe()` and reject any `capture_eof_grace_expired` event. The
+event identifies the run but does not identify which reader was pending, so the
+example rejects the whole run. It uses a fresh event list for each isolated
+command.
 
 For a checksum or signature, use `run_bytes()` and validate its `stdout`
 payload after checking the capture record. Decoded text is not byte-exact:
@@ -4873,11 +4874,10 @@ that a spilled payload is still readable. A file-backed record can report
 before the run returned unless `keep_file=True` was used, and a later read can
 still fail with `OSError`. Check `storage`, `path`, and `owned` for a
 file-backed policy and handle read failures; for the in-memory policy
-demonstrated here, refusing `truncated` and `storage_failed` is the
-completeness check. The check is deliberately fail-closed: a memory-backed
-capture whose spill failed at creation sets `storage_failed` and is rejected
-even though its text is complete, because the requested storage policy did not
-succeed.
+demonstrated here, those two flags check retention only. The check is
+deliberately fail-closed: a memory-backed capture whose spill failed at
+creation sets `storage_failed` and is rejected even though its text is
+complete, because the requested storage policy did not succeed.
 
 <!-- tested-example: users-guide-fail-closed-capture -->
 
@@ -4893,32 +4893,38 @@ command = sh.make(Program(sys.executable), catalogue=catalogue)(
 options = RunOutputOptions(
     capture_stdout=BoundedCapture(max_bytes=4), capture_stderr=False
 )
-result = command.run_sync(output=options)
 
 
-def require_complete_stdout(records):
-    """Return the stdout record, refusing missing, truncated, or failed storage."""
+def require_complete_stdout(records, events):
+    """Reject expired drains and missing, truncated, or failed storage."""
+    if any(event.phase == "capture_eof_grace_expired" for event in events):
+        raise ValueError("capture reader did not reach EOF in time")
     record = {captured.stream: captured for captured in records}.get("stdout")
     if record is None:
         raise ValueError("stdout was not captured")
     if record.truncated:
         raise ValueError(f"stdout capture dropped {record.dropped_bytes} bytes")
     if record.storage_failed:
-        raise ValueError("stdout capture storage failed; the capture is incomplete")
+        raise ValueError("stdout capture storage policy failed")
     return record
 
 
 # Fail closed: the bounded run is refused rather than acted on.
 try:
-    require_complete_stdout(result.captures)
+    events = []
+    with sh.observe(events.append):
+        result = command.run_sync(output=options)
+    require_complete_stdout(result.captures, events)
 except ValueError as error:
     assert "dropped 6 bytes" in str(error), error
 else:  # pragma: no cover - the bound must truncate this stream
     raise AssertionError("a truncated capture must be refused")
 
 # The same guard accepts a complete capture.
-complete = command.run_sync(output=RunOutputOptions(capture_stderr=False))
-record = require_complete_stdout(complete.captures)
+events = []
+with sh.observe(events.append):
+    complete = command.run_sync(output=RunOutputOptions(capture_stderr=False))
+record = require_complete_stdout(complete.captures, events)
 assert record.truncated is False
 assert record.storage_failed is False
 assert complete.stdout == "abcdefghij"
