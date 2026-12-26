@@ -2895,7 +2895,7 @@ truncation, and `require_value()` retrieves the tail only for the diagnostic,
 not as evidence of complete stderr. The head and tail runs retain valid JSON
 documents as their prefix or suffix and still satisfy `require_value()`, so the
 guards, not JSON syntax, reject them because `truncated` is `True`. Complete
-bounded bytes parse, malformed complete bytes fail decoding, and a complete
+bounded bytes parse, malformed complete bytes fail JSON parsing, and a complete
 empty byte stream is `b""` with a record rather than `None`; an uncaptured
 stream has no record or payload. A failed spill sets `storage_failed` and is
 rejected even if the complete payload stayed in memory. A kept spill is the

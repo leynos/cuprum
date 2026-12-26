@@ -232,6 +232,9 @@ candidate, and the guide states the beta4 default in prose.
   finding: qualify invariant V6 so it no longer says spill files are readable
   only under `keep_file=True`; default cleanup is best-effort and can leave a
   readable file without a diagnostic.
+- [x] Repair the 2026-12-26 formal-review finding (`6513101336`) on
+  `b4b3bc393`: the capture recipe summary now says malformed complete bytes
+  fail JSON parsing rather than failing decoding.
 - [ ] Finish PR CI, review, and merge.
 - [ ] Qualify the guide and CmdMox dependency pins against published beta4
   artefacts after the release; record the outstanding qualification until then.
@@ -535,6 +538,11 @@ state in `Outcomes & retrospective` and the PR.
   V6 now says `keep_file=True` retains the spill for the caller and that
   default cleanup is best-effort and can leave a readable file without a
   diagnostic.
+- CodeRabbit's formal review `6513101336` on `b4b3bc393` (CHANGES_REQUESTED,
+  one minor inline finding) noted the capture recipe summary said malformed
+  complete bytes "fail decoding", though `b'not-json'` decodes as UTF-8 and the
+  subsequent JSON parse fails. The summary now says malformed complete bytes
+  fail JSON parsing.
 
 ## Decision log
 
