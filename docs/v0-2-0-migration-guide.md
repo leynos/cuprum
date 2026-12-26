@@ -26,14 +26,20 @@ bring further breaking changes, is a deliberate choice:
 python -m pip install "cuprum==0.2.0b3"
 ```
 
+This pin selects published beta3, where omitted delivery runs inline. The
+bounded default described below targets 0.2.0-beta4. Review the beta3 upgrade
+checklist before moving beyond the pinned release.
+
 Then start from the release the application uses today:
 
 - **Cuprum 0.1:** work through Table 1 below. Each row names a change, the
   code it affects, and where to find the fix. A row that does not match the
-  application can be skipped. The two beta sections can be ignored.
+  application can be skipped. For a later target, also check the intervening
+  beta changes.
 - **0.2.0-beta1:** read [Upgrading from 0.2.0-beta1](#upgrading-from-020-beta1),
   then continue with the beta2 section.
 - **0.2.0-beta2:** read [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
+- **0.2.0-beta3:** read [Upgrading from 0.2.0-beta3](#upgrading-from-020-beta3).
 
 Whichever release the application uses, a launcher that replaced
 `subprocess.run()` should also read
@@ -1015,9 +1021,9 @@ use up to one second after forcibly killing the group for settlement.
 `OWN_GROUP` permits Cuprum to reclaim descendants in the owned group; under
 `INHERIT`, only the direct child may be signalled.
 
-With bounded delivery (the default), the pipeline timeout starts before
-presentation preparation for stage one. Sink opening and stage spawn reduce the
-remaining wait and collection budget. Explicit
+With bounded delivery (the beta4 candidate default), the pipeline timeout
+starts before presentation preparation for stage one. Sink opening and stage
+spawn reduce the remaining wait and collection budget. Explicit
 `RunOutputOptions(delivery=None)` keeps the inline pipeline timeout starting at
 collection after spawn. Inline sink operations can block deadline handling.
 Bounded drain and close share a separate settlement allowance (50 ms by
@@ -1359,9 +1365,9 @@ reset it, and its line is labelled `pipeline output idle`.
 
 `on_idle(elapsed_total, elapsed_idle)` replaces the built-in renderer rather
 than joining it. It is called synchronously on the run's own event loop, so it
-must not block. The built-in renderer's sink write and flush run on the
-delivery worker. The default queue holds 256 KiB and one 50 ms settlement
-allowance covers both drain and session close. Explicit
+must not block. In the beta4 candidate, the built-in renderer's sink write and
+flush run on the delivery worker. The default queue holds 256 KiB and one 50 ms
+settlement allowance covers both drain and session close. Explicit
 `RunOutputOptions(delivery=None)` restores the prior inline writer, caller
 thread affinity and immediate sink errors. Bounded delivery applies to echoed
 child output and the built-in idle renderer. It does not move a caller's
@@ -1412,13 +1418,14 @@ caller.
 
 #### Bounded presentation delivery default
 
-Runs that omit `RunOutputOptions.delivery` now use a 256 KiB queue and a 50 ms
-settlement allowance shared by drain and session close. Saturation can drop
-echoed output; sink failures are reported after delivery on categorical
-`relay_fallbacks`. Capture and the command exit status are independent of that
-loss. A worker callback may run on its delivery thread, and an entered sink
-call can have effects after the run returns. Keep caller-owned destinations
-usable until an abandoned operation and its finalizer settle.
+Published beta3 runs sinks inline by default. In the beta4 candidate, runs that
+omit `RunOutputOptions.delivery` use a 256 KiB queue and a 50 ms settlement
+allowance shared by drain and session close. Saturation can drop echoed output;
+sink failures are reported after delivery on categorical `relay_fallbacks`.
+Capture and the command exit status are independent of that loss. A worker
+callback may run on its delivery thread, and an entered sink call can have
+effects after the run returns. Keep caller-owned destinations usable until an
+abandoned operation and its finalizer settle.
 
 Alert on `capacity_exhausted` in the `error_category` label of
 `cuprum_echo_delivery_events_total` for shared worker refusals. Check for

@@ -191,6 +191,11 @@ and operating-system reaping remain outside hard timing guarantees.
   corresponding probe. The benchmark test now exercises the watchdog expiry
   path.
 
+- 2026-12-26. All ten required checks passed for `5ef899233`. The plan and
+  issue assessments found that the installation examples permit published
+  beta3. Verified its inline default against tag `v0.2.0-beta3` and qualified
+  both guides for the beta4 candidate. No package version change.
+
 ## Surprises and discoveries
 
 The shared GitHub Actions lease can retain deferred annotations across

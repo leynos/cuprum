@@ -83,9 +83,17 @@ uv add "cuprum>=0.2.0b3"
 The same requirement keeps working once 0.2.0 itself is released. To confirm
 which version is installed, check `importlib.metadata.version("cuprum")`.
 
-This guide describes 0.2.0-beta3. An application still on an earlier beta lacks
-some of what follows, so an `ImportError` or `AttributeError` for a name in
-this guide usually means an older Cuprum is installed; the
+This guide describes the development version targeting 0.2.0-beta4. Both
+commands above permit the published 0.2.0-beta3, which runs sinks inline by
+default. On beta3, pass an explicit `BoundedDelivery(max_queued_bytes=262144)`
+as `RunOutputOptions.delivery` to queue echoed output. That opt-in still opens
+sessions inline. The development version also moves opening onto the worker.
+Check `RunOutputOptions().delivery` to distinguish an inline default (`None`)
+from a bounded one when testing a source build.
+
+An application still on an earlier beta lacks some of what follows, so an
+`ImportError` or `AttributeError` for a name in this guide usually means an
+older Cuprum is installed; the
 [0.2.0 migration guide](v0-2-0-migration-guide.md) lists what each beta added.
 
 That is everything needed to continue to [Run a command](#run-a-command). The
@@ -1029,8 +1037,9 @@ stops for that run. A synchronous diagnostic write failure has the same effect.
 The current observation still counts and no later events follow. A failed
 observer alone leaves the watchdog running.
 
-The built-in heartbeat write now uses the default bounded delivery worker.
-Choose a custom queue or grace through `RunOutputOptions` when needed:
+In the beta4 candidate, the built-in heartbeat uses the bounded delivery worker
+by default. Choose a custom queue or grace through `RunOutputOptions` when
+needed:
 
 <!-- tested-example: bounded-delivery-idle -->
 
@@ -4329,10 +4338,11 @@ same argv disclosure risk; see
 
 #### Keep blocking writes off the run loop
 
-Sink writes and flushes use bounded delivery by default. A slow destination
-therefore does not hold the run's event loop in a write or flush. The default
-queue holds up to 256 KiB and the shared worker gets one 50 ms settlement
-allowance for drain and close.
+Published beta3 defaults to inline delivery, so a slow destination can block
+the event loop. The beta4 candidate defaults to bounded delivery, which runs
+sink writes and flushes on a worker thread. The default queue holds up to 256
+KiB and the shared worker gets one 50 ms settlement allowance for drain and
+close.
 
 Bounded workers write directly to the raw file only for an exact built-in
 `io.TextIOWrapper` over `io.BufferedWriter` over `io.FileIO` on file descriptor
@@ -4386,9 +4396,10 @@ assert result.ok and result.stdout == "building\n"
 assert workflow_log.getvalue().startswith("::group::Build")
 ```
 
-When `delivery` is omitted, the finite 256 KiB policy applies. Explicit
-`RunOutputOptions(delivery=None)` selects the synchronous compatibility path,
-including immediate sink errors and the caller thread. An explicitly constructed
+Omitting `delivery` selects the 256 KiB policy in the beta4 candidate and
+inline delivery in beta3. Explicit `RunOutputOptions(delivery=None)` selects
+the synchronous compatibility path, including immediate sink errors and the
+caller thread. An explicitly constructed
 `BoundedDelivery(max_queued_bytes=...)` keeps its default 0.25 second
 settlement allowance, while the omitted option uses the shorter 0.05 second
 allowance. The queue drops and reports a chunk that cannot fit as `DROPPED`;
@@ -4587,12 +4598,12 @@ for the whole run. Whatever the wait for the child leaves unused is what the
 collection that follows gets, so a run whose child exited promptly still ends
 at the configured deadline if its readers cannot finish.
 
-With bounded delivery (the default), a pipeline starts its timeout clock before
-preparing presentation for the first stage. Opening the sink and spawning the
-stages reduce the time left to wait for processes and collect output. Explicit
-`RunOutputOptions(delivery=None)` keeps the inline pipeline clock starting at
-collection, after stage spawn. A direct run or `lines()` starts its clock
-before spawning the child.
+With bounded delivery (the beta4 candidate default), a pipeline starts its
+timeout clock before preparing presentation for the first stage. Opening the
+sink and spawning the stages reduce the time left to wait for processes and
+collect output. Explicit `RunOutputOptions(delivery=None)` keeps the inline
+pipeline clock starting at collection, after stage spawn. A direct run or
+`lines()` starts its clock before spawning the child.
 
 These cleanup waits can extend the call beyond the execution deadline.
 
