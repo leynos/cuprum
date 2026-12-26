@@ -4498,12 +4498,12 @@ already handling cancellation continue within that allowance. Cleanup can
 remain unfinished when the allowance expires. A callback that blocks the
 event-loop thread prevents the deadline from running at all.
 
-A reader cancelled while finalizing captured text skips any remaining line hook
-and keeps the text it already captured. When a hook uses `asyncio.to_thread()`,
-cancelling the await leaves the worker thread running. The private loop waits
-up to 250 ms for its default executor. Python can warn if workers are still
-running. Arrange for those workers to stop, as they can otherwise delay
-interpreter exit.
+In `run_sync()`, a reader cancelled while finalizing captured text skips any
+remaining line hook and keeps the text it already captured. When a hook uses
+`asyncio.to_thread()`, cancelling the await leaves the worker thread running.
+The private loop waits up to 250 ms for its default executor. Python can warn
+if workers are still running. Arrange for those workers to stop, as they can
+otherwise delay interpreter exit.
 
 The `cuprum._sync_callbacks` logger reports three private-loop warnings. Filter
 on `cuprum_action` and `cuprum_outcome` to count them across runs:

@@ -10706,17 +10706,25 @@ Preserve any event loop already installed on the caller's thread. Check for
 reader cancellation before invoking another hook. Keep this policy out of
 shared drain settlement, where an asynchronous caller owns the event loop.
 
-The stream owner captures the synchronous callback scope before composition.
-Pass it to the line handler so the handler can report a skipped hook once per
-scope without consulting the caller's context during delivery.
+Pass the text output options to `_run_sync` as `callback_options`. For a
+registered line hook, `_run_with_sync_callbacks` supplies one scope to the
+coroutine factory. Use `_bind_callback_output` to carry it on a
+`_ScopedLineHook` without modifying the caller's options. Leave an absent hook
+alone. Command and pipeline stage stream builders use `_scope_for_line_hook` to
+pass the scope to the line handler. An ordinary asynchronous run has no such
+scope. Supply the reader's cancellation query explicitly so the hook decision
+can be tested without an event loop. Report a skipped hook once per scope.
 
 At shutdown, take a snapshot of the private loop's remaining tasks, including
 work spawned by hooks. Skip cancellation for tasks already handling a request
 so they can finish cooperative cleanup. Use one monotonic deadline for task
 settlement and asynchronous generator finalization. Observe the deadline
 without waiting for stalled work to acknowledge cancellation. Report the
-outcomes at the loop boundary. Recognize both spellings of CPython's executor
-join warning for the applicable allowance and propagate unrelated warnings.
+outcomes through the reporter supplied by `_ShutdownPolicy`. The observation
+module publishes unowned failures to the loop exception handler and writes the
+structured diagnostics for skipped hooks and shutdown outcomes. Recognize both
+spellings of CPython's executor join warning for the applicable allowance and
+propagate unrelated warnings.
 
 Shutdown warnings describe the private loop. A pipeline can have several stage
 execution IDs, and a task left on the loop may belong to none of them. The loop

@@ -134,6 +134,7 @@
       'cuprum/_stdio_ownership.py',
       'cuprum/_stdio_plan.py',
       'cuprum/_stream_argument_policy.py',
+      'cuprum/_stream_cancellation.py',
       'cuprum/_stream_config.py',
       'cuprum/_stream_consumer_errors.py',
       'cuprum/_stream_drain.py',
