@@ -10,21 +10,32 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import types
+import typing as typ
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_execution import _SubprocessExecution
+
+from cuprum._cleanup_windows import _observation_clock
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_timeout import (
     _handle_stream_timeout,
+    _handle_subprocess_timeout,
     _SubprocessInvariantError,
+    _SubprocessTimeoutContext,
+    _SubprocessTimeoutDetails,
     _SubprocessTimeoutError,
+    _timeout_timestamp,
 )
 from cuprum._subprocess_wait import (
     _drain_stream_consumers,
     _DrainContext,
 )
+from cuprum.sh import TimeoutExpired
 from cuprum.unittests._stream_drain_support import _NONE_CAPTURED, captured
 
 # A consumer either completes with captured text or fails with an exception.
@@ -177,9 +188,9 @@ def test_handle_stream_timeout_preserves_timeout_and_output() -> None:
     with pytest.raises(_SubprocessTimeoutError) as exc_info:
         _handle_stream_timeout(
             TimeoutError(),
-            stdout_text="captured-out",
-            stderr_text=None,
+            payloads=("captured-out", None),
             timeout=1.5,
+            exited_at=0.0,
         )
 
     assert exc_info.value.timeout == pytest.approx(1.5), (
@@ -194,12 +205,103 @@ def test_handle_stream_timeout_preserves_timeout_and_output() -> None:
     )
 
 
+def test_handle_stream_timeout_preserves_an_explicit_exit_time() -> None:
+    """A caller-recorded exit instant survives instead of a fresh clock read."""
+
+    def unexpected_clock() -> float:
+        """Fail if the handler reads a fresh clock for a recorded exit."""
+        msg = "the handler must not replace a recorded exit instant"
+        raise AssertionError(msg)
+
+    with pytest.raises(_SubprocessTimeoutError) as exc_info:
+        _handle_stream_timeout(
+            TimeoutError(),
+            payloads=(None, None),
+            timeout=1.5,
+            exited_at=_timeout_timestamp(107.25, clock=unexpected_clock),
+        )
+
+    assert exc_info.value.exited_at == pytest.approx(107.25), (
+        "the recorded exit timestamp must reach the timeout error; got "
+        f"{exc_info.value.exited_at!r}"
+    )
+
+
+def test_handle_stream_timeout_falls_back_to_the_current_clock() -> None:
+    """A path with no exit observation still reads the current clock."""
+    with pytest.raises(_SubprocessTimeoutError) as exc_info:
+        _handle_stream_timeout(
+            TimeoutError(),
+            payloads=(None, None),
+            timeout=1.5,
+            exited_at=_timeout_timestamp(clock=lambda: 321.5),
+        )
+
+    assert exc_info.value.exited_at == pytest.approx(321.5), (
+        "the fallback must use the current clock reading; got "
+        f"{exc_info.value.exited_at!r}"
+    )
+
+
+def test_subprocess_timeout_reports_the_recorded_exit_duration() -> None:
+    """The exit event's duration uses the carried instant, not cleanup time."""
+    events: list[tuple[str, object]] = []
+
+    def emit(phase: str, details: object) -> None:
+        """Record one emitted event."""
+        events.append((phase, details))
+
+    execution = types.SimpleNamespace(
+        timeout=10.0,
+        observation=types.SimpleNamespace(emit=emit),
+        cmd=types.SimpleNamespace(argv_with_program=("cmd",)),
+    )
+    process = types.SimpleNamespace(pid=7, returncode=0)
+    context = _SubprocessTimeoutContext(
+        execution=typ.cast("_SubprocessExecution", execution),
+        process=typ.cast("asyncio.subprocess.Process", process),
+        started_at=100.0,
+        stdout_text=None,
+        stderr_text=None,
+    )
+    timeout = _SubprocessTimeoutError(
+        _SubprocessTimeoutDetails(
+            timeout=10.0,
+            stdout=None,
+            stderr=None,
+            exited_at=105.5,
+        )
+    )
+
+    with pytest.raises(TimeoutExpired):
+        _handle_subprocess_timeout(context, timeout)
+
+    assert len(events) == 1, f"the timeout must emit one exit event; got {events!r}"
+    assert events[0][0] == "exit", (
+        f"the timeout must emit one exit event; got {events!r}"
+    )
+    details = typ.cast("typ.Any", events[0][1])
+    assert details.duration_s == pytest.approx(5.5), (
+        "the exit duration must use the recorded exit instant; got "
+        f"{details.duration_s!r}"
+    )
+
+
 def test_handle_stream_timeout_requires_configured_timeout() -> None:
     """A timeout handler reached without a configured timeout fails loudly."""
     with pytest.raises(_SubprocessInvariantError):
         _handle_stream_timeout(
             TimeoutError(),
-            stdout_text=None,
-            stderr_text=None,
+            payloads=(None, None),
             timeout=None,
+            exited_at=0.0,
         )
+
+
+@pytest.mark.parametrize(
+    "observation", [None, object(), types.SimpleNamespace(monotonic_clock=3)]
+)
+def test_missing_or_invalid_run_clock_is_rejected(observation: object) -> None:
+    """A malformed observation must never switch the drain to another clock."""
+    with pytest.raises(TypeError, match="callable monotonic_clock"):
+        _observation_clock(observation)

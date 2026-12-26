@@ -43,6 +43,7 @@ from cuprum._subprocess_context import (
     _cwd_arg,
     _ownership_spawn_kwargs,
     _owns_process_group,
+    reject_unsupported_supervision,
 )
 from cuprum._teardown_policy import _TeardownPolicy
 
@@ -135,6 +136,7 @@ async def _spawn_pipeline_stages(
     )
 
     policy = config.ctx.resolved_process_group
+    reject_unsupported_supervision(policy, entry_point="Pipeline.run()")
     owns_group = _owns_process_group(policy)
     ownership_kwargs = _ownership_spawn_kwargs(policy)
     last_idx = len(observations) - 1

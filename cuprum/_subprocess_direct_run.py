@@ -56,6 +56,7 @@ from __future__ import annotations
 import asyncio
 import typing as typ
 
+from cuprum import _subprocess_timeout
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_rendezvous import _stdin_writer_failure
 from cuprum._subprocess_startup_abandon import (
@@ -69,7 +70,6 @@ from cuprum._subprocess_stdin_reclaim import (
     _settle_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import _settle_owned_group_before_draining
-from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _await_exit_or_writer_failure,
     _deadline_for_collection,
@@ -84,6 +84,8 @@ if typ.TYPE_CHECKING:
 async def _await_writer_within_deadline(
     execution: _SubprocessExecution,
     stdin_task: asyncio.Task[None],
+    *,
+    exited_at: float | None = None,
 ) -> None:
     """Await the stdin writer under whatever deadline the run has left.
 
@@ -142,13 +144,20 @@ async def _await_writer_within_deadline(
         async with asyncio.timeout(remaining):
             await _await_task_to_completion(stdin_task)
     except TimeoutError as exc:
-        _raise_direct_writer_timeout(execution, stdin_task, exc)
+        _raise_direct_writer_timeout(
+            execution,
+            stdin_task,
+            exc,
+            exited_at=exited_at,
+        )
 
 
 def _raise_direct_writer_timeout(
     execution: _SubprocessExecution,
     stdin_task: asyncio.Task[None],
     exc: TimeoutError,
+    *,
+    exited_at: float | None = None,
 ) -> typ.NoReturn:
     """Preserve a producer failure or report the direct run's own expiry.
 
@@ -166,11 +175,13 @@ def _raise_direct_writer_timeout(
             configured_timeout=execution.timeout,
             mode="elapsed_deadline",
         )
-    _handle_stream_timeout(
+    _subprocess_timeout._handle_stream_timeout(
         exc,
-        stdout_text=None,
-        stderr_text=None,
+        payloads=(None, None),
         timeout=execution.timeout,
+        exited_at=_subprocess_timeout._timeout_timestamp(
+            exited_at, clock=execution.observation.monotonic_clock
+        ),
     )
 
 
@@ -246,7 +257,11 @@ async def _run_subprocess_without_streams(
             stdin_log=stdin_log,
         )
         if stdin_task is not None:
-            await _await_writer_within_deadline(execution, stdin_task)
+            await _await_writer_within_deadline(
+                execution,
+                stdin_task,
+                exited_at=exited_at,
+            )
     except BaseException:
         # A failure from the exit wait, from the writer, or from the writer's
         # own deadline — and equally a caller's cancellation — all leave the run

@@ -35,11 +35,9 @@ raising out of ``warning`` is that application's decision to make.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses as dc
+import enum
 import logging
-import os
-import signal
 import types
 import typing as typ
 
@@ -49,6 +47,7 @@ from cuprum.events import GroupTeardownOutcome
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -234,11 +233,35 @@ def _log_args(
             return (report.pid, report.owns_group)
 
 
-def _emit_event(
+@dc.dataclass(frozen=True, slots=True)
+class GroupOutcomeEvent:
+    """The bounded fields one teardown event carries."""
+
+    pid: int | None
+    owns_group: bool
+    operation: str
+    outcome: GroupTeardownOutcome
+    settle_s: float | None = None
+
+
+class _PublishOutcome(enum.Enum):
+    """What happened when a teardown outcome was published.
+
+    Teardown cannot fail on a subscriber's behalf, so the failure is reported
+    rather than raised: ``HOOK_FAILED`` is the answer a caller inspects when it
+    needs to know the event did not reach the observer.
+    """
+
+    DELIVERED = "delivered"
+    SKIPPED = "skipped"
+    HOOK_FAILED = "hook_failed"
+
+
+def publish_group_outcome(
     observation: _StageObservation | None,
-    report: GroupTeardownReport,
-) -> None:
-    """Publish the outcome as an execution event, best-effort.
+    event: GroupOutcomeEvent,
+) -> _PublishOutcome:
+    """Publish one bounded teardown outcome as an execution event, best-effort.
 
     An absent observation means this route has no execution to correlate the
     outcome with — the spawn-failure and abandoned-run paths reach teardown
@@ -247,19 +270,57 @@ def _emit_event(
     channels are emitted together rather than the event replacing the record.
 
     A hook failure is swallowed for the reason the module docstring gives:
-    teardown is already unwinding a cancellation or a timeout.
+    teardown is already unwinding a cancellation or a timeout. It is not
+    silent, though — the outcome says the hook raised, because a blanket
+    ``suppress`` leaves a failing subscriber indistinguishable from a
+    delivered event.
+
+    Returns
+    -------
+    _PublishOutcome
+        Whether the event reached the hook, was skipped for want of an
+        observation, or was swallowed because the hook raised.
     """
     if observation is None:
-        return
+        return _PublishOutcome.SKIPPED
     details = _EventDetails(
-        pid=report.pid,
-        operation=report.operation,
-        owns_group=report.owns_group,
-        group_outcome=report.outcome,
-        settle_s=report.settle_s,
+        pid=event.pid,
+        operation=event.operation,
+        owns_group=event.owns_group,
+        group_outcome=event.outcome,
+        settle_s=event.settle_s,
     )
-    with contextlib.suppress(Exception, asyncio.CancelledError):
+    return _emit_into(observation, details)
+
+
+def _emit_into(
+    observation: _StageObservation,
+    details: _EventDetails,
+) -> _PublishOutcome:
+    """Emit one event, reporting a hook failure rather than raising it."""
+    failed = False
+    try:
         observation.emit("group_teardown", details)
+    except (Exception, asyncio.CancelledError):  # ruff: ignore[blind-except] - a subscriber's failure must not abort teardown.
+        failed = True
+    return _PublishOutcome.HOOK_FAILED if failed else _PublishOutcome.DELIVERED
+
+
+def _emit_event(
+    observation: _StageObservation | None,
+    report: GroupTeardownReport,
+) -> None:
+    """Publish a group outcome as an execution event."""
+    publish_group_outcome(
+        observation,
+        GroupOutcomeEvent(
+            pid=report.pid,
+            owns_group=report.owns_group,
+            operation=report.operation,
+            outcome=report.outcome,
+            settle_s=report.settle_s,
+        ),
+    )
 
 
 def report_group_teardown(
@@ -278,7 +339,7 @@ def report_group_teardown(
     Only the event half is protected. Every caller is already unwinding a run
     that has ended, so the hook that consumes the event is called under a
     suppression and cannot displace the error that ended it; the log record is
-    not, for the reason :func:`signal_target_or_report` gives — a handler the
+    not, for the reason :func:`signal_or_publish_refusal` gives — a handler the
     application installed can raise out of the ``warning`` call, and this does
     not add a second guard that would hide it. Claiming the whole call is
     non-raising would have been the stronger promise and the false one.
@@ -287,90 +348,11 @@ def report_group_teardown(
     _emit_event(observation, report)
 
 
-def signal_target_or_report(
-    process: asyncio.subprocess.Process,
-    *,
-    observation: _StageObservation | None,
-    owns_group: bool,
-    group_signal: int,
-) -> bool:
-    """Signal the run's teardown target, reporting what cannot report itself.
-
-    One function rather than a delivery helper plus a wrapper: the syscall's
-    answer and its interpretation are one decision, and this is the only place
-    the kernel's refusal is observed, so the tolerance and the report share a
-    frame rather than needing two that agree on which exception means what.
-
-    *observation* is the execution this signal acts for, and it is a single
-    value rather than a sequence because a signal has exactly one target: the
-    caller pairs it with the target it is about to signal, so a pipeline
-    teardown reaching stage two reports against stage two rather than against
-    whichever execution happened to be first. ``None`` is the routes with no
-    execution to correlate with, which keep the log record alone.
-
-    *owns_group* is true only for a child spawned with
-    ``start_new_session=True``, which makes it the leader of its own session and
-    group. The group is therefore named by the child's own process identifier,
-    which needs no ``os.getpgid`` lookup and is one this run created. That flag
-    is the whole of the route choice, so the direct-child route is derived from
-    it here rather than passed alongside it: the two could otherwise contradict
-    each other, describing a group signal delivered to a direct child.
-
-    The name identifies a group this run made; it does not guarantee that group
-    still exists or still holds the name. The caller reaches this function only
-    after the settlement probe declined to veto, and
-    :mod:`cuprum._process_group` records the reuse windows that leaves open.
-
-    Signalling the group rather than the direct child is what lets a child's
-    descendants reach end-of-file on inherited pipes;
-    :class:`~cuprum.sh.ProcessGroupPolicy` documents what stays out of reach.
-
-    The two ways a signal can fail to arrive are not the same. A
-    ``ProcessLookupError`` is the race both routes already tolerate — the target
-    went before the signal could be delivered — so it is passed over silently. A
-    wider ``OSError`` is a target this run believes is there and could not
-    signal, and silence there would conflate two outcomes that both reach the
-    caller as the same ``False``: a teardown that found nothing to do, and one
-    that failed. Only a record distinguishes them. The routes report an absent
-    target differently too: ``os.killpg`` raises ``ProcessLookupError`` where
-    :meth:`subprocess.Popen.send_signal` suppresses it (bpo-40550).
-
-    A logging handler the application installed can still raise out of the
-    ``warning`` call, which is left to propagate: the branch is already abnormal.
-
-    Returns
-    -------
-    bool
-        Whether the signal call returned without raising. That is weaker than
-        "the signal was delivered", for the ``send_signal`` suppression above.
-    """
-    try:
-        if owns_group and process.pid is not None:
-            os.killpg(process.pid, group_signal)
-        else:
-            # ``terminate`` is SIGTERM and ``kill`` is SIGKILL, and *group_signal*
-            # is only ever one of those two, so the direct route follows from the
-            # signal rather than needing a caller to name the method as well.
-            process.terminate() if group_signal == signal.SIGTERM else process.kill()
-    except ProcessLookupError:
-        return False
-    except OSError as exc:
-        report_group_teardown(
-            observation,
-            GroupTeardownReport.signal_refused(
-                pid=process.pid,
-                owns_group=owns_group,
-                signal_number=group_signal,
-            ),
-            exc,
-        )
-        return False
-    return True
-
-
 __all__ = [
+    "GroupOutcomeEvent",
     "GroupTeardownReport",
+    "_PublishOutcome",
+    "publish_group_outcome",
     "report_group_teardown",
-    "signal_target_or_report",
     "unsignalable_report",
 ]

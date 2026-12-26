@@ -34,7 +34,7 @@ from cuprum._line_stream.telemetry import _LineStreamEventDetails
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_drain import _drain_stream_consumers
 from cuprum._subprocess_startup_abandon import _releasing_output_transports
-from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._subprocess_timeout import _handle_stream_timeout, _timeout_timestamp
 from cuprum._subprocess_wait import (
     _await_exit_or_writer_failure,
     _drain_context,
@@ -109,6 +109,7 @@ async def _wait_for_line_stream_exit(
         run,
         run.process.pid,
         execution,
+        exited_at=exited_at,
     )
     return exit_code, exited_at, stdout_drain, stderr_drain
 
@@ -175,9 +176,9 @@ async def _await_line_stream_exit(
         )
         _handle_stream_timeout(
             exc,
-            stdout_text=stdout_drain.payload,
-            stderr_text=stderr_drain.payload,
+            payloads=(stdout_drain.payload, stderr_drain.payload),
             timeout=execution.timeout,
+            exited_at=_timeout_timestamp(clock=execution.observation.monotonic_clock),
         )
     except asyncio.CancelledError:
         run.telemetry.emit(LineStreamPhase.CANCELLED)

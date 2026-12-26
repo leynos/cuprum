@@ -351,6 +351,20 @@ _Applications upgrading from 0.2.0-beta2 should follow
 <!-- markdownlint-disable-next-line MD024 -->
 ### Added
 
+- **Opt-in Linux supervised-descendant cleanup:** `ProcessGroupPolicy` gains
+  `SUPERVISE_DESCENDANTS`, which starts a dedicated child-subreaper supervisor
+  for `run()`, `run_sync()`, and their byte counterparts. On timeout, async
+  cancellation, and ordinary command exit, the supervisor makes bounded
+  attempts to stop and reap the command's descendant subtree, including a
+  worker that called `setsid()` and outlived the process-group leader; a
+  descendant can still survive the cleanup allowance or be reparented outside
+  the supervisor and escape detection. It signals only its own unreaped direct
+  children, so a recycled pid cannot be signalled, and it never signals a
+  process group. The result's pid, exit status, capture, and `wait4` usage
+  remain the command's. The policy is refused before a child exists on a
+  platform other than Linux, and on `lines()`, pipelines, owned handles, and
+  detached launch. `INHERIT`, `OWN_GROUP`, and detached-launch semantics are
+  unchanged ([#779](https://github.com/leynos/cuprum/issues/779)).
 - **Owned live byte streams with bounded per-stream queues:** `SafeCmd` gains
   `start_bytes()`, which returns a `RunningBytesCommand` whose `stdout` and
   `stderr` are independent `ByteStreamReader`s over the running child's bytes.

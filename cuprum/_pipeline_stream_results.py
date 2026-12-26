@@ -37,6 +37,7 @@ if typ.TYPE_CHECKING:
         _DrainContext,
         _StreamConsumerTask,
     )
+    from cuprum.capture_policy import CaptureStreamName
 
 
 def _flatten_stream_tasks(
@@ -189,10 +190,36 @@ async def _settle_pipeline_outputs(
         await _await_pipeline_eof_grace(consumers, context)
     settled = await _settle_consumers(
         consumers,
+        stream_names=_pipeline_stream_names(tasks),
         discard_on_cancel=(None if context.capturing else context.discard_on_cancel),
+        context=context,
     )
     by_task = dict(zip(consumers, settled, strict=True))
     return _pipeline_payloads(payloads, tasks, by_task, context)
+
+
+def _pipeline_stream_names(
+    tasks: list[_StreamConsumerTask | None],
+) -> tuple[CaptureStreamName, ...]:
+    """Name each present pipeline reader by the stream its slot reads.
+
+    The slot list is stderr by stage followed by the optional final stdout
+    reader, so the last slot is stdout and every earlier one is a stage's
+    stderr. Filtering absent slots here, beside the consumers it describes,
+    keeps the names aligned with the tuple passed to settlement rather than
+    letting a report index a two-name table by a pipeline's position.
+
+    Returns
+    -------
+    tuple[CaptureStreamName, ...]
+        The stream identity of each present reader, in slot order.
+    """
+    last = len(tasks) - 1
+    return tuple(
+        "stdout" if index == last else "stderr"
+        for index, task in enumerate(tasks)
+        if task is not None
+    )
 
 
 def _owes_eof_grace(

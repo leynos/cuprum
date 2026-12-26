@@ -28,6 +28,7 @@ from cuprum._line_stream.line_queue import (
 from cuprum._line_stream.telemetry import _LineStreamTelemetry
 from cuprum._pipeline_types import _EventDetails
 from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
+from cuprum._subprocess_context import reject_unsupported_supervision
 from cuprum._subprocess_spawn import _spawn_subprocess
 from cuprum._subprocess_startup_abandon import (
     _abandon_started_process,
@@ -99,6 +100,10 @@ async def _start_line_stream_run(
     Whatever that setup raises propagates unchanged, once the child has been
     stopped and reaped and its tasks drained.
     """
+    reject_unsupported_supervision(
+        execution.process_group,
+        entry_point="SafeCmd.lines()",
+    )
     telemetry = _LineStreamTelemetry(
         exec_id=execution.observation.exec_id,
         queue_capacity=queue.maxsize,

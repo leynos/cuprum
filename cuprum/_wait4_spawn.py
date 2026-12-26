@@ -24,12 +24,15 @@ survive a cancellation arriving on it, or the child is left un-reaped.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
+import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - this isolated spawn seam builds the child from a validated argv.
 import typing as typ
 
 from cuprum._constants import STDERR_STREAM, STDIN_STREAM, STDOUT_STREAM, PipeStream
-from cuprum._process_lifecycle import _terminate_all_shielded
+from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
+from cuprum._process_owner_seams import _ResourceUsageOwner
 from cuprum._rusage import (
     ChildResourceUsage,
     _ChildRusageSnapshot,
@@ -37,6 +40,11 @@ from cuprum._rusage import (
     child_rusage_delta,
     wait4_resource_measurement_available,
 )
+from cuprum._supervisor_errors import (
+    _FORCED_EXIT_WAIT_S,
+    _SUPERVISED_CLEANUP_ALLOWANCE_S,
+)
+from cuprum._supervisor_protocol import encode_terminate
 from cuprum._teardown_policy import _TeardownPolicy
 from cuprum._wait4_process import _Wait4Process
 
@@ -69,6 +77,19 @@ class DirectProcessConfig:
     attaches a reader only to the ``PIPE`` sentinel, and a raw descriptor
     reaches the child with ``Process.stdout`` left ``None``, so the computed
     stdio values already say everything it needs.
+
+    *pass_fds* names descriptors the child must inherit beyond the three
+    standard streams. The supervised spawn uses it to hand its supervisor the
+    memfd holding the spawn request and the control socket; every other spawn
+    leaves it empty. Both spawn routes accept it, and neither inherits it
+    accidentally because ``close_fds`` is the default.
+
+    *cleanup_control_fd* is the host's control socket for a supervised spawn.
+    An attachment failure after the fork reaches it before settling the child,
+    so a supervisor that already created the command can clean the subtree up
+    rather than being killed with it. *failure_grace_s* bounds that settlement;
+    a direct spawn leaves both at their defaults, preserving the zero-grace
+    spawn-failure route.
     """
 
     argv: tuple[str, ...]
@@ -83,6 +104,9 @@ class DirectProcessConfig:
         STDOUT_STREAM,
         STDERR_STREAM,
     })
+    pass_fds: tuple[int, ...] = ()
+    cleanup_control_fd: int | None = None
+    failure_grace_s: float = 0.0
 
 
 def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
@@ -96,6 +120,7 @@ def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
         env=config.env,
         cwd=config.cwd,
         start_new_session=config.start_new_session,
+        pass_fds=config.pass_fds,
         shell=False,
     )
 
@@ -129,10 +154,23 @@ async def spawn_wait4_process(
     try:
         await process.connect_pipes()
     except BaseException:
-        await _settle_spawned_child(
-            process,
-            owns_group=config.start_new_session,
-        )
+        if config.cleanup_control_fd is not None:
+            _request_cleanup(config.cleanup_control_fd)
+            # The supervisor is settled here rather than through the shared
+            # teardown: `process` is still the raw wait4 child, so that route
+            # finds no `_SupervisedProcess` wrapper and reports a delivered
+            # stop without waiting for or escalating anything. Awaiting it
+            # directly, then killing it as a last resort, keeps this path's
+            # bound even when a supervisor stalls, and never signals a group.
+            # The settlement is shielded because a cancellation arriving now
+            # must not abandon a stalled supervisor un-killed and unreaped.
+            await _shielded_cleanup(_settle_raw_supervisor(process))
+        else:
+            await _settle_spawned_child(
+                process,
+                owns_group=config.start_new_session,
+                grace=config.failure_grace_s,
+            )
         raise
     return process
 
@@ -144,10 +182,46 @@ async def spawn_wait4_process(
 _SPAWN_FAILURE_GRACE_S = 0.0
 
 
+def _request_cleanup(control_fd: int) -> None:
+    """Ask a supervisor to clean up after a failed pipe attachment."""
+    frame = encode_terminate(force=True)
+    # The supervisor may already have exited; the settle below still owns the
+    # direct child.
+    with contextlib.suppress(OSError):
+        os.write(control_fd, frame)
+
+
+async def _settle_raw_supervisor(process: asyncio.subprocess.Process) -> None:
+    """Reap a raw supervisor that was asked to clean up, escalating if it stalls.
+
+    The supervisor was just told to clean up by ``_request_cleanup``, so the
+    wait gives it the ordinary cleanup allowance rather than the spawn-failure
+    grace: it has descendants to stop and reap before it can exit. A supervisor
+    still running at the allowance is killed and awaited again, so this path
+    never returns to its caller with an unreaped direct child.
+
+    Group signalling is deliberately absent. The supervisor shares the caller's
+    group, so signalling it as a group would reach the caller and its siblings;
+    a signal aimed at the supervisor alone leaves the descendants to the
+    cleanup request it was already given.
+    """
+    try:
+        await asyncio.wait_for(process.wait(), _SUPERVISED_CLEANUP_ALLOWANCE_S)
+    except TimeoutError:
+        pass
+    else:
+        return
+    with contextlib.suppress(OSError):
+        process.kill()
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
+
+
 async def _settle_spawned_child(
     process: asyncio.subprocess.Process,
     *,
     owns_group: bool,
+    grace: float = _SPAWN_FAILURE_GRACE_S,
 ) -> None:
     """Terminate and reap a child whose pipe attachment failed.
 
@@ -158,7 +232,7 @@ async def _settle_spawned_child(
     """
     await _terminate_all_shielded(
         (process,),
-        _TeardownPolicy(_SPAWN_FAILURE_GRACE_S, owns_group=owns_group),
+        _TeardownPolicy(grace, owns_group=owns_group),
     )
 
 
@@ -193,6 +267,7 @@ async def spawn_direct_process(
         env=config.env,
         cwd=config.cwd,
         start_new_session=config.start_new_session,
+        pass_fds=config.pass_fds,
     )
 
 
@@ -206,10 +281,11 @@ def resource_usage_for(
     before: _ChildRusageSnapshot | None,
 ) -> ChildResourceUsage | None:
     """Return owned ``wait4`` usage or the aggregate CPU-only fallback delta."""
-    direct_usage = (
-        process.resource_usage if isinstance(process, _Wait4Process) else None
-    )
-    return direct_usage or child_rusage_delta(before, capture_child_rusage())
+    # The typed owner seam covers exactly the direct ``wait4`` owner and the
+    # supervised wrapper, which both attribute usage to the command; asyncio's
+    # own transport is outside it and falls back to the aggregate delta.
+    owned = process.resource_usage if isinstance(process, _ResourceUsageOwner) else None
+    return owned or child_rusage_delta(before, capture_child_rusage())
 
 
 __all__ = [

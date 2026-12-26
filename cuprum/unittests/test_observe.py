@@ -79,6 +79,7 @@ class _FakeObservation:
     def __init__(self) -> None:
         """Initialize the collected event list."""
         self.events: list[tuple[str, _EventDetails]] = []
+        self.monotonic_clock = lambda: 1.0
 
     def emit(self, phase: str, details: _EventDetails) -> None:
         """Record emitted event details."""

@@ -14,6 +14,7 @@ same seam through ``run()``'s and ``lines()``' post-exit collection.
 from __future__ import annotations
 
 import asyncio
+import time
 import types
 import typing as typ
 
@@ -23,12 +24,14 @@ from cuprum import ConsumerCancelledError
 from cuprum._line_stream import drain as line_drain
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._stream_drain_state import _RelayDiagnostics
-from cuprum._subprocess_stream_run import _collect_stream_output
+from cuprum._subprocess_stream_run import (
+    _settle_cleanup_and_collect_with_timeout_reconciliation,
+)
 from cuprum._subprocess_task_outcomes import (
     _await_consumer_outcomes,
     _wait_for_consumer_completion,
 )
-from cuprum._subprocess_wait_types import _RunTaskOwnership
+from cuprum._subprocess_wait_types import _CollectionContext, _RunTaskOwnership
 from cuprum.unittests._rendezvous_support import CallbackError
 
 if typ.TYPE_CHECKING:
@@ -206,12 +209,15 @@ def _execution() -> _SubprocessExecution:
     return typ.cast(
         "_SubprocessExecution",
         types.SimpleNamespace(
+            line_activity=None,
+            supervises_descendants=False,
+            on_line=None,
             timeout=None,
             idle=None,
             capture_stdout=None,
             capture_stderr=None,
             capture_bytes=False,
-            observation=None,
+            observation=types.SimpleNamespace(monotonic_clock=time.monotonic),
         ),
     )
 
@@ -243,11 +249,13 @@ def test_run_collection_classifies_a_settled_consumer(
         stderr = _future()
         _settle_during_wait(monkeypatch, stdout, outcome)
         process = typ.cast("asyncio.subprocess.Process", object())
-        await _collect_stream_output(
-            process,
-            execution,
-            _ownership((stdout, stderr)),
-            4242,
+        await _settle_cleanup_and_collect_with_timeout_reconciliation(
+            _CollectionContext(
+                process,
+                execution,
+                _ownership((stdout, stderr)),
+                4242,
+            )
         )
 
     with pytest.raises(ConsumerCancelledError):

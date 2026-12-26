@@ -86,11 +86,22 @@ class GroupTeardownOutcome(enum.StrEnum):
     something outside this run owns their reaping. The first is a permissions
     fact about the group; the second is a race with an init process, and only
     the second is worth retrying.
+
+    The ``SUPERVISED_*`` members report a supervised run's cleanup outcomes
+    through the same event, so an operator can count a subtree that outlived
+    its run, a lost final record, an expired allowance, or a supervisor that
+    could not be reclaimed without parsing log text. They are kept separate
+    from the group outcomes because the supervised supervisor signals only
+    unreaped direct children rather than a group.
     """
 
     UNSIGNALABLE = "unsignalable"
     SETTLEMENT_TIMEOUT = "settlement_timeout"
     SIGNAL_REFUSED = "signal_refused"
+    SUPERVISED_CLEANUP_INCOMPLETE = "supervised_cleanup_incomplete"
+    SUPERVISED_RECORD_MISSING = "supervised_record_missing"
+    SUPERVISED_ALLOWANCE_EXPIRED = "supervised_allowance_expired"
+    SUPERVISED_RECLAIM_FAILED = "supervised_reclaim_failed"
 
 
 class TerminalOutcome(enum.StrEnum):

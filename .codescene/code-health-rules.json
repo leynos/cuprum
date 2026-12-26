@@ -5,35 +5,60 @@
       "matching_content_path": "rust/cuprum-rust/src/stream_pyfunctions.rs",
       "matching_content_path_doc": "PyO3 FFI boundary. rust_pump_stream / rust_consume_stream / convert_fd / validate_buffer_size / checked_buffer_size receive raw i64 file descriptors and buffer sizes handed over by Python. Those primitives are the untyped inputs this boundary exists to validate INTO domain newtypes (BufferSize, ReaderFd, WriterFd, PlatformFd). Wrapping the raw i64 inputs in further domain types before validation would add ceremony without value - the conversion IS the abstraction - so Primitive Obsession is disabled for this file only.",
       "rules": [
-        { "name": "Primitive Obsession", "weight": 0.0 }
+        {
+          "name": "Primitive Obsession",
+          "weight": 0.0
+        }
       ]
     },
     {
       "matching_content_path": "rust/cuprum-rust/src/io_utils/tests.rs",
       "matching_content_path_doc": "The EINTR-retry tests for the read seam (read_raw_fd_with) and the write seam (write_all_unix_with) are deliberately parallel to document that both seams honour the identical retry contract. Extracting a shared representation would couple independent module boundaries and obscure which seam each test exercises. Scoped to this exact file so the exception does not silently cover unrelated future test modules.",
       "rules": [
-        { "name": "Code Duplication", "weight": 0.0 }
+        {
+          "name": "Code Duplication",
+          "weight": 0.0
+        }
       ]
     },
     {
       "matching_content_path": "cuprum/unittests/test_context_hook_registration.py",
       "matching_content_path_doc": "The two lifecycle tests, test_hook_registration_and_detach and test_hook_as_context_manager, are deliberately parallel: each drives one _TokenRegistration subclass through a different public lifecycle entry point (explicit detach versus context-manager exit) and asserts that the hook leaves the context. Measured by an ast-level identifier-and-literal-insensitive six-token window check, they share 50 distinct windows, 78 per cent of the smaller function's 64 distinct windows; that overlap is the contract handle registration exposes, not an extractable abstraction. The pair is not redundant, and both tests are falsifiable independently: with only _TokenRegistration.__exit__ replaced by a no-op, only test_hook_as_context_manager fails (2 failed, 6 passed); with _TokenRegistration.detach replaced by a no-op, both fail. Extracting a shared helper would flatten those two distinct entry points into one, so a future regression of either would be masked by a single test body. Scoped to this exact file so the exception does not silently cover other test modules; the module remains below 400 lines and holds no other over-threshold duplicate.",
       "rules": [
-        { "name": "Code Duplication", "weight": 0.0 }
+        {
+          "name": "Code Duplication",
+          "weight": 0.0
+        }
       ]
     },
     {
       "matching_content_path": "cuprum/sh/results.py",
       "matching_content_path_doc": "PipelineResult and BytesPipelineResult are two parallel public result records, and the records ARE the contract: issue #444 asks for statically distinguishable bytes results, and cuprum/unittests/test_public_api.py pins each accessor's annotation on its own class with typing.get_type_hints (PipelineResult.stdout -> str | None, BytesPipelineResult.stdout -> bytes | None, .final -> the matching stage class). Because final and failure reverse to the stage class, no shared storage can make those annotations precise - a generic base erases them, and each class must therefore declare the accessor it wants the caller to see. The near-identical bodies are what tells a caller which mode it holds, so this is deliberately parallel code rather than incidental duplication; extracting it would delete the static distinction the byte-exact entry points exist to provide. Scoped to this exact file.",
       "rules": [
-        { "name": "Code Duplication", "weight": 0.0 }
+        {
+          "name": "Code Duplication",
+          "weight": 0.0
+        }
       ]
     },
     {
       "matching_content_path": "rust/cuprum-native-io/src/windows_crt.rs",
       "matching_content_path_doc": "The invalid parameter handler is a C callback whose arity belongs to the MSVC CRT, not to this code. `_invalid_parameter_handler` is documented as taking five arguments (expression, function, file, line, reserved); the CRT calls through the installed pointer with that many, so a handler declaring fewer would read the wrong registers on x86 and is not a valid argument to `_set_thread_local_invalid_parameter_handler`. The five parameters are therefore a fixed external contract this file must match, and there is no grouping or struct that can reduce them without breaking the ABI. Suppressing only this rule, only for this file, keeps the finding disabled where the code cannot comply rather than raising function_max_arguments for every Rust function in the repository.",
       "rules": [
-        { "name": "Excess Number of Function Arguments", "weight": 0.0 }
+        {
+          "name": "Excess Number of Function Arguments",
+          "weight": 0.0
+        }
+      ]
+    },
+    {
+      "matching_content_path": "cuprum/_subprocess_stream_deadline.py",
+      "matching_content_path_doc": "The post-exit drain is a small state machine: a work window and an EOF window, re-evaluated after every wait, with separate preserve and raise outcomes. The branching is the specified behaviour (active versus settled work, a configured deadline versus the synthetic window, proven versus unproven cleanup), not accidental complexity. Splitting the transitions into more helpers would scatter one ordering decision and make the cancellation-safety review harder; the run module keeps the wait loop as one readable frame. Scoped to this exact file.",
+      "rules": [
+        {
+          "name": "Overall Code Complexity",
+          "weight": 0.0
+        }
       ]
     }
   ]

@@ -11,8 +11,10 @@ bounds is ``cuprum._line_stream.reader_wait``'s.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import typing as typ
 
+from cuprum import _subprocess_timeout
 from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._line_stream.reader_wait import _await_consumers
 from cuprum._line_stream.telemetry import _LineStreamEventDetails
@@ -23,7 +25,6 @@ from cuprum._subprocess_stdin_reclaim import (
     _settle_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import _settle_owned_group_before_draining
-from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
     _deadline_for_collection,
@@ -45,10 +46,23 @@ if typ.TYPE_CHECKING:
 __all__ = ["_collect_line_stream_after_exit"]
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _LineStreamExpiry:
+    """The run state one line-stream post-exit expiry acts on."""
+
+    run: _LineStreamRun
+    pid: int | None
+    execution: _SubprocessExecution
+    exc: TimeoutError
+    exited_at: float | None = None
+
+
 async def _collect_line_stream_after_exit(
     run: _LineStreamRun,
     pid: int | None,
     execution: _SubprocessExecution,
+    *,
+    exited_at: float | None = None,
 ) -> _DrainPair:
     """Collect the post-exit drain under the run's remaining configured budget.
 
@@ -95,7 +109,7 @@ async def _collect_line_stream_after_exit(
         only then. A reader's own failure, a stdin writer's own
         ``TimeoutError``, and a caller's cancellation propagate unchanged once
         the run's tasks have been reconciled.
-    """
+    """  # ruff: ignore[docstring-extraneous-exception] - TimeoutError propagates from _handle_line_stream_expiry.
     reader_failure: BaseException | None = None
     deadline = asyncio.timeout(_deadline_for_collection(execution))
     try:
@@ -107,22 +121,10 @@ async def _collect_line_stream_after_exit(
                 _deadline_for_collection(execution),
             )
     except TimeoutError as exc:
-        # A reader's own failure is returned rather than raised, so a reader
-        # cannot reach this arm. The writer's awaits report unchanged, and
-        # ``TimeoutError`` is an ``OSError`` subclass, so one it raised would
-        # otherwise be read as this run's deadline. The settle hands back the
-        # writer's own exception object, so identity — not the type — says
-        # which of the two this is. The scope's ``expired()`` is consulted
-        # first and wins: when it fired, the deadline was spent whether or not
-        # the writer happened to be failing as well, and the expiry is what a
-        # caller who configured ``timeout=`` is owed. It is also what keeps
-        # the spent-budget report ``_await_consumers`` raises distinct, since
-        # that route leaves no writer failure behind to point at.
-        writer_failure = _stdin_writer_failure(run.tasks.stdin_task)
-        if not deadline.expired() and writer_failure is exc:
-            await _settle_and_reconcile(run, pid, execution, preserve=False)
-            raise
-        await _expire_line_stream(run, pid, execution, exc)
+        await _handle_line_stream_expiry(
+            _LineStreamExpiry(run, pid, execution, exc, exited_at=exited_at),
+            deadline,
+        )
     except BaseException:
         await _settle_and_reconcile(run, pid, execution, preserve=False)
         raise
@@ -167,12 +169,36 @@ async def _read_consumed_drains(
     return stdout_drain, stderr_drain
 
 
-async def _expire_line_stream(
-    run: _LineStreamRun,
-    pid: int | None,
-    execution: _SubprocessExecution,
-    exc: TimeoutError,
+async def _handle_line_stream_expiry(
+    expiry: _LineStreamExpiry,
+    deadline: asyncio.Timeout,
 ) -> typ.NoReturn:
+    """Settle a collection expiry unless it was the writer's own failure.
+
+    A reader's own failure is returned rather than raised, so a reader cannot
+    reach this arm. The writer's awaits report unchanged, and ``TimeoutError``
+    is an ``OSError`` subclass, so one it raised would otherwise be read as this
+    run's deadline. The settle hands back the writer's own exception object, so
+    identity — not the type — says which of the two this is. The scope's
+    ``expired()`` is consulted first and wins: when it fired, the deadline was
+    spent whether or not the writer happened to be failing as well, and the
+    expiry is what a caller who configured ``timeout=`` is owed. It is also what
+    keeps the spent-budget report ``_await_consumers`` raises distinct, since
+    that route leaves no writer failure behind to point at.
+    """
+    writer_failure = _stdin_writer_failure(expiry.run.tasks.stdin_task)
+    if not deadline.expired() and writer_failure is expiry.exc:
+        await _settle_and_reconcile(
+            expiry.run,
+            expiry.pid,
+            expiry.execution,
+            preserve=False,
+        )
+        raise expiry.exc
+    await _expire_line_stream(expiry)
+
+
+async def _expire_line_stream(expiry: _LineStreamExpiry) -> typ.NoReturn:
     """Settle and report a line stream whose post-exit budget expired.
 
     The phase is emitted before the settlement, so an observer sees the order
@@ -185,28 +211,30 @@ async def _expire_line_stream(
     return type is ``NoReturn`` for that reason: the refusal to return is what
     keeps the caller's ``except`` arm from falling through to the success path.
     """
-    if execution.timeout is not None:
+    if expiry.execution.timeout is not None:
         _report_timeout_expiry(
-            execution.observation,
-            pid=pid,
-            configured_timeout=execution.timeout,
+            expiry.execution.observation,
+            pid=expiry.pid,
+            configured_timeout=expiry.execution.timeout,
             mode="elapsed_deadline",
         )
-    run.telemetry.emit(
+    expiry.run.telemetry.emit(
         LineStreamPhase.TIMEOUT,
-        _LineStreamEventDetails(error=exc),
+        _LineStreamEventDetails(error=expiry.exc),
     )
     stdout_drain, stderr_drain = await _settle_and_reconcile(
-        run,
-        pid,
-        execution,
+        expiry.run,
+        expiry.pid,
+        expiry.execution,
         preserve=True,
     )
-    _handle_stream_timeout(
-        exc,
-        stdout_text=stdout_drain.payload,
-        stderr_text=stderr_drain.payload,
-        timeout=execution.timeout,
+    _subprocess_timeout._handle_stream_timeout(
+        expiry.exc,
+        payloads=(stdout_drain.payload, stderr_drain.payload),
+        timeout=expiry.execution.timeout,
+        exited_at=_subprocess_timeout._timeout_timestamp(
+            expiry.exited_at, clock=expiry.execution.observation.monotonic_clock
+        ),
     )
 
 

@@ -52,7 +52,11 @@ import typing as typ
 from cuprum._process_exit import _await_process_exit
 from cuprum._process_lifecycle import _terminate_all_shielded
 from cuprum._subprocess_timeout import _require_timeout
-from cuprum._teardown_policy import _TeardownPolicy
+from cuprum._teardown_policy import (
+    _OwnershipFacts,
+    teardown_policy_for,
+    teardown_policy_for_execution,
+)
 from cuprum._timeout_reporting import _report_timeout_expiry
 
 if typ.TYPE_CHECKING:
@@ -72,7 +76,7 @@ async def _wait_for_exit_code(
     process: asyncio.subprocess.Process,
     ctx: ExecutionContext,
     *,
-    owns_group: bool,
+    ownership: _OwnershipFacts,
     observation: _StageObservation | None = None,
 ) -> tuple[int, float]:
     """Wait for a subprocess exit code, terminating it on expiry or cancel.
@@ -125,7 +129,7 @@ async def _wait_for_exit_code(
         # unwinding from.
         await _terminate_all_shielded(
             (process,),
-            _TeardownPolicy(ctx.cancel_grace, owns_group=owns_group),
+            teardown_policy_for(ctx, ownership=ownership),
             observations=(observation,) if observation is not None else (),
         )
         raise
@@ -184,66 +188,6 @@ async def _budget_for_exit_wait(
     return remaining
 
 
-async def _wait_for_exit_code_within_timeout(
-    process: asyncio.subprocess.Process,
-    execution: _SubprocessExecution,
-) -> tuple[int, float]:
-    """Await the exit code on what is left of the run's budget.
-
-    The budget is the remainder :func:`_budget_for_exit_wait` returns, not a
-    fresh ``execution.timeout``: the run has already spent part of its budget
-    spawning the child before this wait begins, and scheduling a full timeout
-    here would refund that. Every phase from the spawn onwards debits the one
-    start the module docstring describes; the preparation before it is outside
-    the budget.
-
-    What bounds the wait, and the two exhausted routes that never reach it, are
-    :func:`_budget_for_exit_wait`'s to state. This helper performs the one wait
-    those routes leave it: ``asyncio.timeout`` schedules the cancellation, and
-    an expiry arrives as :class:`asyncio.CancelledError` inside
-    :func:`_wait_for_exit_code`, which terminates the child so the caller's
-    drain can reach end-of-file before the cancellation propagates.
-
-    Stream consumers belong to the caller, which drains them exactly once via
-    :func:`cuprum._subprocess_wait._reconcile_run_tasks`; terminating the
-    process here lets those consumers reach EOF during that drain.
-
-    Returns
-    -------
-    tuple[int, float]
-        The process exit code and the ``perf_counter`` timestamp of exit,
-        as produced by :func:`_wait_for_exit_code`.
-
-    Raises
-    ------
-    TimeoutError
-        When the run's budget expires during the wait, or when
-        :func:`_budget_for_exit_wait` finds it already spent; the process is
-        terminated first.
-    """
-    remaining = await _budget_for_exit_wait(process, execution)
-    try:
-        async with asyncio.timeout(remaining):
-            return await _wait_for_exit_code(
-                process,
-                execution.ctx,
-                owns_group=execution.owns_process_group,
-                observation=execution.observation,
-            )
-    except TimeoutError as exc:
-        # Reached only on asyncio.timeout expiry (a positive remainder elapsed);
-        # _wait_for_exit_code has already terminated the process, and the caller
-        # drains the stream consumers exactly once. The configured timeout is
-        # what the diagnostic reports, never the remainder that elapsed.
-        _report_timeout_expiry(
-            execution.observation,
-            pid=process.pid,
-            configured_timeout=_require_timeout(execution.timeout, exc),
-            mode="elapsed_deadline",
-        )
-        raise
-
-
 async def _expire_exit_wait(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -274,10 +218,7 @@ async def _expire_exit_wait(
     """
     await _terminate_all_shielded(
         (process,),
-        _TeardownPolicy(
-            execution.ctx.cancel_grace,
-            owns_group=execution.owns_process_group,
-        ),
+        teardown_policy_for_execution(execution),
         observations=(execution.observation,),
     )
     _report_timeout_expiry(
@@ -287,6 +228,69 @@ async def _expire_exit_wait(
         mode=mode,
     )
     raise TimeoutError
+
+
+async def _wait_for_exit_code_within_timeout(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+) -> tuple[int, float]:
+    """Await the exit code on what is left of the run's budget.
+
+    The budget is the remainder :func:`_budget_for_exit_wait` returns, not a
+    fresh ``execution.timeout``: the run has already spent part of its budget
+    spawning the child before this wait begins, and scheduling a full timeout
+    here would refund that. Every phase from the spawn onwards debits the one
+    start the module docstring describes; the preparation before it is outside
+    the budget.
+
+    What bounds the wait, and the two exhausted routes that never reach it, are
+    :func:`_budget_for_exit_wait`'s to state. This helper performs the one wait
+    those routes leave it: ``asyncio.timeout`` schedules the cancellation, and
+    an expiry arrives as :class:`asyncio.CancelledError` inside
+    :func:`_wait_for_exit_code`, which terminates the child so the caller's
+    drain can reach end-of-file before the cancellation propagates.
+
+    Stream consumers belong to the caller, which drains them exactly once via
+    :func:`cuprum._subprocess_wait._reconcile_run_tasks`; terminating the
+    process here lets those consumers reach EOF during that drain.
+
+    Returns
+    -------
+    tuple[int, float]
+        The process exit code and the ``perf_counter`` timestamp of exit.
+
+    Raises
+    ------
+    TimeoutError
+        When the run's budget expires during the wait, or when
+        :func:`_budget_for_exit_wait` finds it already spent; the process is
+        terminated first.
+    """
+    ownership = _OwnershipFacts(
+        owns_group=execution.owns_process_group,
+        supervised=execution.supervises_descendants,
+    )
+    remaining = await _budget_for_exit_wait(process, execution)
+    try:
+        async with asyncio.timeout(remaining):
+            return await _wait_for_exit_code(
+                process,
+                execution.ctx,
+                ownership=ownership,
+                observation=execution.observation,
+            )
+    except TimeoutError as exc:
+        # Reached only on asyncio.timeout expiry (a positive remainder elapsed);
+        # _wait_for_exit_code has already terminated the process, and the caller
+        # drains the stream consumers exactly once. The configured timeout is
+        # what the diagnostic reports, never the remainder that elapsed.
+        _report_timeout_expiry(
+            execution.observation,
+            pid=process.pid,
+            configured_timeout=_require_timeout(execution.timeout, exc),
+            mode="elapsed_deadline",
+        )
+        raise
 
 
 def _deadline_for_collection(execution: _SubprocessExecution) -> float | None:

@@ -140,13 +140,13 @@ class _FailedExitTestDouble:
         self,
         _error: TimeoutError,
         *,
-        stdout_text: str | None,
-        stderr_text: str | None,
+        payloads: tuple[str | None, str | None],
         timeout: float | None,
+        exited_at: float,
     ) -> None:
         """Record translated timeout output and stop the test path."""
-        del timeout
-        self.timeout_calls.append((stdout_text, stderr_text))
+        del timeout, exited_at
+        self.timeout_calls.append(payloads)
         raise _TimeoutHandledError
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -294,7 +294,7 @@ def test_failed_line_stream_exit_reconciles_with_the_outcome_capture_policy(
             capture_stdout=_STDOUT_POLICY,
             capture_stderr=_STDERR_POLICY,
             capture_bytes=False,
-            observation=object(),
+            observation=types.SimpleNamespace(monotonic_clock=lambda: 0.5),
             timeout=0.5,
         ),
     )
