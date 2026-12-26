@@ -38,6 +38,15 @@ from tests.helpers.live_byte_descendant_scenarios import (
     descendant_inherit,
     descendant_own_group,
 )
+from tests.helpers.live_byte_drain_scenarios import (
+    drain_both_consumers,
+    drain_large_simultaneous,
+    drain_omitted_consumers,
+    drain_one_consumer,
+    drain_stdout_first_child,
+    drain_with_full_capture,
+    sequential_reader_blocks,
+)
 from tests.helpers.live_byte_failure_scenarios import (
     live_failure_stops_held_child,
     stdin_failure_stops_held_child,
@@ -349,6 +358,15 @@ _SCENARIOS = {
     "stdin_failure_stops_held_child": stdin_failure_stops_held_child,
     "descendant_own_group": descendant_own_group,
     "descendant_inherit": descendant_inherit,
+    "drain_both_consumers": drain_both_consumers,
+    "drain_large_simultaneous": drain_large_simultaneous,
+    "drain_stdout_first_child": drain_stdout_first_child,
+    "drain_one_consumer": drain_one_consumer,
+    "drain_omitted_consumers": drain_omitted_consumers,
+    "drain_with_full_capture": drain_with_full_capture,
+    # The negative control is registered so the supervised test can assert it
+    # is killed by the deadline; it raises if it ever completes.
+    "sequential_reader_blocks": sequential_reader_blocks,
 }
 
 

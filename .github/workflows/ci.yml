@@ -1495,6 +1495,14 @@ jobs:
         shell: bash
         run: make test-extension
 
+      - name: Exercise live byte drain settlement on Windows
+        shell: bash
+        run: >-
+          python scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
+          uv run --frozen pytest -v
+          cuprum/unittests/test_live_byte_drain_settlement_race.py
+
       # These cases exercise real Windows byte-range locks and TEMP/TMP
       # independence, which no Linux lane can validate.
       - name: Run benchmark artefact lock tests

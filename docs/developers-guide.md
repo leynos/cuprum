@@ -943,8 +943,8 @@ Table 2: CI suite execution by job and interpreter
 | `coverage` (pull requests)        | 3.12   | **the only run**, instrumented | full collection                          | absent    |
 | `coverage-upload` (`main`)        | 3.12   | **the only run**, instrumented | full collection                          | absent    |
 | `typecheck-test` 3.13, 3.14, 3.15 | each   | none                           | `make develop`, then xdist `test-python` | **built** |
-| `extension-tests`                 | 3.13   | none                           | 16 gated modules, then `make typecheck`  | **built** |
-| `extension-tests-windows`         | 3.13   | none                           | 16 gated modules                         | **built** |
+| `extension-tests`                 | 3.13   | none                           | Gated modules, then `make typecheck`     | **built** |
+| `extension-tests-windows`         | 3.13   | none                           | Gated modules, plus drain settlement     | **built** |
 
 No matrix leg runs on Ubicloud, and none is a required context. The 3.13, 3.14
 and 3.15 legs run on `ubuntu-latest`, which is free on a public repository, on
@@ -1000,7 +1000,11 @@ Two jobs survive that look like duplicates and are not:
   gated modules skip there; run 33752095108 logged its `rust-backend` cases as
   `SKIPPED`. The two runs execute different code. Its Windows counterpart,
   `extension-tests-windows`, runs the same gated modules against the native
-  Windows boundary rather than duplicating the Linux run.
+  Windows boundary rather than duplicating the Linux run. It also runs
+  `cuprum/unittests/test_live_byte_drain_settlement_race.py` directly in the
+  separate "Exercise live byte drain settlement on Windows" step. That test
+  runs outside the Makefile’s `EXTENSION_TEST_TARGETS` list and verifies
+  settlement while the child generates the large payload on Windows.
 - **The 3.12 typecheck** runs in the `coverage` job, after the install, rather
   than in a matrix leg of its own. The coverage job runs the 3.12 suite, so a
   3.12 leg would only start a runner to repeat it. The move is safe because the
@@ -4113,16 +4117,34 @@ a shielded cleanup failure that a cancelled caller cannot receive. The record
 is best-effort: a raising logging handler can drop it, but it never replaces
 the cancellation.
 
+The drain's modules and their ownership are listed in
+[repository layout](repository-layout.md#owned-live-byte-stream-seams). The
+rules that matter when changing them: a reader's ownership token is `FREE`
+between reads, `MANUAL` across one `__anext__` queue await, and `DRAIN` for a
+whole helper call, and acquisition checks both readers before mutating either,
+so it is all-or-nothing — a refusal that left one reader claimed would strand
+it. The supervisor is explicit and not a `TaskGroup`: measured on CPython
+3.15.2, a `TaskGroup` whose child raises `CancelledError` does not cancel its
+siblings and never exits. Preserve the done callback that records a worker's
+own ending before cancelling the sibling, the rule that a sibling already
+cancelling is joined rather than cancelled again, and the shielded join that
+runs before the claims are released.
+
 Re-use policy: a new live-reader behaviour belongs in the queue or the drain
 tap, not in a second pipe reader; a new terminal state belongs in
 `StreamClosure` and must be added to the queue's publish rule and the reader's
 iteration rule together. A new handle-wide lifecycle rule belongs in
 `_OwnedCommandHandle`, and a byte-specific stop or settlement step belongs in
 `cuprum/_byte_stream/settlement.py` or in a reconcile hook, not in a second
-copy of the coordinator. The public vocabulary (`ByteChunk`, `StreamClosure`,
-`ByteStreamReader`, `RunningBytesCommand`, `LiveStreamError`) is re-exported
-from `cuprum` and `cuprum.sh`; see design section 13.11.6 for the module
-boundaries and the users' guide for the caller-visible contract.
+copy of the coordinator. A new *consumption shape* — a filter, a sink, or a
+delivery policy over both streams — belongs beside `drain()` and must reuse the
+readers and their claims rather than opening a second read path; it must also
+not settle, for the same ADR-032 reason `drain()` does not. The public
+vocabulary (`ByteChunk`, `ByteConsumer`, `StreamClosure`, `StreamClosures`,
+`ByteStreamReader`, `RunningBytesCommand`, `LiveStreamError`,
+`StreamClaimedError`) is re-exported from `cuprum` and `cuprum.sh`; see design
+section 13.11.6 for the module boundaries and the users' guide for the
+caller-visible contract.
 
 ### Live-byte test infrastructure
 
@@ -4134,6 +4156,10 @@ The live-byte suite is split by responsibility: the supervised scenarios in
 `test_live_byte_stream_platform.py`. Their shared child builder, scenario
 tuples, reader helpers, and cleanup probes live in
 `cuprum/unittests/_live_byte_stream_support.py`.
+
+For the drain unit tests, shared fixtures, behavioural stories, and child
+registration points, see the
+[live-byte test inventory](repository-layout.md#live-byte-supervised-scenario-modules).
 
 `tests/helpers/supervised_scenario.py` runs each scenario in a separate
 interpreter in a new POSIX session. At a hard deadline it kills the scenario's

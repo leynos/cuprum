@@ -185,6 +185,15 @@ The shared seams the byte path builds on are deliberately small:
   byte run's queues. `_ReconcileHooks` in
   `cuprum/_process_handle/coordinator.py` carries the byte run's before-drain
   queue release and after-drain transport release.
+- `cuprum/_byte_stream/claim.py` owns the reader ownership token and the
+  all-or-nothing drain acquisition, so a second concurrent consumer is refused
+  rather than silently splitting the stream.
+- `cuprum/_byte_stream/drain.py` owns the concurrent drain behind
+  `RunningBytesCommand.drain` and its failure classification. It reuses the
+  readers and claims and never settles.
+- `cuprum/_byte_stream/supervisor.py` owns the workers' ending record, the
+  sibling cancellation a failure causes, and the containment that keeps a
+  consumer's `SystemExit` from escaping the event loop.
 
 ## Dispatch specification harness
 
@@ -259,6 +268,20 @@ reading a failure are in the [developers' guide][event-parity-guide].
 
 ## Live-byte supervised scenario modules
 
+The unit contracts for `RunningBytesCommand.drain()` are in
+`cuprum/unittests/test_byte_stream_drain*.py`: delivery and closure, consumer
+failures, claim ownership and refusal, bounded retention, and property-based
+checks. `cuprum/unittests/test_live_byte_drain_*.py` covers public integration
+scenarios, cancellation, deadlines, and settlement races. Their shared
+byte-stream fixtures are in `cuprum/unittests/_byte_stream_drain_support.py`.
+
+Behavioural support lives in `tests/behaviour/_live_byte_drain_support.py`, the
+BDD story definitions in `tests/behaviour/_live_byte_drain_stories.py`, and the
+runner in `tests/behaviour/test_live_byte_drain_behaviour.py`. Child programs
+and drain scenario data are defined in
+`tests/helpers/live_byte_drain_scenarios.py` and registered through
+`tests/helpers/live_byte_scenarios.py`.
+
 | Module                                            | Responsibility                                                        |
 | ------------------------------------------------- | --------------------------------------------------------------------- |
 | `tests/helpers/supervised_scenario.py`            | Runs one scenario in a new session and rescues it at a hard deadline. |
@@ -266,6 +289,7 @@ reading a failure are in the [developers' guide][event-parity-guide].
 | `tests/helpers/live_byte_blocking_scenarios.py`   | Cancellation and stalled-consumer scenarios.                          |
 | `tests/helpers/live_byte_failure_scenarios.py`    | Held-handle failure scenarios.                                        |
 | `tests/helpers/live_byte_descendant_scenarios.py` | POSIX descendant containment scenarios.                               |
+| `tests/helpers/live_byte_drain_scenarios.py`      | Concurrent live-byte drain stories and shared child programs.         |
 | `tests/helpers/live_byte_orphan_scenario.py`      | Windows orphan-pipe rescue regression.                                |
 | `tests/helpers/live_byte_support.py`              | Shared probes the scenario modules use.                               |
 

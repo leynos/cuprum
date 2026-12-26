@@ -89,6 +89,21 @@ _Applications upgrading from 0.2.0-beta3 should follow
   the `cuprum.lifecycle` log record rather than being raised
   ([#832](https://github.com/leynos/cuprum/issues/832)).
 
+- **A concurrent drain of both live byte streams:**
+  `RunningBytesCommand.drain(stdout=..., stderr=...)` consumes `handle.stdout`
+  and `handle.stderr` concurrently and returns a `StreamClosures` pair with
+  each stream's actual terminal closure. Reading one reader to end-of-stream
+  before the other can deadlock if the child blocks writing the unread stream
+  before closing the first. `drain()` removes that ordering hazard. Both
+  consumers are optional asynchronous callables over `ByteChunk`. Omitting one
+  discards that stream without affecting capture or echo. The helper reuses the
+  existing readers, queues, and settlement machinery, does not close stdin,
+  signal the child, or settle the run, and leaves the byte result to `wait()`.
+  Concurrent use of one reader is refused with the new `StreamClaimedError`,
+  and a consumer that ends cancelled is reported as `ConsumerCancelledError`
+  with the cancellation chained
+  ([#830](https://github.com/leynos/cuprum/issues/830)).
+
 <!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 
@@ -180,6 +195,16 @@ _Applications upgrading from 0.2.0-beta3 should follow
   backup removal is best-effort, so a backup whose removal fails may remain on
   disk. A refresh also keeps a destination's original permission bits
   ([#785](https://github.com/leynos/cuprum/issues/785)).
+
+- **The live-byte guide no longer shows a hang:** the `start_bytes()` recipe
+  read `handle.stdout` to end-of-stream and only then read `handle.stderr`,
+  which can hang if the child blocks writing stderr before it can write or
+  close stdout. The example now uses `drain()`, and the section explains the
+  backpressure mechanism, when to choose `run_bytes()`, settlement, or
+  `drain()`, how to check closures, and the single-budget deadline recipe. A
+  fail-closed bounded-capture example, and a section on why the independent
+  readers remain, accompany it
+  ([#830](https://github.com/leynos/cuprum/issues/830)).
 
 - **A configured timeout is one budget from the spawn onwards, not one per
   wait:** the exit wait used to start a fresh relative `timeout` after the
