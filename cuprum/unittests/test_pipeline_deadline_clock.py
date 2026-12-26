@@ -80,6 +80,7 @@ def _config(timeout: float | None) -> _PipelineRunConfig:
 async def _collect_completed_output(
     config: _PipelineRunConfig,
     observations: tuple[_StageObservation, ...],
+    starts: tuple[float, ...] = (),
 ) -> _CapturedDrain | None:
     """Collect one completed consumer through the real collection boundary."""
     consumer = asyncio.create_task(asyncio.sleep(0, result=captured("kept")))
@@ -89,7 +90,8 @@ async def _collect_completed_output(
         stderr_tasks=[],
         stdout_task=consumer,
         relay_diagnostics_by_stage=(),
-        stages=_StageWaitContext((), observations=observations),
+        stages=_StageWaitContext(starts, observations=observations),
+        presentation_started_at=starts[0] if starts else None,
     )
     result = await _pipeline_collect._collect_pipeline_inputs(
         typ.cast("tuple[SafeCmd, ...]", ()),
@@ -143,3 +145,18 @@ def test_collection_uses_the_observation_clock_for_every_deadline_read(
     assert waits == expected, (
         f"both waits must debit the same injected clock: {waits!r} != {expected!r}"
     )
+
+
+def test_bounded_collection_charges_opening_and_spawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three seconds of preparation leave seven seconds for stage completion."""
+    waits: list[float | None] = []
+    _patch_wait_recorders(monkeypatch, waits)
+    config = _config(10.0)
+    readings = iter([103.0, 108.0])
+    observation = typ.cast(
+        "_StageObservation", types.SimpleNamespace(monotonic_clock=readings.__next__)
+    )
+    asyncio.run(_collect_completed_output(config, (observation,), (100.0,)))
+    assert waits == [7.0, 2.0], "collection must not restart the execution clock"

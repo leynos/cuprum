@@ -17,6 +17,7 @@ this machine covers the settlement decisions taken around them.
 from __future__ import annotations
 
 import asyncio
+import io
 import typing as typ
 
 from hypothesis import settings
@@ -30,6 +31,8 @@ from hypothesis.stateful import (
 )
 
 from cuprum import CommandResult, Program, sh
+from cuprum._bounded_delivery import BoundedDelivery
+from cuprum._bounded_opening import _prepare_presentation
 from cuprum._execution_tracking import _ExecutionTracking
 from cuprum._line_stream_finalization import (
     _LineIterationState,
@@ -38,7 +41,7 @@ from cuprum._line_stream_finalization import (
 from cuprum._pipeline_types import _ExecutionHooks
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.events import TerminalOutcome
-from cuprum.sinks import SessionStart
+from cuprum.sinks import SessionOutcome, SessionStart
 from cuprum.unittests._line_stream_settlement_support import (
     _Case,
     _OrderedSession,
@@ -249,15 +252,44 @@ class _SettlementMachine(RuleBasedStateMachine):
         case.bracket = _SinkBracket.open(
             adapter,
             SessionStart(label="settlement", argv=("settlement",)),
-            delivery_grace_s=0.05,
-            bounded_delivery=bounded,
+            stderr=io.StringIO(),
+            delivery=BoundedDelivery(128, 0.05) if bounded else None,
         )
         if started:
-            case.worker = _RecordingWorker(case.order) if bounded else None
+            if bounded:
+                opening = case.bracket.opening
+                case.worker = _RecordingWorker(
+                    case.order,
+                    (lambda: True)
+                    if opening is None
+                    else opening.bind_destinations({}),
+                )
+                case.bracket.attach_worker(case.worker)
+                asyncio.run(_prepare_presentation(case.bracket, None, 0.0, lambda: 0.0))
+                case.worker.start()
             case.execution = _StubExecution(
                 _StubObservation(),
                 case.worker,
             )
+
+    def teardown(self) -> None:
+        """Retire the real worker even if a generated invariant fails."""
+        case = self._case
+        if case.bracket is not None:
+            case.bracket.close(
+                outcome=SessionOutcome(outcome=TerminalOutcome.CANCELLED)
+            )
+        if case.worker is not None:
+            case.worker.close(0.0)
+            self._await_exit()
+        super().teardown()
+
+    def _await_exit(self) -> None:
+        """Observe eventual finalization separately from the public grace."""
+        if self._case.worker is not None:
+            thread = self._case.worker.require_thread()
+            thread.join(2)
+            assert not thread.is_alive(), "the generated owner must retire"
 
     def _build_sink(self, mode: _SinkMode) -> RecordingSink | None:
         """Build the adapter the generated sink mode names."""
@@ -311,6 +343,7 @@ class _SettlementMachine(RuleBasedStateMachine):
                 )
             )
         )
+        self._await_exit()
         case.settled = True
         case.result = child_result
         case.failure = occurrence

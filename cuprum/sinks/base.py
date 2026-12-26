@@ -29,6 +29,7 @@ An adapter is inactive for a run when it returns ``None`` from
 from __future__ import annotations
 
 import dataclasses as dc
+import inspect
 import typing as typ
 
 from cuprum.events import TerminalOutcome
@@ -86,8 +87,8 @@ class OutputSession(typ.Protocol):
     Implementations keep their framing state here and remain safe for the
     serialized single-writer use the execution layer guarantees. Without
     bounded delivery, child-output and control writes run from the run task.
-    With bounded delivery, child-output writes run on its worker and session
-    close runs on a daemon finalizer; a shared per-run lock keeps them ordered.
+    With bounded delivery, opening, child-output writes and session
+    close run on the original daemon worker, which keeps them ordered.
 
     An adapter emits its opening framing as the session is constructed, so it
     is already written when :meth:`OutputSink.open_session` returns; the
@@ -97,6 +98,11 @@ class OutputSession(typ.Protocol):
     shared lifecycle leaves echoed output on the caller's original destinations
     while the session still handles its terminal annotation. Sessions without
     this hint continue to route echoed output through :attr:`log`.
+
+    A session deferring work beyond close may expose ``wait_settled()``.
+    The bounded worker calls it after close and retains its permit until it
+    returns. Sessions without this optional method settle on close. Inline
+    callers never wait for deferred publication.
 
     A session that redirects echo must flush :attr:`log` after writing each
     framing block, both when it opens and when it closes. Echo detects a
@@ -176,3 +182,46 @@ __all__ = [
     "SessionStart",
     "TerminalOutcome",
 ]
+
+
+class _StderrSink:
+    """Opt an adapter and its subclasses into bounded stderr routing."""
+
+    __slots__ = ()
+    destination: typ.IO[str] | None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _RoutedStart(SessionStart):
+    """Keep a run's destination out of shared adapter state and display text."""
+
+    destination: typ.IO[str] = dc.field(repr=False, compare=False)
+    dynamic: bool = dc.field(repr=False, compare=False)
+
+
+def _resolve_pinned_destination(start: _RoutedStart, sink: _StderrSink) -> typ.IO[str]:
+    """Resolve subclass descriptors only on the admitted owner."""
+    if start.dynamic:
+        value = sink.destination
+        if value is not None:
+            return value
+    return start.destination
+
+
+def _pin_session_start(
+    sink: OutputSink, start: SessionStart, stderr: typ.IO[str]
+) -> SessionStart:
+    """Snapshot a plain adapter field without entering user code on the loop."""
+    if not issubclass(type(sink), _StderrSink):
+        return start
+    destination = inspect.getattr_static(sink, "destination", None)
+    descriptor = inspect.getattr_static(type(sink), "destination", None)
+    # Static lookup returns the class descriptor only when an instance
+    # value does not shadow it. Never bind its __get__ on the run loop.
+    dynamic = (
+        destination is descriptor
+        and inspect.getattr_static(type(descriptor), "__get__", None) is not None
+    )
+    if destination is None or dynamic:
+        destination = stderr
+    return _RoutedStart(start.label, start.argv, destination, dynamic)

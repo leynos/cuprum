@@ -16,6 +16,8 @@ from __future__ import annotations
 import codecs
 import dataclasses as dc
 
+from cuprum._delivery_counters import _saturating_add
+
 _TRUNCATION_MARKER_TEMPLATE = "… [truncated {dropped} bytes]"
 _ASCII_TRUNCATION_MARKER_TEMPLATE = "... [truncated {dropped} bytes]"
 _STATEFUL_BOUNDED_ECHO_ENCODINGS = frozenset({"hz", "utf_7", "utf_8_sig"})
@@ -136,7 +138,7 @@ class _EchoLineLimiter:
 
     def bound_line(self, segment: bytes) -> None:
         """Account for source bytes while retaining only the bounded prefix."""
-        self._source_line_bytes += len(segment)
+        self._source_line_bytes = _saturating_add(self._source_line_bytes, len(segment))
         remaining = self.max_line_bytes - len(self._line)
         if remaining > 0:
             self._line.extend(segment[:remaining])
@@ -171,7 +173,7 @@ class _EchoLineLimiter:
             return _FinishedEchoLine(
                 line + finalization.ending,
                 0,
-                source_line_bytes + len(ending),
+                _saturating_add(source_line_bytes, len(ending)),
             )
         settings = _EchoEncoding(encoding, errors, is_text_sink)
 
@@ -180,8 +182,9 @@ class _EchoLineLimiter:
             finalization=finalization,
             settings=settings,
         )
+        # The retained prefix cannot exceed the source line, so loss is non-negative.
         dropped = finalization.source_bytes - len(retained)
-        dropped += finalization.omitted_ending_bytes
+        dropped = _saturating_add(dropped, finalization.omitted_ending_bytes)
         marker = truncation_marker(
             dropped,
             encoding=settings.encoding,
@@ -197,7 +200,7 @@ class _EchoLineLimiter:
         return _FinishedEchoLine(
             encoded + marker + finalization.ending,
             dropped,
-            source_line_bytes + len(ending),
+            _saturating_add(source_line_bytes, len(ending)),
         )
 
     def _bounded_prefix(
@@ -208,7 +211,9 @@ class _EchoLineLimiter:
         settings: _EchoEncoding,
     ) -> tuple[bytes, bytes]:
         """Find a marker-consistent source prefix and its echoed bytes."""
-        dropped = finalization.source_bytes + finalization.omitted_ending_bytes
+        dropped = _saturating_add(
+            finalization.source_bytes, finalization.omitted_ending_bytes
+        )
         for _ in range(16):
             marker = truncation_marker(
                 dropped,
@@ -225,7 +230,9 @@ class _EchoLineLimiter:
                 settings=settings,
             )
             updated_dropped = finalization.source_bytes - len(retained)
-            updated_dropped += finalization.omitted_ending_bytes
+            updated_dropped = _saturating_add(
+                updated_dropped, finalization.omitted_ending_bytes
+            )
             if updated_dropped == dropped:
                 return retained, encoded
             dropped = updated_dropped

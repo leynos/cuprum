@@ -133,6 +133,78 @@ _Table 1: Major repository paths and their ownership boundaries._
 
 _Table 2: modules that implement the owned running-command handles._
 
+## Bounded delivery modules
+
+The command and pipeline configuration modules select the destinations for
+[`_bounded_delivery.py`](../cuprum/_bounded_delivery.py), which owns the shared
+queue and its worker. [`_sink_lifecycle.py`](../cuprum/_sink_lifecycle.py) owns
+the session and coordinates closing.
+[`_delivery_lifecycle.py`](../cuprum/_delivery_lifecycle.py) publishes
+categorical outcomes back to the run.
+
+`cuprum/_sink_lifecycle.py` defines `_SinkBracket`, which transfers one run's
+session to its closer at most once. `_command_session_start` frames a single
+command. `_outcome_for_result` and `_outcome_for_error` select the terminal
+`SessionOutcome`. For pipelines, `_pipeline_result_outcome` in
+`cuprum/_pipeline_sink.py` reports the first failing stage's exit code.
+
+`cuprum/_sink_session_operations.py` defines the inline opener
+`_open_sink_session` and the shared closer `_close_sink_session`. Bounded runs
+instead open on the admitted worker and use `_ScheduledClose` to finalize an
+adopted session on that same worker.
+
+The run factory injects the bracket's writer lock into
+[`_delivery_writer.py`](../cuprum/_delivery_writer.py). Only the admitted
+worker runs its FIFO loop. The condition guards admission and abandonment, and
+the writer releases it before calling application code. Session adoption
+transfers resolved routes and finalization together after opening.
+
+The [delivery design](cuprum-design.md#74-tee-and-output-observation) maps to
+these modules.
+
+- [`_delivery_admission.py`](../cuprum/_delivery_admission.py) reserves the
+  interpreter-wide pool of 16 permits shared across runs and event loops. It
+  rolls back confirmed pre-launch failures and reclaims permits for started
+  workers only after observing exit.
+- [`_delivery_bootstrap.py`](../cuprum/_delivery_bootstrap.py) recovers only a
+  proven pre-launch interruption of CPython's `Thread.start`. It removes only
+  the matching entry from `threading._limbo` under the registry lock
+  `threading._active_limbo_lock`. On other interpreters, or with an unknown
+  private layout, admission retains ambiguous launches until confirmed exit.
+- [`_delivery_settlement.py`](../cuprum/_delivery_settlement.py) carries one
+  absolute drain and finalization allowance.
+- [`_delivery_counters.py`](../cuprum/_delivery_counters.py) implements
+  saturating diagnostic counters.
+- [`_delivery_factory.py`](../cuprum/_delivery_factory.py) composes the
+  resolved routes and worker callbacks.
+- [`_delivery_options.py`](../cuprum/_delivery_options.py) validates the
+  bounded default and explicit inline compatibility choice.
+- [`_delivery_payload.py`](../cuprum/_delivery_payload.py) carries source-byte
+  metadata and worker-only decoder fallback.
+- [`_delivery_queue.py`](../cuprum/_delivery_queue.py) owns atomic FIFO
+  admission, byte accounting and discard.
+- [`_delivery_standard.py`](../cuprum/_delivery_standard.py) writes directly
+  to supported standard descriptors to keep shutdown buffer locks free.
+- [`_delivery_report.py`](../cuprum/_delivery_report.py) freezes loss and error
+  diagnostics and emits categorical warnings on the retiring worker.
+- [`_sink_session_operations.py`](../cuprum/_sink_session_operations.py) calls
+  the adapter and waits for deferred publication on the original worker.
+- [`sinks/_github_actions_lease_state.py`][lease-state]
+  tracks annotation writes through their final settlement.
+- [`_bounded_opening.py`](../cuprum/_bounded_opening.py) snapshots destinations
+  and coordinates pre-spawn opening and late session retirement.
+  [`_delivery_startup.py`](../cuprum/_delivery_startup.py) lets the run claim a
+  timely result or the worker retire a late session.
+- [`_delivery_drain.py`](../cuprum/_delivery_drain.py) waits for the admitted
+  worker's completion without occupying the default executor.
+
+[lease-state]: ../cuprum/sinks/_github_actions_lease_state.py
+
+The [developers guide](developers-guide.md#delivery-verification-tools)
+explains the measurement and model commands. The
+[delivery model guide](../verification/delivery/README.md) records the model
+scope and correspondence.
+
 ## Owned-handle lifetime-budget recipe modules
 
 The published recipe and the cases that prove it are split by responsibility:

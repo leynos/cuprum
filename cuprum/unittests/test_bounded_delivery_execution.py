@@ -28,6 +28,8 @@ from tests.helpers.catalogue import python_catalogue
 from tests.helpers.timeouts import started_pids, wait_for_process_death
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum.echo_events import EchoEvent
     from cuprum.events import ExecEvent
@@ -197,9 +199,14 @@ def test_failed_execution_bundle_build_closes_delivery_worker(
     def record_worker_creation(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
+        *,
+        resources: bounded_delivery._DeliveryResources,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record worker ownership while preserving its real thread lifecycle."""
-        worker = original_worker(destinations, max_queued_bytes)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         created_workers.append(worker)
         return worker
 
@@ -232,9 +239,10 @@ def test_failed_execution_bundle_build_closes_delivery_worker(
 
     assert exc_info.value is run_error
     assert len(created_workers) == 1
-    assert created_workers[0]._closing
-    created_workers[0]._thread.join(timeout=1.0)
-    assert not created_workers[0]._thread.is_alive()
+    assert created_workers[0].take_close_result() is not None, "setup must settle"
+    assert not created_workers[0].has_worker, (
+        "failed preparation must not start a worker"
+    )
     assert not scenario.sink.started.is_set()
 
 
@@ -250,9 +258,14 @@ def test_failed_pipeline_config_build_closes_delivery_worker_and_sink(
     def record_worker_creation(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
+        *,
+        resources: bounded_delivery._DeliveryResources,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Record the pipeline worker while retaining its real lifecycle."""
-        worker = original_worker(destinations, max_queued_bytes)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         created_workers.append(worker)
         return worker
 
@@ -282,12 +295,11 @@ def test_failed_pipeline_config_build_closes_delivery_worker_and_sink(
 
     assert exc_info.value is run_error
     assert len(created_workers) == 1
-    assert created_workers[0]._closing
-    created_workers[0]._thread.join(timeout=1.0)
-    assert not created_workers[0]._thread.is_alive()
-    assert sink.last_session.closed_event.wait(timeout=1.0)
-    assert sink.last_session.closed == 1
-    assert sink.recorded_outcome.outcome is TerminalOutcome.ERROR
+    assert created_workers[0].take_close_result() is not None, "setup must settle"
+    assert not created_workers[0].has_worker, (
+        "failed preparation must not start a worker"
+    )
+    assert sink.opened == 0, "failed preparation must not open the sink"
 
 
 def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:
@@ -303,7 +315,7 @@ def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:
             destinations={EchoStream.STDOUT: sink, EchoStream.STDERR: sink},
             max_queued_bytes=64,
         )
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _DeliveryPayload(value="blocked", source_bytes=7),
             flush=True,
@@ -313,7 +325,8 @@ def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:
         result = worker.close(grace=0.01)
         if not result.undelivered_bytes:
             raise RuntimeError("close must report the blocked write")
-        if not worker._thread.daemon or not worker._thread.is_alive():
+        thread = worker.require_thread()
+        if not thread.daemon or not thread.is_alive():
             raise RuntimeError("the blocked writer must remain an abandoned daemon")
         """
     )
@@ -325,4 +338,57 @@ def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:
         timeout=5.0,
     )
 
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_default_run_sync_returns_while_the_destination_is_stuck() -> None:
+    """Bound the entire public call, loop shutdown and process exit externally."""
+    script = textwrap.dedent(
+        """
+        from cuprum import ExecutionContext, RunOutputOptions
+        from cuprum.echo_events import EchoErrorCategory
+        from cuprum.unittests._sink_test_support import BlockedSink
+        from tests.helpers.catalogue import python_builder
+
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import threading
+
+        sink = BlockedSink(wait_timeout_s=30)
+        directory = TemporaryDirectory()
+        marker = Path(directory.name) / "entered"
+
+        def signal_entry():
+            if sink.started.wait(5):
+                marker.touch()
+
+        threading.Thread(target=signal_entry, daemon=True).start()
+        child = (
+            "from pathlib import Path; import sys, time; "
+            "print('retained', flush=True)\\n"
+            "while not Path(sys.argv[1]).exists(): time.sleep(0.01)"
+        )
+        command = python_builder()("-c", child, str(marker))
+        result = command.run_sync(
+            timeout=2,
+            output=RunOutputOptions(echo_stdout=True),
+            context=ExecutionContext(stdout_sink=sink),
+        )
+        directory.cleanup()
+        if not sink.started.is_set() or sink.finished.is_set():
+            raise RuntimeError("run_sync must return with write still in flight")
+        if result.stdout != "retained\\n":
+            raise RuntimeError("capture must survive abandonment")
+        if not any(item.error_category is EchoErrorCategory.UNDELIVERED
+                   for item in result.relay_fallbacks):
+            raise RuntimeError("the outstanding write must be reported")
+        """
+    )
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - outer watchdog for a stuck sink.
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=8,
+    )
     assert completed.returncode == 0, completed.stderr

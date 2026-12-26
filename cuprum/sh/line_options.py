@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import dataclasses as dc
 import functools
+import sys
 import typing as typ
 
 from cuprum._bounded_encoding import _reject_unsupported_bounded_captures
@@ -250,8 +251,8 @@ def _line_iteration_sink_opener(
         tracking.sink_bracket.open_session(
             output.sink,
             _command_session_start(cmd),
-            bounded_delivery=delivery is not None,
-            delivery_grace_s=None if delivery is None else delivery.drain_grace_s,
+            stderr=sys.stderr,
+            delivery=delivery,
         )
 
     return open_sink

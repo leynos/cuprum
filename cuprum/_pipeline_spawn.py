@@ -76,6 +76,7 @@ def _build_spawn_observations(
 class _SpawnedPipelineStages:
     """Resources accumulated while spawning pipeline stages."""
 
+    presentation_started_at: float | None = None
     processes: list[asyncio.subprocess.Process] = dc.field(default_factory=list)
     stderr_tasks: list[_StreamConsumerTask | None] = dc.field(default_factory=list)
     stdout_task: _StreamConsumerTask | None = None
@@ -109,6 +110,7 @@ class _SpawnedPipelineStages:
             per-stage ownership flags, and the wait context for the run.
         """
         return _PipelineSpawnResult(
+            presentation_started_at=self.presentation_started_at,
             processes=self.processes,
             stderr_tasks=self.stderr_tasks,
             stdout_task=self.stdout_task,
@@ -149,8 +151,9 @@ async def _spawn_pipeline_stages(
         # stamps subtract this reference from that same callable: a reference
         # taken from a different clock would make each stamp a difference
         # between two clocks rather than an elapsed time.
-        resources.started_at.append(observation.monotonic_clock())
-        resources.wall_clock_started_at.append(observation.wall_clock())
+        if idx or resources.presentation_started_at is None:
+            resources.started_at.append(observation.monotonic_clock())
+            resources.wall_clock_started_at.append(observation.wall_clock())
         stream_fds = _get_stage_stream_fds(
             idx,
             last_idx,
@@ -265,7 +268,19 @@ async def _spawn_pipeline_processes(
     if observations is None:
         observations = _build_spawn_observations(parts, config)
 
+    from cuprum._bounded_opening import _prepare_pipeline_presentation
+
     resources = _SpawnedPipelineStages()
+    if config.sink_bracket.delivery is not None:
+        started_at, wall_start = await _prepare_pipeline_presentation(
+            parts, config, observations[0]
+        )
+        resources.presentation_started_at = started_at
+        resources.started_at.append(started_at)
+        resources.wall_clock_started_at.append(wall_start)
+        # Opening supplies the framed routes used by both derived stream configs.
+        if config.sink_bracket.session is not None:
+            config = dc.replace(config)
     try:
         await _spawn_pipeline_stages(resources, observations, config)
     except BaseException as spawn_error:

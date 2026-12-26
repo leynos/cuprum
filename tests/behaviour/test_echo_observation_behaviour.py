@@ -1,4 +1,9 @@
-"""Public-boundary coverage for stream-echo observation hooks."""
+"""Public-boundary coverage for stream-echo observation hooks.
+
+Run a catalogue command with multiple echo observers. Inject a coroutine
+disposal failure and check that later observers still receive events and
+the destination still receives the echoed output.
+"""
 
 from __future__ import annotations
 
@@ -44,7 +49,7 @@ def test_coroutine_disposal_failure_preserves_echoing_and_later_hooks(
             "-c",
             f"import sys; sys.stdout.write({payload!r})",
         ).run_sync(
-            output=RunOutputOptions(capture=True, echo=True),
+            output=RunOutputOptions(capture=True, echo=True, delivery=None),
             context=ExecutionContext(
                 stdout_sink=sink,
                 stderr_sink=io.StringIO(),

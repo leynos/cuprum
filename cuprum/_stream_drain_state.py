@@ -5,9 +5,10 @@ the collector for categorical echo-failure and delivery-loss records that
 becomes ``CommandResult.relay_fallbacks``, the guard that stops further echo
 writes after the first handled synchronous sink failure, and the cursor
 recording whether a mirrored sink is mid-line for the idle heartbeat. Bounded
-delivery may append multiple saturation records while leaving echo enabled;
-worker shutdown may append deferred delivery failures and loss. The
-``cuprum._streams`` module re-exports these names.
+delivery coalesces repeated loss records by stream and category while keeping
+saturating internal occurrence and byte counters. Worker shutdown may append
+deferred delivery failures and loss. The ``cuprum._streams`` module re-exports
+these names.
 """
 
 from __future__ import annotations
@@ -15,8 +16,10 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from cuprum._delivery_counters import _saturating_add
+
 if typ.TYPE_CHECKING:
-    from cuprum.echo_events import RelayFallback
+    from cuprum.echo_events import EchoErrorCategory, EchoStream, RelayFallback
 
 
 @dc.dataclass(slots=True)
@@ -24,12 +27,39 @@ class _RelayDiagnostics:
     """Per-drain collector for categorical echo and delivery diagnostics.
 
     One collector belongs to one command stream. A synchronous handled sink
-    failure disables that drain, while bounded queue saturation can append one
-    record per rejected chunk and worker close can append deferred records.
+    failure disables that drain. Bounded presentation records one result entry
+    per stream/category pair and counts repeated losses separately. The
+    dropped-byte totals are internal diagnostics read only by saturation tests.
     """
 
     fallbacks: list[RelayFallback] = dc.field(default_factory=list)
+    _coalesced_counts: dict[tuple[EchoStream, EchoErrorCategory], int] = dc.field(
+        default_factory=dict,
+        repr=False,
+    )
+    _coalesced_dropped_bytes: dict[tuple[EchoStream, EchoErrorCategory], int] = (
+        dc.field(default_factory=dict, repr=False)
+    )
     is_settled: bool = False
+
+    def record(
+        self,
+        fallback: RelayFallback,
+        *,
+        dropped_bytes: int = 0,
+    ) -> None:
+        """Retain one bounded delivery record per stream and category."""
+        key = (fallback.stream, fallback.error_category)
+        previous_count = self._coalesced_counts.get(key, 0)
+        if previous_count == 0:
+            self.fallbacks.append(fallback)
+        self._coalesced_counts[key] = _saturating_add(previous_count, 1)
+        if dropped_bytes:
+            previous_bytes = self._coalesced_dropped_bytes.get(key, 0)
+            self._coalesced_dropped_bytes[key] = _saturating_add(
+                previous_bytes,
+                dropped_bytes,
+            )
 
     def settle(self) -> None:
         """Publish the collected records for the owning command's result.

@@ -14,10 +14,12 @@ from hypothesis import strategies as st
 
 import cuprum
 from cuprum._bounded_delivery import (
-    _DeliveryItem,
     _DeliveryPayload,
+    _DeliveryResources,
     _DeliveryWorker,
 )
+from cuprum._delivery_admission import _WorkerPool
+from cuprum._delivery_writer import _DeliveryWriter
 from cuprum._stream_drain_state import _RelayDiagnostics
 from cuprum.echo_events import EchoStream
 from cuprum.sh import BoundedDelivery, RunOutputOptions
@@ -30,10 +32,12 @@ def _delivery_worker(
     max_queued_bytes: int = 4,
 ) -> _DeliveryWorker:
     """Create a worker whose two streams share the same test destination."""
-    return _DeliveryWorker(
+    worker = _DeliveryWorker(
         destinations={EchoStream.STDOUT: sink, EchoStream.STDERR: sink},
         max_queued_bytes=max_queued_bytes,
     )
+    worker.start()
+    return worker
 
 
 def _payload(value: str, source_bytes: int) -> _DeliveryPayload:
@@ -75,29 +79,29 @@ def test_worker_bounds_queued_source_bytes_and_keeps_one_shared_fifo() -> None:
     worker = _delivery_worker(sink)
     try:
         assert (
-            worker.enqueue(
+            worker.admit_and_enqueue(
                 EchoStream.STDOUT,
                 _payload("first", 2),
                 flush=True,
-            )
+            ).lost_bytes
             == 0
         )
         assert sink.started.wait(timeout=1)
         assert (
-            worker.enqueue(
+            worker.admit_and_enqueue(
                 EchoStream.STDERR,
                 _payload("éé", 2),
                 flush=True,
-            )
+            ).lost_bytes
             == 0
         )
         assert worker.queued_bytes == 2
         assert (
-            worker.enqueue(
+            worker.admit_and_enqueue(
                 EchoStream.STDOUT,
                 _payload("drop", 3),
                 flush=True,
-            )
+            ).lost_bytes
             == 3
         )
         assert worker.queued_bytes == 2
@@ -129,15 +133,20 @@ def test_generated_enqueue_sequences_preserve_the_queue_byte_bound(
     accepted: list[str] = []
     accepted_bytes = 0
     try:
-        assert worker.enqueue(EchoStream.STDOUT, _payload("active", 1), flush=True) == 0
+        assert (
+            worker.admit_and_enqueue(
+                EchoStream.STDOUT, _payload("active", 1), flush=True
+            ).lost_bytes
+            == 0
+        )
         assert sink.started.wait(timeout=1)
         for index, (stream, source_bytes) in enumerate(chunks):
             value = chr(ord("a") + index % 26) * source_bytes
-            dropped_bytes = worker.enqueue(
+            dropped_bytes = worker.admit_and_enqueue(
                 stream,
                 _payload(value, source_bytes),
                 flush=True,
-            )
+            ).lost_bytes
             if dropped_bytes == 0:
                 accepted.append(value)
                 accepted_bytes += source_bytes
@@ -162,22 +171,22 @@ def test_worker_disables_after_write_or_flush_failure(failure_site: str) -> None
     stdout_diagnostics = _RelayDiagnostics()
     stderr_diagnostics = _RelayDiagnostics()
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _payload("one", 1),
             flush=True,
             diagnostics=stdout_diagnostics,
-        )
+        ).lost_bytes
         == 0
     )
     assert sink.ready.wait(timeout=1)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDERR,
             _payload("two", 2),
             flush=True,
             diagnostics=stderr_diagnostics,
-        )
+        ).lost_bytes
         == 0
     )
     sink.release.set()
@@ -212,20 +221,20 @@ def test_worker_contains_base_exception_and_accounts_queued_output() -> None:
 
     worker = _delivery_worker(_AbortingSink())
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _payload("active", 2),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
     assert ready.wait(timeout=1)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDERR,
             _payload("queued", 3),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
     release.set()
@@ -241,14 +250,22 @@ def test_worker_contains_base_exception_and_accounts_queued_output() -> None:
 
 def test_close_accounts_for_active_item_left_by_a_stopped_worker() -> None:
     """Close repairs accounting if a worker exits with an active item set."""
-    worker = _delivery_worker(io.StringIO())
-    with worker._condition:
-        worker._active_item = _DeliveryItem(
-            stream=EchoStream.STDOUT,
-            payload=_payload("stuck", 2),
-            flush=True,
-            diagnostics=None,
-        )
+
+    class InterruptedWriter(_DeliveryWriter):
+        """Stop after the real dequeue transfers the charge to the writer."""
+
+        def take_next(self) -> None:
+            """Leave the active item unconfirmed at exit."""
+            super().take_next()
+
+    worker = _DeliveryWorker(
+        {EchoStream.STDOUT: io.StringIO()},
+        4,
+        resources=_DeliveryResources(_WorkerPool(1), writer=InterruptedWriter),
+    )
+    worker.admit_and_enqueue(EchoStream.STDOUT, _payload("stuck", 2), flush=True)
+    worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), "the worker must exit before close"
     result = worker.close(grace=1)
 
     assert tuple(
@@ -262,20 +279,20 @@ def test_close_abandons_a_blocked_daemon_after_the_drain_grace() -> None:
     sink = BlockedSink()
     worker = _delivery_worker(sink)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDOUT,
             _payload("active", 2),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
     assert sink.started.wait(timeout=1)
     assert (
-        worker.enqueue(
+        worker.admit_and_enqueue(
             EchoStream.STDERR,
             _payload("queued", 3),
             flush=True,
-        )
+        ).lost_bytes
         == 0
     )
 
@@ -284,15 +301,15 @@ def test_close_abandons_a_blocked_daemon_after_the_drain_grace() -> None:
     elapsed = time.monotonic() - started_at
 
     assert elapsed < 0.5
-    assert worker._thread.daemon is True
-    assert worker._thread.name == "cuprum-output-delivery"
-    assert worker._thread.is_alive()
+    assert worker.require_thread().daemon is True
+    assert worker.require_thread().name == "cuprum-output-delivery"
+    assert worker.require_thread().is_alive()
     assert tuple(
         (item.stream, item.byte_count) for item in result.undelivered_bytes
     ) == ((EchoStream.STDOUT, 2), (EchoStream.STDERR, 3))
     sink.release.set()
-    worker._thread.join(timeout=1)
-    assert not worker._thread.is_alive()
+    worker.require_thread().join(timeout=1)
+    assert not worker.require_thread().is_alive()
 
 
 def test_bounded_delivery_is_keyword_only_and_exported_from_both_packages() -> None:
@@ -314,6 +331,7 @@ def test_bounded_delivery_is_keyword_only_and_exported_from_both_packages() -> N
         ("4", None, TypeError),
         (4, "0.1", TypeError),
         (4, -0.1, ValueError),
+        (4, 1e300, ValueError),
         (4, math.inf, ValueError),
         (4, math.nan, ValueError),
     ],

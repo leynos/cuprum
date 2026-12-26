@@ -1520,8 +1520,11 @@ teardown, while any `EchoEvent` emitted synchronously before the transition is
 still available through `observe_echo`. Observer failures remain isolated from
 capture and fallback collection.
 
-For screen readers: The following flowchart shows how one drain handles a
-broken-pipe echo failure. An echo is issued as a write or a flush; when that
+The broken-pipe diagrams below describe explicit inline delivery
+(`delivery=None`). Default worker failures disable presentation for the run.
+
+For screen readers: The following flowchart shows how one inline drain handles
+a broken-pipe echo failure. An echo is issued as a write or a flush; when that
 call does not raise `BrokenPipeError`, the drain simply continues. When it
 does, the configured `BrokenPipePolicy` decides. Under the default
 `BrokenPipePolicy.STRICT` the error propagates to the caller unchanged and no
@@ -1774,13 +1777,167 @@ Output hooks may be invoked on each line or chunk. Care must be taken to:
   service);
 - handle partial lines correctly.
 
-Opt-in bounded delivery moves sink writes and flushes to one run-owned daemon
+Default bounded delivery moves sink writes and flushes to one run-owned daemon
 worker with a byte-bounded queue shared by stdout and stderr. Saturated chunks
 are dropped from presentation and reported; capture remains complete. The
 worker has a bounded shutdown drain and reports output left queued or in flight
 as undelivered if it must be abandoned. See
-[ADR-025](adrs/adr-0025-bounded-output-delivery.md) for the delivery,
-ownership, and failure contract.
+[ADR-040](adrs/adr-0040-default-bounded-presentation-delivery.md) for the
+delivery, ownership, and failure contract.
+
+Bounded brackets defer opening during synchronous preparation. The spawn
+boundary samples the existing execution clock and awaits `_DeliveryStartup` on
+the original worker before creating a child. A handshake decides whether the
+caller claims the result or the worker retires it. Routing properties are
+resolved on the worker, with partial setup closed there on failure. The GitHub
+Actions adapter snapshots its default destination before dispatch. Inline
+brackets retain immediate opening. Without a sink, a configured mirror admits
+its worker on the first nonempty presentation payload.
+
+For a declared binary descriptor, only the worker resolves the actual view. If
+it returns `None`, the worker uses a text decoder specific to that drain. It
+limits pending input to one read and reports a delivery failure on overflow. An
+empty stream needs no worker to flush this decoder. The first accepted data
+item reserves one additional zero-byte EOF record per descriptor-backed drain.
+Only that drain can consume the reservation, once, in FIFO order. This permits
+decoder completion even with all ordinary data slots occupied.
+
+Call `EchoMetricsHook.sample_delivery()` from a metrics scrape to update
+optional gauges. `cuprum_delivery_workers` counts live reservations with
+`state="reserved"`, including starts, and abandoned drain owners still alive
+with `state="stranded"`. The latter is a subset. A stalled close after a
+successful drain counts only as reserved. The bracket records a claimed opening
+under the worker's queue condition, including when a sink declines the session.
+The startup callback can still be returning at zero-grace close. That delay
+alone counts only as reserved and produces no loss warning.
+
+`cuprum_delivery_queued_bytes` samples queued source bytes across those
+workers, excluding active writes. Concurrent updates can span a sample.
+Collector calls run outside accounting locks. A framed setup refusal emits
+`capacity_exhausted` on stderr.
+
+A daemon blocked in a buffered standard write can cause CPython to abort during
+shutdown. Bounded workers therefore bypass the text and buffer locks on the
+[supported standard streams](developers-guide.md#presentation-ownership). This
+trades ordering against caller-buffered output for shutdown safety. Unbuffered
+streams and custom adapters keep their normal methods.
+
+The `cuprum.delivery` logger propagates to configured handlers. A null handler
+prevents implicit fallback to stderr, whose pipe may already be full.
+Application handlers must avoid blocking shutdown. Relay diagnostics remain
+available without logging configuration. The logger reports failed late
+retirement and warns about delivery failure or abandonment on worker exit. A
+permanently stalled worker cannot emit its exit warning. Use the gauges and
+loop-side events for timely diagnosis. The worker emits categories without
+destination or exception text.
+
+Adapters inheriting the internal `_StderrSink` marker receive a routed
+`SessionStart` for bounded opening. The bracket pins the default stderr and the
+adapter's plain destination field before admission. A subclass descriptor runs
+on the owner, with the original stderr as its fallback. The marker keeps
+adapter callbacks and copy hooks out of loop-side setup. Other sinks retain
+their ordinary start metadata. After opening, the bracket adopts the session
+before checking the execution budget again so expiry still has a close owner.
+
+The private `_DeliveryResources` bundle supplies the delivery worker with a
+pool and factories for a fresh FIFO, writer and settlement state. The default
+`_DELIVERY_POOL` is a deliberate interpreter-wide singleton so independent runs
+cannot bypass the worker cap. Tests and internal embeddings can supply a pool
+through `_DeliveryResources` and pass its `sample` method as
+`EchoMetricsHook(delivery_sampler=...)` to measure the same population. Tests
+can inject an isolated pool and observe the writer at dequeue without changing
+worker accounting. Construction does not start a thread. Opening and the first
+enqueue call `start()` to reserve capacity explicitly. The bracket schedules
+the finalizer before awaiting drain so cancellation cannot strand an unclaimed
+terminal operation.
+
+The bracket retains the resolved policy. Its `_SessionRoutes` holds destination
+bindings independently of the take-once close. `_WorkerLease` publishes the
+admitted thread only after a successful start. The delivery condition orders
+publication and opening claims with queue admission so a late bootstrap cannot
+read partially transferred state. `_DeliverySettlement` tracks adoption and
+chooses whether to join the worker or wait only for drain. The preparation
+caller starts the worker and reports capacity refusal before asking the opening
+coordinator to transfer the result. Pipeline spawn carries
+`presentation_started_at` through `_PipelineSpawnResult` so collection reuses
+the pre-opening clock. Inline collection samples its clock after spawn.
+
+The Python delivery pool in `_delivery_admission` shares 16 permits across runs
+and event loops in one interpreter. Only delivery workers draw from it. Each
+reservation precedes thread construction. A confirmed refusal returns the
+permit. The pool registers a launch record before thread construction, so an
+interrupt after launch cannot strand an anonymous permit. An interrupted launch
+retains its reservation through bootstrap. A false liveness sample counts as
+exit after a normal return from start or entry into that attempt's target. This
+lets a worker that exits before calling its target return credit when its
+launcher completed normally. An ambiguous interruption with no subsequent
+target entry can permanently consume one slot. CPython registers starting
+threads before native launch, so ordinary synchronous refusals can be
+distinguished from pending starts. On CPython, `_delivery_bootstrap` also
+checks an interrupted `Thread.start` traceback for the same thread before the
+unique native launcher lookup. Only then can it remove that thread's pending
+entry under the interpreter's registry lock. This mirrors CPython's normal
+failure cleanup. The pool delegates rollback to an injected `_ThreadRegistry`.
+The interpreter adapter checks ownership of the registry lock before removing a
+pending entry. A failed rollback keeps the reservation. Unrecognized layouts
+and interruptions at or after the launch site retain the reservation if startup
+is uncertain. Subsequent admissions reclaim successful starts only after
+observing thread exit, even if a run has already abandoned its writer. A
+blocked worker can consume a permit indefinitely. The pool holds no lock across
+startup, joins, sink calls or observer hooks.
+
+For a source limit of N bytes, the shared queue accepts at most N data entries.
+Count bytes directly and text at four bytes per code point. Together payloads
+may cost up to four times N plus four times the length of one ASCII truncation
+marker with a maximum unsigned 64-bit count. This leaves room for generated
+text in very small queues. One dequeued payload may separately occupy that same
+bound. Object headers, allocator slack, thread stacks, caller storage and
+adapter buffers are outside this payload measure. Test the prospective source,
+retained and item totals under the queue lock before changing any. Generated
+decoder tails with no source charge report their retained size on loss.
+Aggregate delivery records by stream and category within each drain. Occurrence
+and byte counters saturate at the unsigned 64-bit maximum.
+
+The decision follows Cuprum #757, Wireframe #987 and #988 and Netsuke #1205 and
+issue #1207. Their Rust collectors illustrate failure-atomic byte admission.
+Here a Python deque, a condition and a lock-protected set of launch records
+cover the separate queue and thread lifetimes. An injected pool admits
+deterministic exhaustion tests. An asyncio semaphore cannot follow cross-thread
+ownership. Bridging bytebudget, qubit-budget or budget-context would require a
+native adapter and a second implementation for Python-only installations,
+without replacing the synchronized queue transition or observing Python thread
+exit.
+
+For a run with a session, `_DeliverySettlement` connects the drain and the
+bracket. The worker signals drain completion, then waits for the terminal
+outcome outside all writer locks. The bracket transfers the session once. Both
+waits use one monotonic expiry. A deferred GitHub Actions annotation keeps that
+worker charged until its lease retires, as described in
+[ADR-0013](adrs/adr-0013-opt-in-github-actions-presentation-sink.md). The final
+holder already has its own worker, so release needs no spare slot.
+
+The delivery benchmark also exercises the production line limiter with an
+unterminated child line and measures workflow-command title escaping. A
+configured line bound L retains at most L source bytes plus one pending CR per
+stream. Completing a line copies that prefix and constructs a payload whose
+marker and terminator share L. Python bytearray allocation slack, object
+headers and transient copies remain separate from this logical bound. With no
+line limiter the adapter forwards chunks without accumulating a line. Its
+incremental decoder can still retain incomplete input before queue admission;
+bounded delivery limits that pending input to one configured read. An oversized
+sequence resets the decoder and disables the mirror for that drain. This avoids
+resuming a stateful encoding mid-sequence. Partial-line source and loss counts
+saturate at the unsigned 64-bit maximum.
+
+Workflow-command data and property escaping expand each input character to at
+most three characters. Intermediate replacement strings coexist during
+construction. Caller-provided titles and argv titles have caller-selected size,
+and redaction runs before escaping. These metadata and callback costs are
+distinct from the worker payload queue. The bounded lifecycle must account for
+generated frames before claiming a complete presentation memory bound. The
+benchmark reports logical prefix bytes and escaped title characters, including
+a four-byte-per-character payload estimate, without treating either measurement
+as the allocator's resident footprint.
 
 Output ownership also has a process-level complement outside any run. CPython
 flushes `sys.stdout` and `sys.stderr` after every `atexit` callback, so a
@@ -1790,8 +1947,8 @@ one `atexit` callback that flushes both standard streams and, only for
 `BrokenPipeError`, points an existing descriptor at the null device, or
 replaces the dead stream with a discarding sink when it has no usable
 descriptor or the redirection itself fails. It is deliberately separate from
-`BrokenPipePolicy`: that policy governs echo writes during a run, while the
-guard governs the interpreter's own flush after the run has ended. The hook
+`BrokenPipePolicy`: that policy governs inline echo writes during a run, while
+the guard governs the interpreter's own flush after the run has ended. The hook
 never raises, is idempotent, has no import-time side effect, and leaves `None`,
 healthy, and deliberately closed streams untouched. A flush that fails for any
 reason other than `BrokenPipeError` is contained at the per-stream boundary and
@@ -2521,8 +2678,8 @@ plan `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 This section describes Cuprum's timeout behaviour and the resolution order used
 when defaults are layered.
 
-Cuprum supports timeouts that mirror `subprocess.run` and plumbum while
-remaining opt-in by default:
+Execution timeouts remain optional. The default 50 ms presentation settlement
+allowance limits the wait for delivery and closing independently of execution.
 
 - **Default off:** Timeout is `None` unless explicitly set.
 - **Per call:** `timeout` parameters on `SafeCmd.run` / `run_sync` and
@@ -2584,29 +2741,27 @@ Test scenario: within `with sh.scoped(ScopeConfig(timeout=3.0)):`, passing
 Semantics (aligned with `subprocess.run` and plumbum):
 
 - `timeout` is a wall-clock limit in seconds (float accepted).
-- `timeout` is one budget for the *run* from the spawn onwards, not one per
-  wait. The run samples a monotonic start immediately before it spawns and
-  spends the remainder from that instant across every later phase: the exit
-  wait, the streamed post-exit boundary, and the line-stream collect. A slow
-  spawn therefore debits the budget rather than granting a fresh full timeout
-  at the first exit wait. The preparation that runs *before* the start is
-  sampled — the allowlist and catalogue checks, the `plan` event, and the
-  before hooks — is outside the budget, so a slow preparation is not bounded by
-  `timeout`. A non-positive remainder expires deterministically, and the
-  configured timeout — not the remainder — is what `TimeoutExpired.timeout` and
-  the timeout diagnostics report.
-- On expiry, Cuprum terminates the process, waits for `cancel_grace`, and then
-  kills if needed, matching existing cancellation behaviour.
+- A configured `timeout` gives the exit wait and post-exit collection one
+  shared budget. With bounded delivery, a command or pipeline samples its
+  monotonic clock before sink opening. Opening and slow process creation reduce
+  the remaining time. With explicit inline delivery, a direct command or
+  `lines()` starts its clock before spawn, while a pipeline starts at
+  collection after spawning its stages. Inline sink operations can block
+  deadline handling. Preparation before the clock sample lies outside the
+  budget. Expiry reports the configured timeout in diagnostics and
+  `TimeoutExpired.timeout`.
+- On expiry during bounded opening, Cuprum retires any late session without
+  spawning a child. For a running process, Cuprum requests termination, waits
+  for `cancel_grace` and kills if needed.
 - Raise a `TimeoutExpired` exception that mirrors
   `subprocess.TimeoutExpired`:
   - `.cmd` contains the executed argv (or a pipeline description).
   - `.timeout` contains the configured timeout value.
   - `.stdout` / `.stderr` carry any captured output, so callers can inspect
     partial results (set to `None` when `capture=False`).
-- For pipelines, the timeout applies to the entire pipeline run, and all
-  stages are terminated on expiry. Partial output is surfaced using the same
-  capture rules as successful runs (final stage stdout plus all stderr when
-  capture is enabled).
+- Pipeline stages share the same deadline. On expiry Cuprum terminates all
+  running stages. Partial output is surfaced using the same capture rules as
+  successful runs (final stage stdout plus all stderr when capture is enabled).
 
 For screen readers: The following sequence diagram shows the logging hook's
 start and exit sequence around one command. The user calls `run_sync()` on a
@@ -2965,25 +3120,24 @@ sequenceDiagram
   child. `_subprocess_wait._deadline_for_collection` computes what is left of
   the configured `timeout` at the point collection begins, measured from the
   same reference the exit wait used, so a child that exited promptly does not
-  hand the following collection a fresh full budget. A pipeline uses the same
-  absolute-deadline shape but stamps it when collection begins rather than at
-  spawn; the pipeline collection passage below records that difference. A run
-  with `timeout=None` collects unbounded, exactly as before. On the routes that
-  end in an expiry, the overshoot past the deadline is bounded by the cleanup
-  allowances alone: `cancel_grace`, the 0.25 s `_CAPTURE_EOF_GRACE_S` window
-  once per capturing run, and up to 1.25 s to settle a stdin writer for a run
-  given `stdin` data: its 0.5 s pipe close, two 0.25 s producer-finalization
-  windows, and one 0.25 s scheduling grace. A pipeline takes no stdin, so it
-  owes only the first two. Every run that owns its process group owes one more
-  allowance on an expiry route: the `_POST_KILL_SETTLEMENT_S` wait of up to one
-  second that `_process_group` applies after forcibly killing the group. Every
-  owning teardown reaches that wait, but not through one helper: a direct run,
-  a streamed run, and a `lines()` run call
-  `_settle_owned_group_before_draining`, the owned handle has its own
-  equivalent in `cuprum._process_handle.coordinator`, and a pipeline reaches
-  the same wait through `_terminate_all_shielded`, because it owns several
-  stage groups rather than one. A run that inherits its caller's group settles
-  nothing and owes no such wait.
+  hand the following collection a fresh full budget. Bounded pipelines reuse
+  the pre-opening timestamp described below. An inline pipeline starts its
+  clock at collection. With `timeout=None` there is no execution deadline.
+  Bounded delivery allows one separate settlement window for drain and close
+  (50 ms by default). The process cleanup allowances include `cancel_grace`,
+  the 0.25 s `_CAPTURE_EOF_GRACE_S` window once per capturing run, and up to
+  1.25 s to settle a stdin writer for a run given `stdin` data: its 0.5 s pipe
+  close, two 0.25 s producer-finalization windows, and one 0.25 s scheduling
+  grace. A pipeline takes no stdin, so it owes only the first two. Every run
+  that owns its process group owes one more allowance on an expiry route: the
+  `_POST_KILL_SETTLEMENT_S` wait of up to one second that `_process_group`
+  applies after forcibly killing the group. Every owning teardown reaches that
+  wait, but not through one helper: a direct run, a streamed run, and a
+  `lines()` run call `_settle_owned_group_before_draining`, the owned handle
+  has its own equivalent in `cuprum._process_handle.coordinator`, and a
+  pipeline reaches the same wait through `_terminate_all_shielded`, because it
+  owns several stage groups rather than one. A run that inherits its caller's
+  group settles nothing and owes no such wait.
 
 For screen readers: The following sequence diagram shows how
 `_drain_stream_consumers` gives capturing stream readers a bounded EOF-grace
@@ -3045,24 +3199,23 @@ consumers; `_pipeline_collect` settles and reads each collector after its stage
 outputs settle, then `_pipeline_results` assigns the records to the owning
 stage result in stage order.
 
-Collecting a pipeline's output is bounded by the same absolute deadline as
-waiting for its stages: `_collect_pipeline_inputs` stamps
-`time.monotonic() + timeout` once, hands the remainder to the stage wait, and
-hands what is left of it to the gather. A descendant holding the inherited
-pipes therefore cannot extend the run past the caller's deadline once the
-budget has been spent on the wait. The stamp is taken when collection begins
-rather than when the stages were spawned, which is a deliberate simplification
-the direct run does not share: a pipeline's stages are spawned before this
-function is reached, so a spawn that itself took an appreciable share of the
-budget is not deducted here. `_pipeline_stream_results._bounded_payloads`
-expresses the bound as `asyncio.wait`'s remaining timeout rather than as a
-cancellation, so a reader that already produced a payload keeps it and one
-still running is reported unfinished. Unfinished readers are then settled
-through `cuprum._pipeline_settlement`, which terminates the stages before it
-cancels anything — the termination is what releases the pipes and lets a reader
-capture what its stage had already written. Both the wait-timeout route and the
-success route that discovers an unfinished gather call that one sequence, so a
-pipeline cannot report output that depends on which route ended it.
+Pipeline stage waits and output gathering share one absolute deadline. For
+bounded delivery, `_prepare_pipeline_presentation` samples the first stage's
+monotonic clock before sink opening and stage spawn. `_collection_deadline`
+adds the configured timeout to that timestamp. With explicit inline delivery it
+uses the start of collection after spawn instead. `_collect_pipeline_inputs`
+gives the stage wait the remaining budget and the gather only what is left. A
+descendant holding inherited pipes cannot renew the budget.
+
+`_pipeline_stream_results._bounded_payloads` expresses the bound as
+`asyncio.wait`'s remaining timeout rather than as a cancellation, so a reader
+that already produced a payload keeps it and one still running is reported
+unfinished. Unfinished readers are then settled through
+`cuprum._pipeline_settlement`, which terminates the stages before it cancels
+anything — the termination is what releases the pipes and lets a reader capture
+what its stage had already written. Both the wait-timeout route and the success
+route that discovers an unfinished gather call that one sequence, so a pipeline
+cannot report output that depends on which route ended it.
 
 The expiry route observes nothing. Both ways it is reached have already spent
 the run's budget — the stage wait consumed it, or the final gather did — so a
@@ -3257,13 +3410,15 @@ actual child `exit` event, the definitive `settled` outcome, and the
 `_pipeline_results` on both the success and timeout paths, so a stage never
 reports a `timeout` and then falls silent.
 
-`cuprum._sink_lifecycle` owns the presentation-sink session lifecycle the two
-runners share: the `_SinkBracket`, the take-once owner of one run's session,
-opening it before the work starts (`_open_sink_session`), closing it on every
-exit path (`_close_sink_session`), and mapping a result or an error onto the
-bounded `SessionOutcome` set (`_outcome_for_result`, `_outcome_for_error`).
-`cuprum._pipeline_sink` keeps only the pipeline-specific part of that mapping,
-`_pipeline_result_outcome`, which reports the first failing stage's exit code.
+`cuprum._sink_lifecycle` defines the shared `_SinkBracket` and maps results and
+errors to `SessionOutcome` through `_outcome_for_result` and
+`_outcome_for_error`. The bracket transfers an adopted session at most once.
+For pipelines, `_pipeline_result_outcome` in `cuprum._pipeline_sink` reports
+the first failing stage's exit code.
+
+`cuprum._sink_session_operations` defines `_open_sink_session` for inline
+opening and `_close_sink_session` for both policies. Bounded delivery keeps
+opening and finalization on the original worker.
 
 `cuprum._command_internals` owns *single-command* orchestration, the
 counterpart of `_pipeline_internals` for one process rather than a graph of
@@ -6373,7 +6528,7 @@ alternatives are recorded in
 section describes follow
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md), and the
 live queue is deliberately distinct from the presentation queue of
-[ADR-025](adrs/adr-0025-bounded-output-delivery.md).
+[ADR-040](adrs/adr-0040-default-bounded-presentation-delivery.md).
 
 #### 13.11.1 Ownership and reuse
 

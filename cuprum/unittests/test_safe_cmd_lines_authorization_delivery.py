@@ -22,6 +22,7 @@ from tests.helpers.catalogue import build_python_catalogue_env
 from tests.helpers.timeouts import child_argv
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     from pathlib import Path
 
     from cuprum._bounded_delivery import _DeliveryDestination
@@ -82,13 +83,7 @@ def test_lines_denial_closes_a_prepared_delivery_worker(
     tmp_path: Path,
     spawn_recorder: _SpawnRecorder,
 ) -> None:
-    """A denial tears down the delivery worker the preparation already built.
-
-    Preparing an execution with ``BoundedDelivery`` starts a daemon thread
-    before the stream is pulled. A denial happens before any coordinator
-    exists to close it, so the refusal path itself must — otherwise every
-    denied pull parks a thread until the interpreter exits.
-    """
+    """Refusing a prepared stream must leave no presentation worker alive."""
     from cuprum.context import ForbiddenProgramError
 
     runtime = build_python_catalogue_env()
@@ -141,9 +136,14 @@ def test_lines_delivery_worker_survives_an_allowed_run(
     def record_worker(
         destinations: dict[EchoStream, _DeliveryDestination],
         max_queued_bytes: int,
+        *,
+        resources: bounded_delivery._DeliveryResources,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> bounded_delivery._DeliveryWorker:
         """Record the created worker while preserving its behaviour."""
-        worker = original_worker(destinations, max_queued_bytes)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         workers.append(worker)
         return worker
 
@@ -163,7 +163,8 @@ def test_lines_delivery_worker_survives_an_allowed_run(
     assert len(workers) == 1, (
         f"an allowed run must create exactly one delivery worker, got {len(workers)}"
     )
-    assert not workers[0]._thread.is_alive(), (
+    workers[0].require_thread().join(2)
+    assert not workers[0].require_thread().is_alive(), (
         "completing iteration must stop the delivery worker it created"
     )
     assert len(spawn_recorder.executions) == 1, (

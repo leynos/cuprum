@@ -1,0 +1,58 @@
+---
+name: Delivery ownership model
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.13'
+      - name: Install pinned checker
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=fizzbee-v0.5.4-linux_x86.tar.gz
+          curl --fail --location --retry 3 -o "$archive" \
+            "https://github.com/fizzbee-io/fizzbee/releases/download/v0.5.4/$archive"
+          echo "8a1d0900f9ad920002151922337912e11f9e588a2f1196249fe40bf75370f782  $archive" | sha256sum --check
+          mkdir -p "$HOME/.cache/fizzbee"
+          tar -xzf "$archive" -C "$HOME/.cache/fizzbee"
+      - name: Model and fault sensitivity
+        run: |
+          make delivery-model
+          make delivery-model-negative
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - name: Python production correspondence
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --frozen --python 3.13 pytest -q -rs \
+            cuprum/unittests/test_delivery_reducers_crosshair.py \
+            cuprum/unittests/test_delivery_model_conformance.py \
+            cuprum/unittests/test_delivery_startup.py::test_public_open_expiry_returns_without_spawning \
+            cuprum/unittests/test_bounded_delivery_admission.py::test_abandonment_during_method_lookup_prevents_call \
+            --junitxml=.cache/delivery-model/contracts.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse(".cache/delivery-model/contracts.xml").getroot()
+          cases = root.findall(".//testcase")
+          assert cases, "delivery verification must execute tests"
+          assert not root.findall(".//skipped"), "delivery verification must not skip"
+          PY
+      - name: Preserve proof logs and counterexamples
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: delivery-model
+          path: .cache/delivery-model/*.log

@@ -18,7 +18,7 @@ from __future__ import annotations
 import functools
 import typing as typ
 
-from cuprum._bounded_delivery import _DeliveryWorker, _new_delivery_worker
+from cuprum._delivery_factory import _configure_delivery
 from cuprum._delivery_lifecycle import _queue_idle_diagnostic
 from cuprum._idle_diagnostic import _PIPELINE_IDLE_SUBJECT
 from cuprum._idle_heartbeat import _build_idle_monitor, _IdleSinkConfig
@@ -26,6 +26,7 @@ from cuprum._sink_lifecycle import _outcome_for_error, _SinkBracket
 from cuprum._stream_drain_state import _RelayDiagnostics
 
 if typ.TYPE_CHECKING:
+    from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum._idle_heartbeat import _IdleMonitor
     from cuprum.sh import RunOutputOptions
 
@@ -37,14 +38,13 @@ def _build_pipeline_delivery_worker(
     stderr_sink: typ.IO[str],
 ) -> _DeliveryWorker | None:
     """Start one shared worker for the pipeline's resolved stream sinks."""
-    delivery = output.delivery
-    if delivery is None:
-        return None
-    return _new_delivery_worker(
-        delivery,
-        sink_bracket.resolve_destination(stdout_sink),
-        sink_bracket.resolve_destination(stderr_sink),
-        operation_lock=sink_bracket.writer_lock,
+    return _configure_delivery(
+        output,
+        (
+            sink_bracket.resolve_destination(stdout_sink),
+            sink_bracket.resolve_destination(stderr_sink),
+        ),
+        bracket=sink_bracket,
     )
 
 

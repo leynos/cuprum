@@ -1,4 +1,9 @@
-"""Runtime coverage for CQRS hook and task-scheduling behaviour."""
+"""Runtime coverage for CQRS hook and task-scheduling behaviour.
+
+Exercise command authorization, execution event ordering and pipeline
+finalization. Inject hook and task failures to check that cleanup drains
+pending observations and preserves the original error.
+"""
 
 from __future__ import annotations
 
@@ -110,7 +115,9 @@ class _OutcomeRecordingSink:
 def _open_bracket() -> tuple[_SinkBracket, _OutcomeRecordingSession]:
     """Open a bracket over a recording sink and return it with its session."""
     sink = _OutcomeRecordingSink()
-    bracket = _SinkBracket.open(sink, SessionStart(label="project: program", argv=()))
+    bracket = _SinkBracket.open(
+        sink, SessionStart(label="project: program", argv=()), stderr=io.StringIO()
+    )
     session = sink.session
     assert session is not None, "a recording sink must return an active session"
     return bracket, session

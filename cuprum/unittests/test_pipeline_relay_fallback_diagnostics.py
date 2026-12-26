@@ -112,7 +112,7 @@ def test_pipeline_final_stage_owns_its_stdout_diagnostics(
                 f"import sys; print(sys.stdin.read().strip() + ' {_NON_ENCODABLE}')",
             )
             result = await pipeline.run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=ExecutionContext(
                     stdout_sink=typ.cast("typ.IO[str]", rejecting),
                     stderr_sink=typ.cast("typ.IO[str]", accepting),
@@ -154,7 +154,7 @@ def test_pipeline_stage_results_keep_stage_order(
                 "-c", second_source
             )
             result = await pipeline.run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=ExecutionContext(
                     stderr_sink=typ.cast("typ.IO[str]", rejecting),
                 ),
@@ -207,6 +207,7 @@ def test_pipeline_best_effort_tolerates_a_closed_stdout_sink(
             )
             return await pipeline.run(
                 output=RunOutputOptions(
+                    delivery=None,
                     capture=True,
                     echo=True,
                     broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT,

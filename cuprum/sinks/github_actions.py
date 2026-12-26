@@ -53,6 +53,7 @@ from __future__ import annotations
 import sys
 import typing as typ
 
+from cuprum._delivery_standard import _write_standard
 from cuprum.sinks._github_actions_commands import (
     _escape_data,
     _failure_annotation,
@@ -73,10 +74,12 @@ from cuprum.sinks._github_actions_titles import (
     _redacted_session_titles,
     _session_titles,
 )
+from cuprum.sinks.base import _resolve_pinned_destination, _RoutedStart, _StderrSink
 
 if typ.TYPE_CHECKING:
-    from cuprum.sinks.base import SessionOutcome, SessionStart
+    import threading
 
+    from cuprum.sinks.base import SessionOutcome, SessionStart
 
 __all__ = ["GitHubActionsSession", "GitHubActionsSink"]
 
@@ -151,6 +154,7 @@ class GitHubActionsSession:
             case _:
                 msg = "annotation_label must be a str or _Annotation"
                 raise TypeError(msg)
+        self._bounded = annotation.bounded
         self._log = log
         self._label = label
         self._annotation_label = annotation.label
@@ -158,6 +162,7 @@ class GitHubActionsSession:
         self._emit_annotation = annotation.emit_annotation
         self._leases = leases if leases is not None else _default_leases()
         self._closed = False
+        self._settled: threading.Event | None = None
         token = _new_stop_token()
         self._stop_token = token
         if not annotation.emit_group:
@@ -212,11 +217,8 @@ class GitHubActionsSession:
     def close(self, outcome: SessionOutcome) -> None:
         """Close the group, release the lease, and annotate failures.
 
-        Idempotent: only the first call writes. A grouped close releases this
-        session's share of the destination lease; the final holder writes the
-        release and ``::endgroup::``, then publishes every deferred failure
-        annotation, including its own. A non-zero exit therefore annotates
-        exactly once, after the release.
+        Only the first call writes. The final holder releases the lease and
+        publishes every deferred failure annotation once, in close order.
         """
         if self._closed:
             return
@@ -225,40 +227,40 @@ class GitHubActionsSession:
             self._annotation_label, outcome, emit=self._emit_annotation
         )
         if self._emit_group:
-            # Release the lease before the endgroup: the runner must interpret
-            # the group close itself, and resumes on reading the token as a
-            # command. A non-final holder writes nothing and defers its
-            # annotation to the final close.
-            self._leases.release(
+            # The final holder resumes interpretation and publishes annotations.
+            self._settled = self._leases.release(
                 self._log,
-                closing=(
-                    f"::{self._stop_token}::\n",
-                    f"{_ENDGROUP}\n",
-                ),
+                closing=(f"::{self._stop_token}::\n", f"{_ENDGROUP}\n"),
                 annotation=annotation,
                 write=self._write_frames,
             )
-            return
-        if annotation is not None:
-            self._leases.annotate(
+        elif annotation is not None:
+            self._settled = self._leases.annotate(
                 self._log,
                 annotation=annotation,
                 write=self._write_frames,
             )
+
+    def wait_settled(self) -> None:
+        """Wait for the shared lease to publish this closed session's annotation.
+
+        Bounded delivery calls this on its worker after closing the session.
+        The final participant in a group releases all waiting owners.
+        """
+        if self._settled is not None:
+            self._settled.wait()
 
     def _write_frames(self, frames: tuple[str, ...]) -> None:
         """Write one framing block to the log and flush it.
 
-        Cooperating sessions that share a destination are serialized by that
-        destination's lease while the block is written, so their framing
-        blocks cannot interleave. A writer that bypasses the lease can still
-        interleave between a block's writes. That is an ordering guarantee
-        between cooperating sessions, not atomicity against every writer.
+        Only cooperating writers share the lease.
         """
+        if self._bounded and _write_standard(self._log, "".join(frames)):
+            return
         _write_frame_block(self._log, frames)
 
 
-class GitHubActionsSink:
+class GitHubActionsSink(_StderrSink):
     """Opt-in presentation sink for GitHub Actions CI callers.
 
     The sink holds only immutable configuration; every run gets a fresh
@@ -378,12 +380,16 @@ class GitHubActionsSink:
             emit_group=self.emit_group,
             emit_annotation=self.emit_annotation,
         )
-        log = self.destination if self.destination is not None else sys.stderr
+        if isinstance(start, _RoutedStart):
+            log = _resolve_pinned_destination(start, self)
+        else:
+            log = self.destination if self.destination is not None else sys.stderr
         return GitHubActionsSession(
             log,
             titles.group,
             annotation_label=_Annotation(
                 label=titles.annotation,
+                bounded=isinstance(start, _RoutedStart),
                 emit_group=self.emit_group,
                 emit_annotation=self.emit_annotation,
             ),

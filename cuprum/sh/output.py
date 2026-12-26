@@ -18,8 +18,12 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum._bounded_delivery import BoundedDelivery, _validate_delivery_options
 from cuprum._constants import DEFAULT_ECHO_MAX_LINE_BYTES, DEFAULT_MAX_LINE_CHARS
+from cuprum._delivery_options import (
+    BoundedDelivery,
+    _default_delivery,
+    _validate_delivery_options,
+)
 from cuprum._idle_heartbeat import _validate_idle_options
 from cuprum.echo_events import BrokenPipePolicy, _parse_broken_pipe_policy
 from cuprum.sh._capture_options import _resolve_capture as _resolve_capture
@@ -40,11 +44,7 @@ from cuprum.sh.stdio_rules import (
     _validate_stdio_targets as _validate_stdio_targets,
 )
 
-# ``RunOutputOptions.sink`` is public and its annotation names ``sinks``, so
-# ``typing.get_type_hints`` must resolve ``sinks`` from this module's globals —
-# a type-checking block would break that. Ruff reads an annotation-only use as
-# type-only and suggests moving it; the run-time sink construction that used to
-# keep this import visibly run-time now lives in ``cuprum.sh._convenience_sink``.
+# Keep the public sink annotation resolvable by typing.get_type_hints.
 from cuprum.sinks import base as sinks  # ruff: ignore[typing-only-first-party-import]
 
 if typ.TYPE_CHECKING:
@@ -146,11 +146,10 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         bytes, truncation marker, and terminator. ``None`` restores unbounded,
         chunk-for-chunk mirroring; captured output always remains complete.
     broken_pipe_policy : BrokenPipePolicy | str, keyword-only, default=STRICT
-        How echoing responds when a presentation sink reports
+        With ``delivery=None``, how inline echo responds to
         ``BrokenPipeError``, which is what a destination that has closed under
         the run looks like from inside the drain. ``STRICT`` propagates the
-        error and aborts the run, preserving the behaviour of every caller
-        that does not name a policy. ``BEST_EFFORT`` disables echoing for the
+        error and aborts the run. ``BEST_EFFORT`` disables echoing for the
         affected stream only, so capture, line observation, and child reaping
         continue and the caller still receives a result; the transition is
         reported once through ``CommandResult.relay_fallbacks``, the echo
@@ -208,10 +207,13 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         --- a ``StdinInput`` payload or a ``StdinStream`` producer --- and
         either form implies a pipe. A ``path`` or ``fd`` target is rejected
         here: an input descriptor belongs to the source, not to these options.
-    delivery : BoundedDelivery | None, keyword-only, default=None
-        Opt into one byte-bounded delivery worker per run. Sink writes happen
-        away from the execution loop; dropped output is reported while capture
-        remains complete.
+    delivery : BoundedDelivery | None, keyword-only
+        Defaults to a shared 256 KiB stdout/stderr queue and 50 ms total for
+        draining and closing. The worker opens and closes sessions and invokes
+        writes and flushes off-loop. Presentation can drop chunks or report
+        deferred failures without changing capture. Keep caller destinations
+        usable until outstanding calls and eventual close finish. Explicit
+        ``None`` runs inline with immediate errors and the broken-pipe policy.
     sink : sinks.OutputSink | None, default=None
         Optional presentation adapter (:mod:`cuprum.sinks` protocol). When
         given, it may reframe the parent-facing output of this run (for
@@ -313,20 +315,14 @@ class RunOutputOptions(_ResolvedOptionsMixin):
     sink: sinks.OutputSink | None = None
     group: bool = False
     annotate_failure: bool = False
-    # The three standard streams default to ``None``. An unset ``stdin`` gives
-    # the child ``/dev/null`` when no source is supplied, so it reads
-    # end-of-file at once; ``stdout`` and ``stderr`` resolve to a pipe when
-    # capture, echo, idle reporting, or line observation needs one, and to
-    # ``/dev/null`` when it does not --- never to the parent's own descriptor,
-    # which would echo an unread child into the caller's terminal. Naming a
-    # target explicitly overrides that choice; see ``StdioTarget``. ``stdin``
-    # accepts only the two variants that describe the *pipe* itself ---
-    # ``pipe()`` and ``inherit()`` --- because a file or a borrowed descriptor
-    # for stdin belongs in a ``StdinInput``/``StdinStream`` source, not here.
+    # Resolve omitted streams from capture, presentation and observation needs.
+    # An unread stream must never inherit the parent's terminal by accident.
     stdin: StdioTarget | None = None
     stdout: StdioTarget | None = None
     stderr: StdioTarget | None = None
-    delivery: BoundedDelivery | None = dc.field(default=None, kw_only=True)
+    delivery: BoundedDelivery | None = dc.field(
+        default_factory=_default_delivery, kw_only=True
+    )
     # `dataclasses.replace` forwards init fields. Keep the generated identity
     # separate so reusing its sink in a new options object remains explicit.
     _synthesized_sink: sinks.OutputSink | None = dc.field(

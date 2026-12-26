@@ -2,6 +2,10 @@
 
 ## Status
 
+Amended by
+[ADR-0040 (2026-12-21)](adr-0040-default-bounded-presentation-delivery.md) to
+retain worker capacity until deferred annotations settle.
+
 Accepted on 2026-09-07. Cuprum frames a run's parent-facing output in GitHub
 Actions workflow-command groups and annotates failures through an opt-in
 presentation sink, `cuprum.sinks.GitHubActionsSink`. Amended on 2026-12-01 to
@@ -208,6 +212,8 @@ lease and one group; the limits that remain are recorded in that amendment.
 - The protocol is an additional public surface to keep stable.
 - The stop-commands lease hides genuine workflow commands a child emits while
   framed, which may surprise callers migrating scripts that relied on them.
+
+## Amendments
 
 ### Amendment (2026-09-22): `group` and `annotate_failure` as a spelling of Option C
 
@@ -423,3 +429,23 @@ nor `##[`, and the runner rejects it. That marker is lost, not delayed; the
 stream stays stopped until a separate valid resume command arrives, which the
 adapter cannot produce after it has closed the session. This amendment neither
 introduces nor addresses that behaviour.
+
+### Amendment on 2026-12-21
+
+Bounded delivery retains the original worker's ownership after a session
+transfers its failure annotation to the shared lease. The private
+`_close_owned_session` adapter waits for the lease's settlement notification
+after releasing the grouped holder share and every coordinator lock. The final
+holder remains able to release the stop-commands lease and publish all
+annotations in close order. Successful retirement signals settlement after
+publication. Failed retirement clears retained blocks and signals settlement
+before reporting the existing categorical failure.
+
+This notification belongs to the lease generation, so a later session on the
+same destination cannot adopt an earlier session's pending ownership. An
+original worker may remain charged indefinitely when another holder never
+closes or a sink never returns. The shared worker bound therefore covers
+deferred annotations from bounded runs even after public completion. The inline
+`close()` route keeps its existing synchronous publication and deferred return
+semantics. Its callers retain responsibility for their own concurrency. This
+amendment adds no annotation dropping policy or independent finalizer.

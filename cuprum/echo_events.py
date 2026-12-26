@@ -14,15 +14,15 @@ The event carries only bounded values. The stream name is one of ``stdout`` or
 ``stderr`` and the error category is one closed value; a sink's type, its
 encoding, any exception text, and the subprocess payload never reach it.
 
-Opt-in bounded delivery also reports saturated queue writes, failed worker
+Default bounded delivery also reports saturated queue writes, failed worker
 writes or flushes, and output abandoned after the shutdown drain grace. Those
 events use the same categorical channel and do not change capture or process
 outcomes.
 
-The two recoverable failures are not equally welcome. An unencodable payload is
+With inline delivery the response depends on the error. An unencodable payload is
 inherent to the sink's configuration and is always handled. A broken pipe may
 instead mean the caller's destination went away, so recovering from it is
-:class:`BrokenPipePolicy` — opt-in, defaulting to today's strict propagation.
+:class:`BrokenPipePolicy` — for explicit inline delivery.
 """
 
 from __future__ import annotations
@@ -75,12 +75,15 @@ class EchoErrorCategory(enum.StrEnum):
     BROKEN_PIPE = "broken_pipe"
     TRUNCATED = "truncated"
     DROPPED = "dropped"
+    CAPACITY_EXHAUSTED = "capacity_exhausted"
     UNDELIVERED = "undelivered"
     DELIVERY_ERROR = "delivery_error"
 
 
 class BrokenPipePolicy(enum.StrEnum):
-    """How a drain responds when an echo sink reports a broken pipe.
+    """Control broken pipes during explicit inline echo (``delivery=None``).
+
+    Bounded delivery reports sink failures through deferred diagnostics.
 
     A presentation sink writes to a destination the parent does not own — a
     log collector, a console, another process's reader — and that destination
@@ -92,8 +95,7 @@ class BrokenPipePolicy(enum.StrEnum):
     Members
     -------
     STRICT
-        Propagate ``BrokenPipeError`` out of the drain. This is the default,
-        and preserves the behaviour every existing caller already has.
+        Propagate ``BrokenPipeError`` out of the drain. This is the inline default.
     BEST_EFFORT
         Disable echoing for the affected stream only, so capture, line
         observation, and child reaping continue. The transition is reported
@@ -181,7 +183,7 @@ class RelayFallback:
 
     Some records describe a handled failure that disables echo for the stream,
     such as an unencodable payload or a tolerated broken pipe. Bounded delivery
-    also records one ``DROPPED`` event per rejected chunk, groups
+    retains one ``DROPPED`` record per stream drain, groups
     ``UNDELIVERED`` bytes by stream when the worker closes, and reports a
     ``DELIVERY_ERROR`` if a worker write or flush fails. These delivery records
     do not claim that synchronous echo was disabled.

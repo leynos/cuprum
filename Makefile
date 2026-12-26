@@ -505,7 +505,7 @@ MDLINT_CHECK_COMMAND = unset FORCE_COLOR; $(LOCAL_TOOL_ENV) xargs -0 -r $(MDLINT
         modern-stable-test modern-stable-doc modern-stable-doctest modern-stable-check \
         modern-stable-develop modern-stable-extension modern-stable \
         modern-stable-warning-controls test-modern-stable-contract \
-        benchmark-micro benchmark-e2e benchmark-import \
+        benchmark-micro benchmark-e2e benchmark-import delivery-bench \
         test-boundary-parity $(TOOLS) $(VENV_TOOLS) test-workflow-contracts
 # Serialize the lint hierarchy. Each aggregate target lists its leaves as plain
 # prerequisites, so a caller's `-f` override file is honoured directly by the
@@ -1012,6 +1012,13 @@ test-boundary-parity: ## Check consume parity through the compiled Python extens
 test-dev-fast-contract: build uv $(VENV_TOOLS) ## Validate dev-fast routing and adapter contracts
 	$(PYTEST) -v cuprum/unittests/test_dev_fast_contract.py cuprum/unittests/test_dev_fast_adapter.py cuprum/unittests/test_dev_fast_prerequisites.py tests/test_ci_dev_fast_action.py
 
+DELIVERY_BENCH_BACKEND ?= python
+DELIVERY_BENCH_ARGS ?=
+
+delivery-bench: uv ## Measure bounded delivery memory, loss and settlement
+	@$(UV_RUN_ENV) CUPRUM_STREAM_BACKEND=$(DELIVERY_BENCH_BACKEND) $(GUARDED_UV) run \
+	  python -m benchmarks.delivery_bench $(DELIVERY_BENCH_ARGS)
+
 benchmark-micro: build uv ## Run pytest-benchmark microbenchmarks
 	mkdir -p dist/benchmarks
 	$(UV_RUN_ENV) CUPRUM_RUN_BENCHMARKS=1 $(GUARDED_UV) run pytest -q \
@@ -1149,3 +1156,10 @@ boundary-contract: ## Confirm actual safe targets reject all forms of unsafe Rus
 .PHONY: boundary-faults
 boundary-faults: ## Require proof and real-unwind regressions to detect deliberate faults
 	$(UV_RUN_ENV) $(GUARDED_UV) run python -m scripts.check_boundary_faults
+
+.PHONY: delivery-model delivery-model-negative
+delivery-model: ## Check the bounded presentation lifecycle and shared admission
+	bash scripts/delivery-model.sh positive
+
+delivery-model-negative: ## Require premature-release and double-close counterexamples
+	bash scripts/delivery-model.sh negative

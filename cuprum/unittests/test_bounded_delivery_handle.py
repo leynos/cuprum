@@ -17,6 +17,8 @@ from cuprum.unittests._sink_test_support import BlockedSink, RecordingSink
 from tests.helpers.catalogue import python_catalogue
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum.program import Program
     from cuprum.sh import CommandResult, SafeCmd
@@ -155,9 +157,14 @@ def test_handle_spawn_failure_closes_prepared_delivery_worker(
     def record_worker_creation(
         destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
         max_queued_bytes: int,
+        *,
+        resources: bounded_delivery._DeliveryResources,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> _DeliveryWorker:
         """Keep a reference to the real worker created during preparation."""
-        worker = original_worker(destinations, max_queued_bytes)
+        worker = original_worker(
+            destinations, max_queued_bytes, resources=resources, startup=startup
+        )
         created_workers.append(worker)
         return worker
 
@@ -187,6 +194,25 @@ def test_handle_spawn_failure_closes_prepared_delivery_worker(
 
     assert exc_info.value is run_error
     assert len(created_workers) == 1
-    created_workers[0]._thread.join(timeout=1.0)
-    assert not created_workers[0]._thread.is_alive()
-    assert sink.last_session.closed == 1
+    assert not created_workers[0].has_worker, (
+        "failed preparation must not start a worker"
+    )
+    assert sink.opened == 0, (
+        "spawn failure before initialization must leave the sink unopened"
+    )
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_echo_only_handle_defers_zero_timeout_to_wait(*, binary: bool) -> None:
+    """Starting without session preparation must preserve the handle deadline."""
+    program, command = _python_command("import time; time.sleep(30)")
+
+    async def exercise() -> None:
+        """Require startup to succeed before observing the wait deadline."""
+        with scoped(ScopeConfig(allowlist=frozenset([program]))):
+            start = command.start_bytes if binary else command.start
+            handle = await start(timeout=0, output=RunOutputOptions(echo_stdout=True))
+            with pytest.raises(sh.TimeoutExpired):
+                await handle.wait()
+
+    asyncio.run(exercise())

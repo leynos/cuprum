@@ -34,9 +34,13 @@ from __future__ import annotations
 
 import typing as typ
 
+from cuprum import _delivery_admission
+from cuprum.adapters.gauge_metrics import GaugeMetricsCollector
 from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum.adapters.metrics_adapter import MetricsCollector
     from cuprum.echo_events import EchoHook
 
@@ -149,6 +153,7 @@ def _record_error_metric(collector: MetricsCollector, event: EchoEvent) -> None:
             )
         case (
             EchoErrorCategory.DROPPED
+            | EchoErrorCategory.CAPACITY_EXHAUSTED
             | EchoErrorCategory.DELIVERY_ERROR
             | EchoErrorCategory.UNDELIVERED
         ):
@@ -193,6 +198,10 @@ class EchoMetricsHook:
         A :class:`~cuprum.adapters.metrics_adapter.MetricsCollector`
         implementation for the target backend. It must be thread-safe: a
         failure can be recorded from any task draining a stream.
+    delivery_sampler : callable, keyword-only
+        Return reserved workers, stranded workers and queued source bytes.
+        Defaults to the interpreter-wide pool. Sampling changes only the
+        reported measurements and cannot override delivery capacity.
 
     Example
     -------
@@ -207,11 +216,45 @@ class EchoMetricsHook:
 
     """
 
-    __slots__ = ("_collector",)
+    __slots__ = ("_collector", "_delivery_sampler")
 
-    def __init__(self, collector: MetricsCollector) -> None:
-        """Initialize the echo metrics hook with a collector."""
+    def __init__(
+        self,
+        collector: MetricsCollector,
+        *,
+        delivery_sampler: cabc.Callable[[], tuple[int, int, int]] | None = None,
+    ) -> None:
+        """Bind the metrics collector and occupancy sampler for this hook."""
         self._collector = collector
+        self._delivery_sampler = (
+            _delivery_admission._DELIVERY_POOL.sample
+            if delivery_sampler is None
+            else delivery_sampler
+        )
+
+    def sample_delivery(self) -> None:
+        """Publish current presentation occupancy to a gauge-capable collector.
+
+        Call from the application's metrics scrape, outside the delivery loop.
+        The sample excludes exited owners and in-flight payloads. Collectors
+        without gauge support receive no calls. Collector errors propagate to
+        the caller of this method.
+
+        Examples
+        --------
+        >>> from cuprum.adapters.metrics_adapter import InMemoryMetrics
+        >>> EchoMetricsHook(InMemoryMetrics()).sample_delivery()
+        """
+        collector = self._collector
+        if isinstance(collector, GaugeMetricsCollector):
+            reserved, stranded, queued = self._delivery_sampler()
+            collector.set_gauge(
+                "cuprum_delivery_workers", reserved, {"state": "reserved"}
+            )
+            collector.set_gauge(
+                "cuprum_delivery_workers", stranded, {"state": "stranded"}
+            )
+            collector.set_gauge("cuprum_delivery_queued_bytes", queued, {})
 
     def __call__(self, event: EchoEvent) -> None:
         """Increment the counter this echo event calls for.

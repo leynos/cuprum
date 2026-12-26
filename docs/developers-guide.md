@@ -2485,14 +2485,12 @@ close on every terminal path. The shared mechanics live in
   the original echo destinations while continuing to use `session.log` for its
   own workflow commands; the GitHub Actions adapter does this when only failure
   annotations are enabled.
-- Every terminal path finalizes through the sink bracket, which releases the
-  session and delegates to `_close_sink_session` with a bounded
-  `SessionOutcome`. The close is exactly-once — only the first reaches the
-  adapter — so a later guard cannot overwrite an early, precise outcome. With
-  bounded delivery, it runs on a daemon finalizer serialized with worker
-  writes; the run waits for the delivery grace and terminal framing may remain
-  open if an active destination write never returns. `_outcome_for_result` maps
-  a completed run's exit code and `_outcome_for_error` maps timeout,
+- The bracket transfers the adopted session once, preserving the first
+  terminal outcome. Inline delivery calls `_close_sink_session` directly.
+  Bounded delivery schedules close on the original daemon worker. Drain and
+  close share one settlement allowance. Terminal framing may remain open if an
+  active destination write never returns. `_outcome_for_result` maps a
+  completed run's exit code and `_outcome_for_error` maps timeout,
   cancellation, and earlier failures. A pipeline reports its first failing
   stage's exit code through `_pipeline_result_outcome`
   (`cuprum/_pipeline_sink.py`). Only categorical detail reaches the terminal
@@ -2518,39 +2516,51 @@ and framing in coordination across the two modules, and neither moves back to
 shorten a file.
 
 Overlapping grouped sessions coordinate through
-`cuprum/sinks/_github_actions_lease.py`. The registry keys one entry by
-`id(destination)` and verifies it with `is`, holding a strong reference so a
-live entry's key cannot be reused. A short registry lock covers lookup and
-insertion only; each destination's lock covers state transitions and the frame
-writes made through the session's `_write_frames`. That preserves the lock order
-`_SinkBracket.writer_lock` → destination lease lock and never reverses it. The
-first grouped session writes the group and stop command; later sessions join,
-write nothing, and adopt its token. The final close writes the resume token and
-`::endgroup::`, publishes deferred annotations in close order, and retires and
-removes the entry. Lookup retries after acquiring a destination lock that turns
-out to belong to a retired entry, so a waiter never joins a dead lease. A
-synchronous open acquires the destination lock with a one-second bound and
-raises `TimeoutError` rather than waiting indefinitely behind a stalled frame
-write. An annotation-only close uses the same bound but leaves the annotation
-queued when it expires, so the active grouped close or the next idle drain
-publishes it in close order; a grouped close waits for the in-flight
-publication instead, because abandoning its holder share would leave the lease
-permanently open. Bounded delivery runs those waits off the loop. A finalizer
-that outlives its caller's grace can still be a daemon at interpreter exit, so
-queued annotations it has not drained are lost, matching the existing
-bounded-delivery policy. A destination whose synchronous write needs the loop
-to progress already violates the `IO[str]` contract at its first frame. A close
-on a bounded-delivery daemon serializes under the bracket writer lock and then
-the destination lock. A concurrent open therefore either acquires the lock
-first and joins the existing lease, waits past ``acquire_timeout_s`` and raises
-`TimeoutError` without starting a lease, or acquires the retired entry after
-the close finishes within that wait, retries the lookup, and opens a fresh
-lease; it never shares the retired one. A failed opening, release, or
-annotation retires the entry and drops remaining deferred annotations; an
+`cuprum/sinks/_github_actions_lease.py`. Each generation uses a fresh
+`_DestinationLease` from `cuprum/sinks/_github_actions_lease_state.py`. The
+registry keys entries by `id(destination)` and checks identity with `is`. A
+strong reference prevents key reuse. A short registry lock protects lookup and
+insertion. Keep the lock order from `_SinkBracket.writer_lock` to the
+destination lease lock. The first grouped session writes the group and stop
+command. Later sessions adopt its token without writing a frame.
+
+`_StopCommandLeases.release` returns `threading.Event | None`. A holder leaving
+an annotation receives the generation's settlement event. Other holders receive
+`None`. The last holder writes the resume token and `::endgroup::`, then
+publishes deferred annotations in close order. Retirement signals the event
+even on failure. A later generation cannot inherit it.
+
+For bounded delivery, `_close_owned_session` calls `wait_settled` after close
+has released the holder share and locks. An earlier holder can therefore wait
+for publication without preventing the last holder from closing. Its worker
+remains charged even if the caller's settlement deadline expires. See the
+[ADR-0013 amendment][lease-amendment].
+
+[lease-amendment]: adrs/adr-0013-opt-in-github-actions-presentation-sink.md#amendment-on-2026-12-21
+
+Lookup retries after acquiring a destination lock that turns out to belong to a
+retired entry, so a waiter never joins a dead lease. A synchronous open
+acquires the destination lock with a one-second bound and raises `TimeoutError`
+rather than waiting indefinitely behind a stalled frame write. An
+annotation-only close uses the same bound but leaves the annotation queued when
+it expires, so the active grouped close or the next idle drain publishes it in
+close order. A grouped close waits for the in-flight publication instead,
+because abandoning its holder share would leave the lease permanently open.
+Bounded delivery runs those waits off the loop. A finalizer that outlives its
+caller's grace can still be a daemon at interpreter exit, so queued annotations
+it has not drained are lost, matching the existing bounded-delivery policy. A
+destination whose synchronous write needs the loop to progress already violates
+the `IO[str]` contract at its first frame. The worker finishes delivery before
+close takes the destination lock. A concurrent open therefore either acquires
+the lock first and joins the existing lease, waits past ``acquire_timeout_s``
+and raises `TimeoutError` without starting a lease, or acquires the retired
+entry after the close finishes within that wait, retries the lookup, and opens
+a fresh lease. It never shares the retired one. A failed opening, release, or
+annotation retires the entry and drops remaining deferred annotations. An
 unclosed grouped session keeps its lease, which is fail-closed by design. If
 the failed block may have delivered its stop command, the destination can stay
 shielded on that lost token, so later sessions' frames are ignored until a
-valid resume arrives; the adapter never publishes a resume it cannot verify.
+valid resume arrives. The adapter never publishes a resume it cannot verify.
 
 The lease's structured records live in
 `cuprum/sinks/_github_actions_lease_log.py`. That module reports through the
@@ -10878,8 +10888,8 @@ One `_SinkBracket` spans preparation and iteration. `SafeCmd.lines()` builds it;
 the finalizer as `tracking.sink_bracket`. The bracket enforces both ends of the
 take-once contract: `open_session` raises on a second open, and `_take_session`
 transfers the session out exactly once, so a repeated close cannot frame the
-run again. `open_session` records `bounded_delivery` and `delivery_grace_s`,
-because only the opener knows which delivery worker the run will actually start.
+run again. `open_session` retains the resolved `BoundedDelivery` policy or
+`None` on the bracket. Session closing reads the allowance from that policy.
 
 `cuprum/_line_stream_finalization.py` owns settlement. `_settle_line_iteration`
 runs on every exit — exhaustion, `aclose()` after a `break`, timeout,
@@ -11023,15 +11033,76 @@ dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
 accepted rationale and compatibility constraints.
 
-Bounded output has a parallel ownership seam: `_bounded_delivery.py` owns the
-shared byte-bounded FIFO and its daemon worker; `_command_execution_config.py`
-and `_pipeline_config.py` resolve destinations and retain setup ownership;
-`_delivery_lifecycle.py` closes the worker and publishes loop-side diagnostics;
-and `_sink_lifecycle.py` serializes presentation-session close after active
-writes. `_daemon_thread.py` bridges only these bounded teardown operations
-without depending on the event loop's shared default executor. See
-[ADR-025](adrs/adr-0025-bounded-output-delivery.md) for the queue, loss, and
-shutdown contract.
+### Presentation ownership
+
+[delivery-map]: repository-layout.md#bounded-delivery-modules
+[tee-design]: cuprum-design.md#74-tee-and-output-observation
+
+Check the [bounded delivery modules][delivery-map], [design][tee-design] and
+[ADR-0040](adrs/adr-0040-default-bounded-presentation-delivery.md) before
+changing the 256 KiB queue or 50 ms settlement default. Use
+`RunOutputOptions(delivery=None)` or `ConcurrentConfig(delivery=None)` to
+exercise the [inline compatibility route](v0-2-0-migration-guide.md).
+
+When testing admission, exhaust all 16 permits in `_delivery_admission`. Verify
+that only confirmed pre-launch failures roll back immediately. An uncertain
+start retains its reservation. A started worker remains charged until observed
+thread exit. Follow the routes bound by `_delivery_factory` before spawn. If
+cancellation wins during `_bounded_opening`, the claim in `_delivery_startup`
+must fail and the original worker must retire the late session without spawning
+a child.
+
+When changing defaults in `_delivery_options`, check both streams against one
+FIFO. Compare the source and retained charges in `_delivery_queue` with the
+saturating loss totals from `_delivery_counters`. Hold a writer across public
+completion and verify that `_delivery_drain` and `_ScheduledClose` consume one
+absolute deadline from `_delivery_settlement`. Only the original worker may
+finalize an adopted session after delivery settles.
+
+`_delivery_writer` serializes writes and flushes. Check loss reporting in
+`_delivery_lifecycle` and finalization in `_sink_session_operations` whenever
+changing the drain boundary.
+
+`_delivery_writer.py` and `sinks/github_actions.py` call
+`_delivery_standard.py`'s `_write_standard` to avoid holding CPython's buffer
+locks during shutdown. It bypasses only exact built-in `io.TextIOWrapper` and
+`io.BufferedWriter` layers over `io.FileIO` on file descriptors 1 and 2. The
+writer supplies an admission callback to check abandonment before each raw data
+write, including retries after short writes. Framing remains part of session
+opening and closing. No progress raises `BlockingIOError`. Application adapters
+retain their own semantics.
+
+`_delivery_payload.py` resolves binary and text destinations on the worker.
+`_delivery_report.py` freezes categorical losses and installs a `NullHandler` on
+`cuprum.delivery`. Unconfigured warnings cannot fall back to stderr.
+Configured handlers still receive records through normal propagation.
+
+### Delivery verification tools
+
+When supported CPython versions change, recheck the private thread registry and
+bytecode assumptions in `_delivery_bootstrap`. Run
+`uv run pytest -q cuprum/unittests/test_bounded_delivery_bootstrap.py` to
+verify interrupted launches.
+
+`make delivery-bench` runs public command workloads and emits JSON
+measurements. Set `DELIVERY_BENCH_BACKEND` to `python` or `rust` to choose the
+execution backend. See the [benchmark guide](../benchmarks/README.md) for
+workloads and output fields. Check the measurement harness with
+`uv run pytest -q scripts/tests/test_delivery_bench.py`.
+
+Run `uv run pytest -q -rs cuprum/unittests/test_delivery_reducers_crosshair.py`
+to check five PEP 316 contracts with CrossHair. They cover payload reservation
+and transfer, worker retirement, settlement deadlines and saturating counters.
+Each condition has a 60-second timeout. The tests skip if CrossHair cannot
+load. The delivery workflow rejects skips. A timeout gives no proof.
+
+`make delivery-model` explores the bounded lifecycle model, and
+`make delivery-model-negative` verifies that the two deliberate ownership
+mutations are detected. Both require FizzBee 0.5.4. Set `FIZZ` to the
+executable path when it is outside the default cache location. The
+[`delivery-model` CI workflow](../.github/workflows/delivery-model.yml) runs
+these checks. Bounds, assumptions and production correspondence are in the
+[model guide](../verification/delivery/README.md).
 
 A process-level complement sits outside those run-owned seams. CPython flushes
 `sys.stdout` and `sys.stderr` after every `atexit` callback, so a reader that
@@ -11563,22 +11634,8 @@ alongside the `cuprum/_pipeline_types.py` dataclasses. `_enforce_allowlist` and
 lets `cuprum._command_internals` reuse both on the single-command path without
 inheriting the pipeline's event traffic.
 
-`cuprum/_sink_lifecycle.py` holds the presentation-sink session lifecycle the
-two runners share: the `_SinkBracket` that is the take-once owner of one run's
-session, opening it before the work starts (`_open_sink_session`, with
-`_command_session_start` framing a single command), closing it on every
-terminal path (`_close_sink_session`), and mapping a result or an error onto
-the bounded `SessionOutcome` set (`_outcome_for_result`, `_outcome_for_error`).
-It also holds `_close_sink_and_drain_after_failure`, the pair every failure
-branch that ends a run before finalization owes: close the bracket with the
-error outcome, then drain the observe-hook tasks. The ordering is the whole
-point of the helper — `_SinkBracket.close` clears its session on the first
-call, so an error close issued after some other close would silently do nothing
-— and it is the caller's shape, not the helper's, that decides the finalization
-label passed in. `cuprum/_pipeline_sink.py` keeps only the pipeline's own
-result mapping, `_pipeline_result_outcome`, which reports the first failing
-stage's exit code; the command-versus-pipeline split there is the shape of the
-run, not of the session.
+See [bounded delivery modules](repository-layout.md#bounded-delivery-modules)
+for session ownership, outcome selection and closing.
 
 ### CommandResult timing and child-resource accounting
 
@@ -12279,21 +12336,19 @@ one a teardown merely absorbed.
 
 ### One execution budget
 
-A configured `timeout` is a budget for the *run*, not for each wait inside it.
-The run samples one monotonic instant immediately before it spawns and carries
-it as `_SubprocessExecution.started_at`; every phase from that instant on — the
-spawn itself, the exit wait, and the post-exit boundaries — then spends the
-remainder measured from it, through the single expression
-`cuprum._subprocess_deadline._deadline_for_collection`. Its arithmetic lives in
-the pure kernel `_remaining_budget`, which the exit wait, the streamed
-post-exit boundary, and the line-stream collect all reach.
+A configured `timeout` provides one budget for the exit wait and post-exit
+collection. With bounded delivery, start the clock before opening the sink.
+Both opening and spawning consume the budget. With inline delivery, a direct
+run or `lines()` starts before spawn and a pipeline starts at collection after
+stage spawn. The pipeline uses `_collection_deadline` to preserve that
+distinction.
 
-The start is sampled *after* the preparation that precedes the spawn — the
-allowlist and catalogue checks, the `plan` event, the before hooks, and
-building the execution bundle, all in `_prepare_owned_command` — so that
-preparation is outside this budget and a slow preparation is not bounded by
-`timeout`. The budget covers the spawn and everything after it, and nothing
-before it.
+For direct commands, `_SubprocessExecution.started_at` carries the monotonic
+start into the exit wait and post-exit boundaries. The pure kernel
+`_remaining_budget` supplies the arithmetic used by
+`cuprum._subprocess_deadline._deadline_for_collection`. Preparation in
+`_prepare_owned_command`, including authorization, the plan event and before
+hooks, precedes that clock sample. Bounded sink initialization follows it.
 
 The exit wait used to be the exception: it wrapped itself in a fresh relative
 `execution.timeout`, which refunded the time the spawn had already spent. A run

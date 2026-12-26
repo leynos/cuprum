@@ -174,6 +174,50 @@ Treat `_READ_SIZE = 65536`, per-chunk flush, `bytearray.extend` plus final
 decode, and callback line splitting as hypotheses. The harness exists to test
 them, not to assume them.
 
+## Bounded presentation delivery
+
+Run the serial queue, worker memory and public command sweep with
+`make delivery-bench > dist/delivery-bench.json` after creating `dist/`. The
+target uses the pure Python backend by default. Repeat with
+`DELIVERY_BENCH_BACKEND=rust` when the optional extension is installed. A
+forced backend that is unavailable fails instead of producing fallback data.
+
+The default sweep uses three trials, 16 KiB and 64 KiB chunks, 64 KiB, 256 KiB
+and 1 MiB queue capacities, 10 ms, 50 ms and 250 ms settlement allowances, and
+1, 4, 16 and 32 blocked workers. A controlled event holds one write or flush
+before 32 more chunks are offered. The report separates queued source bytes,
+the active payload, refused bytes and unconfirmed bytes. After measurement the
+harness releases each operation and joins its thread. Real `run_sync()` trials
+emit 1 MiB with full capture and compare silent capture, explicit inline echo
+and explicit bounded echo at each requested grace. Output reports actual chunk
+sizes, captured and delivered bytes, and completion through loop shutdown.
+
+The JSON schema version is 1. Each report records host, Python version,
+resolved backend, inputs, individual trials and observed settlement median,
+95th percentile and maximum. The first command trial in each scenario is
+labelled cold and later trials warm. These labels describe this interpreter's
+first invocation and do not claim a cold operating-system cache. Worker memory
+reports Linux resident and virtual deltas and traced Python allocations.
+Allocator reuse can reduce later deltas, so repeat the entire command in a
+fresh interpreter when comparing concurrency limits. Virtual memory includes
+stack and allocator reservations and is distinct from resident memory.
+
+Controlled sinks retain no adapter data. Adapter retention is explicitly zero
+in those trials. The measurements exclude caller destination buffers and
+child-process memory. Arbitrary destination allocation cannot be bounded by a
+presentation queue. The separate `adapters` rows measure partial-line
+retention, completed line size and escaping expansion for each capacity and
+chunk size. Each trial feeds 32 chunks without a terminator to the production
+limiter, finishes the line and escapes a title of percent signs. All queue
+values refer to original source bytes. The controlled ASCII workload has equal
+source and encoded payload sizes.
+
+Use `DELIVERY_BENCH_ARGS` to narrow or extend the sweep, for example
+`make delivery-bench DELIVERY_BENCH_ARGS='--trials 1 --workers 1 4'`. Finite,
+nonnegative grace values and positive integer dimensions are required. Every
+capacity must fit the largest chunk. The watchdog allows ten seconds beyond the
+grace, and their sum must fit within `threading.TIMEOUT_MAX`.
+
 ## Import-time measurement
 
 `import_time_benchmark.py` measures the fixed cost a process pays to import
