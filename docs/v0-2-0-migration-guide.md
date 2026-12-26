@@ -1021,9 +1021,12 @@ use up to one second after forcibly killing the group for settlement.
 `OWN_GROUP` permits Cuprum to reclaim descendants in the owned group; under
 `INHERIT`, only the direct child may be signalled.
 
-With bounded delivery (the beta4 candidate default), the pipeline timeout
-starts before presentation preparation for stage one. Sink opening and stage
-spawn reduce the remaining wait and collection budget. Explicit
+Published beta3 starts the pipeline timeout at collection after spawn, even
+when the caller explicitly selects bounded delivery.
+
+In the beta4 candidate, the pipeline timeout with bounded delivery starts
+before presentation preparation for stage one. Sink opening and stage spawn
+reduce the remaining wait and collection budget. Explicit
 `RunOutputOptions(delivery=None)` keeps the inline pipeline timeout starting at
 collection after spawn. Inline sink operations can block deadline handling.
 Bounded drain and close share a separate settlement allowance (50 ms by

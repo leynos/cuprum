@@ -4598,14 +4598,18 @@ for the whole run. Whatever the wait for the child leaves unused is what the
 collection that follows gets, so a run whose child exited promptly still ends
 at the configured deadline if its readers cannot finish.
 
-With bounded delivery (the beta4 candidate default), a pipeline starts its
-timeout clock before preparing presentation for the first stage. Opening the
-sink and spawning the stages reduce the time left to wait for processes and
-collect output. Explicit `RunOutputOptions(delivery=None)` keeps the inline
-pipeline clock starting at collection, after stage spawn. A direct run or
-`lines()` starts its clock before spawning the child.
+Published beta3 starts the pipeline timeout at collection after stage spawn,
+even when the caller explicitly selects bounded delivery.
 
-These cleanup waits can extend the call beyond the execution deadline.
+In the beta4 candidate, a pipeline using bounded delivery starts its timeout
+clock before preparing presentation for the first stage. Opening the sink and
+spawning the stages reduce the time left to wait for processes and collect
+output. Explicit `RunOutputOptions(delivery=None)` keeps the inline pipeline
+clock starting at collection, after stage spawn. A direct run or `lines()`
+starts its clock before spawning the child.
+
+In the beta4 candidate, these cleanup waits can extend the call beyond the
+execution deadline.
 
 - Bounded presentation has one separate allowance for drain and close
   together (50 ms by default). A sink call already in progress may finish
@@ -5816,10 +5820,11 @@ the child's timeout expired inside that window it would kill only the
 interpreter and leave the stages behind. A margin comfortably above the grace
 period — the 30 seconds here against 0.5 — makes it far more likely that the
 pipeline teardown finishes before the outer timeout fires. It reduces the risk
-of orphaned stages. With bounded delivery, the pipeline clock starts before
-presentation preparation and stage spawn. Inline pipelines start their clock at
-collection after spawn. In either case, allow for teardown and scheduling
-delays. If the outer timeout wins, it kills only the child interpreter.
+of orphaned stages. In the beta4 candidate, bounded pipelines start their clock
+before presentation preparation and stage spawn. Inline pipelines and all
+published beta3 pipelines start their clock at collection after spawn. In
+either case, allow for teardown and scheduling delays. If the outer timeout
+wins, it kills only the child interpreter.
 
 Pass the value through explicitly, as above: a child started with no `env`
 argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
