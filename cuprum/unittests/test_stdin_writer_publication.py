@@ -72,6 +72,10 @@ class _RaisingObservation:
         self._failure = failure
         self.events: list[str] = []
 
+    def monotonic_clock(self) -> float:
+        """Stamp the writer independently of the failing observation."""
+        return 12.5
+
     def emit(self, phase: str, details: object) -> None:
         """Record the phase, then fail as caller code would."""
         _ = details

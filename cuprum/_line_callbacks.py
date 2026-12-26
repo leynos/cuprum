@@ -1,19 +1,8 @@
-"""Composition of per-line callbacks for subprocess output streams.
+"""Compose command and pipeline line hooks with stream observation.
 
-Single commands and pipelines fan out each decoded line to observation
-hooks and the caller's ``on_line`` hook. Stamp the event once against the
-run's monotonic start so deferred observation cannot change its timestamp.
-
-When nothing observes lines (no observe hooks, no ``on_line``), composition
-returns ``None`` so the zero-callback drain path keeps its current cost.
-
-The composed callback returns whatever ``on_line`` returned, so a hook that
-answers with an awaitable holds the read loop: that is what lets the
-``lines()`` driver's bounded queue push back on a chatty child. Observe-hook
-work is bounded the same way: once the run retains
-:data:`cuprum._observe_task_retention._OBSERVE_TASK_CEILING` unfinished observer
-tasks, the next line's observation waits for one of them to finish, which holds
-the read loop and, through it, the child's pipe.
+Stamp each event once before deferred delivery. Awaitable hooks and the
+observer task ceiling apply backpressure to the reader. Without observers
+or a user hook, composition returns ``None``.
 """
 
 from __future__ import annotations
@@ -150,20 +139,10 @@ class _LineEmissionContext:
 
 @dc.dataclass(frozen=True, slots=True)
 class _StageStreamCallbacks:
-    """The per-stream values a caller supplies; the clock is not one of them.
+    """Bind the hook, reader cancellation query and optional activity tracker.
 
-    Attributes
-    ----------
-    pid:
-        Subprocess identifier attached to observe events; ``None`` before
-        spawn.
-    on_line:
-        The caller's line callback, when one is registered.
-    started_at:
-        Monotonic reference the ``at`` stamps are measured from. It must be a
-        reading of the observation's own clock, which is why the composing
-        helper takes the observation rather than a clock alongside it.
-
+    The start time and the composing observation must share a clock so that
+    deferred delivery measures elapsed time from the correct origin.
     """
 
     pid: int | None

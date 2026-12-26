@@ -21,7 +21,10 @@ from cuprum._subprocess_stream_direct import (
     _reconcile_unbounded,
     _reconcile_within_allowance,
 )
-from cuprum._subprocess_stream_recovery import _cancel_and_collect_settled_payloads
+from cuprum._subprocess_stream_recovery import (
+    _cancel_and_collect_settled_payloads,
+    _settled_consumer_failure,
+)
 from cuprum._subprocess_stream_settlement import _reconcile_bounded
 from cuprum._subprocess_timeout import _handle_stream_timeout, _timeout_timestamp
 from cuprum._subprocess_wait_types import (
@@ -132,7 +135,9 @@ def _raise_stream_timeout(
         exc,
         payloads=(stdout_text, stderr_text),
         timeout=timeout,
-        exited_at=_timeout_timestamp(ctx.exited_at),
+        exited_at=_timeout_timestamp(
+            ctx.exited_at, clock=ctx.execution.observation.monotonic_clock
+        ),
     )
 
 
@@ -184,6 +189,16 @@ async def _reconcile_collection_timeout(
         )
     stdout_drain, stderr_drain = drains
     if expiry.preserve:
+        # The join can finish a consumer after the round captured its done set.
+        # Its exception must remain an error even though reconciliation supplies
+        # an empty capture for that stream. A run deadline still takes precedence
+        # on the non-preserving branch below.
+        failure = _settled_consumer_failure(ctx.tasks.consumers)
+        if failure is not None:
+            await _shielded_cleanup(
+                _finalize_capture_handles(drains, ctx.tasks.captures)
+            )
+            raise failure
         return stdout_drain, stderr_drain
     await _shielded_cleanup(
         _finalize_capture_handles(

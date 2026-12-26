@@ -232,7 +232,9 @@ async def _expire_line_stream(expiry: _LineStreamExpiry) -> typ.NoReturn:
         expiry.exc,
         payloads=(stdout_drain.payload, stderr_drain.payload),
         timeout=expiry.execution.timeout,
-        exited_at=_subprocess_timeout._timeout_timestamp(expiry.exited_at),
+        exited_at=_subprocess_timeout._timeout_timestamp(
+            expiry.exited_at, clock=expiry.execution.observation.monotonic_clock
+        ),
     )
 
 

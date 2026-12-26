@@ -76,7 +76,9 @@ async def _finalize_captures_and_raise_if_io_finished_late(
         TimeoutError(),
         payloads=(request.drains[0].payload, request.drains[1].payload),
         timeout=timeout,
-        exited_at=_timeout_timestamp(request.exited_at),
+        exited_at=_timeout_timestamp(
+            request.exited_at, clock=request.execution.observation.monotonic_clock
+        ),
     )
 
 

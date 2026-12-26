@@ -216,5 +216,5 @@ async def _reconcile_after_timeout(
         error,
         payloads=(stdout_drain.payload, stderr_drain.payload),
         timeout=execution.timeout,
-        exited_at=_timeout_timestamp(),
+        exited_at=_timeout_timestamp(clock=execution.observation.monotonic_clock),
     )

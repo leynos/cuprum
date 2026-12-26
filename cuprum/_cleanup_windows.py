@@ -11,7 +11,6 @@ every route that honours it rather than only the one that was edited.
 from __future__ import annotations
 
 import contextlib
-import time
 import typing as typ
 
 # A run with no configured timeout is unbounded, so settled cleanup bounds its
@@ -33,21 +32,12 @@ _READER_SETTLE_S = _INCOMPLETE_CLEANUP_DRAIN_S / 2
 
 
 def _observation_clock(observation: object) -> cabc.Callable[[], float]:
-    """Return *observation*'s monotonic clock, or the process clock.
-
-    Observations injected by tests and production runs alike may publish a
-    ``monotonic_clock``; falling back to :func:`time.monotonic` keeps the one
-    extraction shared by the stdin writer, the writer watch, and the drain.
-
-    Returns
-    -------
-    collections.abc.Callable[[], float]
-        The callable that reads the relevant monotonic clock.
-    """
+    """Return the run clock or raise TypeError if absent or non-callable."""
     clock = getattr(observation, "monotonic_clock", None)
-    if callable(clock):
-        return typ.cast("cabc.Callable[[], float]", clock)
-    return time.monotonic
+    if not callable(clock):
+        msg = "observation must supply a callable monotonic_clock"
+        raise TypeError(msg)
+    return typ.cast("cabc.Callable[[], float]", clock)
 
 
 def _retrieve_task_outcome(task: asyncio.Future[typ.Any]) -> None:

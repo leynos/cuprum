@@ -20,6 +20,7 @@ from hypothesis import strategies as st
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
 
+from cuprum._cleanup_windows import _observation_clock
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_timeout import (
     _handle_stream_timeout,
@@ -295,3 +296,12 @@ def test_handle_stream_timeout_requires_configured_timeout() -> None:
             timeout=None,
             exited_at=0.0,
         )
+
+
+@pytest.mark.parametrize(
+    "observation", [None, object(), types.SimpleNamespace(monotonic_clock=3)]
+)
+def test_missing_or_invalid_run_clock_is_rejected(observation: object) -> None:
+    """A malformed observation must never switch the drain to another clock."""
+    with pytest.raises(TypeError, match="callable monotonic_clock"):
+        _observation_clock(observation)

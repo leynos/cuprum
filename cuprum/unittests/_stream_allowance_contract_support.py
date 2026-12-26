@@ -156,6 +156,7 @@ def _legacy_execution() -> _SubprocessExecution:
             capture_bytes=False,
             observation=types.SimpleNamespace(
                 started_pid=None,
+                monotonic_clock=lambda: 5.0,
                 emit=lambda _phase, _details: None,
             ),
             timeout=None,
