@@ -21,7 +21,11 @@ if typ.TYPE_CHECKING:
         _ConsumerPair,
     )
 
-__all__ = ["_cancel_and_collect_settled_payloads", "_settled_consumer_results"]
+__all__ = [
+    "_cancel_and_collect_settled_payloads",
+    "_settled_consumer_failure",
+    "_settled_consumer_results",
+]
 
 
 def _cancel_and_collect_settled_payloads(
@@ -94,3 +98,16 @@ def _settled_result(consumer: _Consumer) -> _CapturedDrain | None:
         # the timeout the caller is owed.
         return None
     return consumer.result()
+
+
+def _settled_consumer_failure(consumers: _ConsumerPair) -> BaseException | None:
+    """Read a settled consumer's own failure, excluding cancellation."""
+    for consumer in consumers:
+        if consumer is None or not consumer.done():
+            continue
+        if consumer.cancelled():
+            continue
+        failure = consumer.exception()
+        if failure is not None:
+            return failure
+    return None

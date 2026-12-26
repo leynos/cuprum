@@ -318,6 +318,7 @@ def test_late_io_finalizes_captures_before_raising(
         on_line=object(),
         line_activity=late,
         observation=types.SimpleNamespace(
+            monotonic_clock=lambda: 111.0,
             started_pid=4242,
             emit=record_emit,
         ),

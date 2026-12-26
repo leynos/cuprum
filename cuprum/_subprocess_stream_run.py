@@ -115,49 +115,12 @@ async def _settle_group_and_reconcile_consumers(
     tasks: _RunTaskOwnership,
     context: _DrainContext,
 ) -> _DrainPair:
-    """Settle an owned group, then reconcile every task the run still owns.
+    """Settle the group, reconcile owned tasks and release output transports.
 
-    The leader has exited but its group may not have, so the group is settled
-    first: a descendant still holding the pipes is what makes the gather fail,
-    and no drain can succeed until it is gone.
-
-    What follows is the run's *whole* reconciliation, not the consumers alone.
-    A cancellation can arrive at either of the two awaits preceding the gather,
-    and at the heartbeat stop the stdin writer has not been reached at all:
-    settling the group releases the child's stdin, but releasing a pipe is not
-    the same as having settled the task writing to it. A writer parked on a full
-    pipe — a descendant that inherited stdin without reading it — would then
-    outlive the run that spawned it, and under ``INHERIT`` no group signal
-    releases it either. ``_reconcile_run_tasks`` accounts for every task on this
-    route exactly as it does on the others.
-
-    ``gather`` re-raises the first failure and leaves its sibling running, so a
-    reader wedged on a pipe would outlive the run it belonged to. Reconcile it as
-    every other exit path does: the drain absorbs what it finds, which is right
-    while another error is propagating — and here the consumer failure *is* that
-    error.
-
-    *context* is the caller's, built by :func:`_drain_context`, because the two
-    routes disagree about what the drained text is for. The deadline's expiry
-    becomes a ``TimeoutExpired`` the caller receives, so a capturing run asks for
-    the run's capture policies and hands the drained text on. A route re-raising some
-    other error asks for ``False``, settling promptly rather than spending the
-    capture grace on text nobody will read.
-
-    Both phases run under **one** shield, not two. ``_shielded_cleanup``
-    finishes its task and then re-raises the caller's cancellation, so two
-    sequential shielded calls are not one shielded sequence: a cancellation
-    during the first would exit this helper before the second was awaited,
-    leaving tasks unreconciled. Composing them into one coroutine makes the
-    shield cover the pair.
-
-    The child's output transports are released in a ``finally`` inside that
-    same shield, for the reason the exit wait's handlers give: settlement and
-    reconciliation cancel readers but close no pipes, and a reader cancelled
-    before end-of-file leaves its parent-side descriptor with the transport
-    that owns it. Composing the release with the pair rather than awaiting it
-    after ``_shielded_cleanup`` is what keeps a cancellation that interrupts
-    the reconciliation from skipping it.
+    One shield covers all three effects so caller cancellation cannot skip
+    reconciliation or descriptor release. The caller supplies capture policy
+    through its drain context, preserving timeout output and discarding text
+    while another failure propagates.
 
     Returns
     -------
@@ -183,6 +146,40 @@ def _raise_consumer_failure(failure: BaseException) -> typ.NoReturn:
     raise failure
 
 
+async def _settle_collection_writer(tasks: _RunTaskOwnership, *, hold: bool) -> None:
+    """Hold the writer within its work window or apply the ordinary settle."""
+    if hold:
+        await _hold_stdin_writer(
+            tasks.stdin_task, tasks.stdin_log, consumers=tasks.consumers
+        )
+    else:
+        await _await_stdin_writer(tasks)
+
+
+def _raise_published_writer_failure(tasks: _RunTaskOwnership) -> None:
+    """Preserve a writer's published failure before checking consumer outcomes."""
+    failure = _writer_failure(tasks.stdin_task, tasks.stdin_log)
+    if failure is not None:
+        _raise_consumer_failure(failure)
+
+
+async def _raise_completed_consumer_failure(tasks: _RunTaskOwnership) -> None:
+    """Wait for consumer outcomes and raise the selected failure unchanged."""
+    failure = await _await_consumer_outcomes(tasks.consumers)
+    if failure is not None:
+        _raise_consumer_failure(failure)
+
+
+async def _gather_and_decode_drains(
+    execution: _SubprocessExecution, tasks: _RunTaskOwnership, pid: int | None
+) -> _DrainPair:
+    """Gather quiet consumers and decode each stream in its original slot."""
+    return _decode_consumer_drains(
+        await asyncio.gather(*(_consumer_awaitable(task) for task in tasks.consumers)),
+        context=_drain_context(execution, tasks, pid, preserve=True),
+    )
+
+
 async def _await_stream_consumers(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
@@ -190,12 +187,7 @@ async def _await_stream_consumers(
     *,
     unproven: bool = False,
 ) -> _DrainPair:
-    """Stop the idle monitor, settle the writer, and gather the consumers.
-
-    An unproven supervised drain bounds the writer with its work window, so it
-    waits for the writer rather than applying the fixed settle that would
-    cancel a producer the window still has time for. Every other route keeps
-    the bounded settle.
+    """Stop idle monitoring, settle the writer, check failures and decode drains.
 
     Returns
     -------
@@ -203,31 +195,26 @@ async def _await_stream_consumers(
         The decoded stdout and stderr drains.
     """
     await _stop_idle_monitor(execution.idle)
-    held = unproven and execution.supervises_descendants
-    if held:
-        await _hold_stdin_writer(
-            tasks.stdin_task, tasks.stdin_log, consumers=tasks.consumers
-        )
-    else:
-        await _await_stdin_writer(tasks)
-    writer_failure = _writer_failure(tasks.stdin_task, tasks.stdin_log)
-    if writer_failure is not None:
-        _raise_consumer_failure(writer_failure)
-    # A cancelled consumer or short-stopped drain is a failure even though
-    # the task is settled; gather only once every consumer ended quietly.
-    failure = await _await_consumer_outcomes(tasks.consumers)
-    if failure is not None:
-        _raise_consumer_failure(failure)
-    # Gather the awaitables, not the tasks: an absent stream's ``None`` slot
-    # must settle to that stream's own empty capture in the right position.
-    return _decode_consumer_drains(
-        await asyncio.gather(*(_consumer_awaitable(task) for task in tasks.consumers)),
-        context=_drain_context(execution, tasks, pid, preserve=True),
+    await _settle_collection_writer(
+        tasks, hold=unproven and execution.supervises_descendants
     )
+    _raise_published_writer_failure(tasks)
+    await _raise_completed_consumer_failure(tasks)
+    return await _gather_and_decode_drains(execution, tasks, pid)
 
 
-async def _collect_stream_output(ctx: _CollectionContext) -> _DrainPair:
-    """Collect the stream consumers under one shared deadline.
+async def _settle_cleanup_and_collect_with_timeout_reconciliation(
+    ctx: _CollectionContext,
+) -> _DrainPair:
+    """Settle supervised cleanup, collect drains and reconcile collection timeouts.
+
+    Observe writer completion, await supervised cleanup, stop idle monitoring,
+    settle or hold stdin, check writer and consumer failures, and decode the
+    drains within the shared deadline. On timeout, reconcile every owned task
+    and finalize captures before propagating late I/O expiry. Other failures
+    reconcile within the cleanup allowance and re-raise. Check late I/O on
+    success too, finalizing capture handles when lateness requires a timeout,
+    then settle relay diagnostics before returning drains.
 
     Returns
     -------
@@ -357,15 +344,9 @@ async def _run_subprocess_with_streams(
         tasks,
         pid,
     )
-    stdout_drain, stderr_drain = await _collect_stream_output(
-        _CollectionContext(
-            process,
-            execution,
-            tasks,
-            pid,
-            exited_at=exited_at,
-        )
-    )
+    collection = _CollectionContext(process, execution, tasks, pid, exited_at=exited_at)
+    drains = await _settle_cleanup_and_collect_with_timeout_reconciliation(collection)
+    stdout_drain, stderr_drain = drains
     # The success path's half of the cleanup contract. The teardown routes all
     # reach this through ``_reconcile_run_tasks``, and the pipeline's result
     # path calls it beside its own assembly; a run that simply reaches EOF owns
@@ -374,18 +355,13 @@ async def _run_subprocess_with_streams(
     # the same reason the teardown is: the drains and sinks are half-closed
     # once this starts, and a cancellation that landed here would return a
     # result naming files the run still means to remove.
-    await _shielded_cleanup(
-        _finalize_capture_handles(
-            (stdout_drain, stderr_drain),
-            tasks.captures,
-        )
-    )
+    await _shielded_cleanup(_finalize_capture_handles(drains, tasks.captures))
     return exit_code, exited_at, stdout_drain, stderr_drain, spawn.relay_diagnostics
 
 
 __all__ = [
-    "_collect_stream_output",
     "_run_subprocess_with_streams",
+    "_settle_cleanup_and_collect_with_timeout_reconciliation",
     "_settle_owned_group_before_draining",
     "_wait_for_streamed_process_exit",
 ]

@@ -71,9 +71,7 @@ def _watch_writer_completion(
         completion.cancelled = writer.cancelled()
         idle.set()
         return completion
-    clock: cabc.Callable[[], float] = _observation_clock(
-        getattr(execution, "observation", None)
-    )
+    clock: cabc.Callable[[], float] = _observation_clock(execution.observation)
 
     def record(task: asyncio.Future[typ.Any]) -> None:
         """Record the writer's completion, taken when the task settled.

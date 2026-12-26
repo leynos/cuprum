@@ -179,7 +179,9 @@ def _raise_direct_writer_timeout(
         exc,
         payloads=(None, None),
         timeout=execution.timeout,
-        exited_at=_subprocess_timeout._timeout_timestamp(exited_at),
+        exited_at=_subprocess_timeout._timeout_timestamp(
+            exited_at, clock=execution.observation.monotonic_clock
+        ),
     )
 
 

@@ -331,7 +331,7 @@ def _translate_run_timeout(
 def _timeout_timestamp(
     observed: float | None = None,
     *,
-    clock: cabc.Callable[[], float] = time.perf_counter,
+    clock: cabc.Callable[[], float],
 ) -> float:
     """Supply a clock reading only if the caller has no recorded exit."""
     return clock() if observed is None else observed

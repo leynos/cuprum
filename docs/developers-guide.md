@@ -3344,8 +3344,14 @@ It uses the published exit report to avoid a second channel read when the first
 record was final. It records incomplete cleanup before publishing diagnostics
 against the current observation, then closes the channel even if the reporter
 raises. When translating a stream timeout, pass the recorded exit time to
-`_handle_stream_timeout` via `_timeout_timestamp`. Its injectable clock
-supplies only missing times.
+`_handle_stream_timeout` via `_timeout_timestamp`. Supply the run's monotonic
+clock explicitly. Only a missing exit time causes a read. A supplied
+observation with a missing or non-callable clock raises `TypeError`. A
+supervisor configured without an observation uses its own monotonic clock.
+
+During supervisor startup, translate only expiry of the run's deadline into
+`TimeoutExpired`. A `TimeoutError` raised by the startup operation itself
+propagates unchanged, including when the run has no timeout.
 
 The record delegates channel reads and decoding to `_SupervisorRecordReader` in
 `_supervisor_record_reader.py`. The reader returns the decoded record and any
@@ -11959,21 +11965,21 @@ the exit wait. The direct child exiting settles the wait and nothing else: for
 an owning run a descendant the child left behind can still hold the run's
 inherited pipes, so the consumers never see EOF and the run would otherwise
 wait past its own deadline — the timeout silently covering only the first half.
-`_collect_stream_output` in `cuprum/_subprocess_stream_run.py` therefore puts
-the whole post-exit boundary under one `asyncio.timeout`, whose argument is
-`_deadline_for_collection`: what remains of the same `perf_counter`-based
-budget the exit wait was scheduled against, or `None` for an unconfigured
-timeout, keeping a run without a deadline unbounded here exactly as everywhere
-else.
 
-The deadline is passed as the `asyncio.timeout` argument rather than read into
-a local, so it is measured immediately before the scope it bounds. Computing a
-duration first and reusing it would let the awaits before the gather spend part
-of the budget and still hand the gather the whole of it, so the run would
-outlast the timeout it was given. Bounding the heartbeat stop and the writer
-await matters as much as bounding the gather: a descendant that inherits the
-child's stdin without reading it leaves the writer parked in `drain` on a full
-pipe, and a timeout starting after that await would never be reached at all.
+`_settle_cleanup_and_collect_with_timeout_reconciliation` in
+`cuprum/_subprocess_stream_run.py` watches the writer, settles supervised
+cleanup and starts the bounded collection. The wait loop recalculates the
+remaining budget on each round, including callback notifications. The
+collection stops idle monitoring and handles stdin before checking writer and
+consumer failures and decoding the drains. A descendant that inherits stdin
+without reading can leave the writer parked in `drain` on a full pipe. Starting
+the deadline after the writer await would miss this case.
+
+If the EOF window expires while cleanup is unproven, reconciliation can
+preserve settled output. A failed consumer still raises its own error on that
+path. In particular, a strict decoding error must never become a successful
+empty capture. A run deadline or caller cancellation retains its own failure
+precedence.
 
 Bounding the scope is necessary but not sufficient, because a deadline can
 expire and still never reach its handler inside it. Cancelling a task suspended
@@ -11999,13 +12005,12 @@ cleanup rather than disappearing. The bounded close is what makes the run
 terminate on its deadline under both policies; the shield only shortens the
 path to that termination under `OWN_GROUP`.
 
-Expiry takes the ordinary error route rather than a special one:
-`_settle_group_and_reconcile_consumers` settles the group — precisely what
-releases the pipes the descendant held — before `_handle_stream_timeout` raises
-the internal `_SubprocessTimeoutError`, which `_subprocess_execution.py`
-converts into the public `TimeoutExpired` just as it does for a deadline
-expiring during the exit wait. One failure contract covers both halves, and no
-expiry path leaves the group unsettled.
+When the run deadline expires, `_settle_group_and_reconcile_consumers` settles
+the group — precisely what releases the pipes the descendant held — before
+`_handle_stream_timeout` raises the internal `_SubprocessTimeoutError`, which
+`_subprocess_execution.py` converts into the public `TimeoutExpired` just as it
+does for a deadline expiring during the exit wait. One failure contract covers
+both halves, and no expiry path leaves the group unsettled.
 
 The three post-exit awaits — stopping the idle monitor, awaiting the stdin
 writer, and the gather — sit inside **one** boundary, and the cleanup that

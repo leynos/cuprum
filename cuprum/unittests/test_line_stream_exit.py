@@ -294,7 +294,7 @@ def test_failed_line_stream_exit_reconciles_with_the_outcome_capture_policy(
             capture_stdout=_STDOUT_POLICY,
             capture_stderr=_STDERR_POLICY,
             capture_bytes=False,
-            observation=object(),
+            observation=types.SimpleNamespace(monotonic_clock=lambda: 0.5),
             timeout=0.5,
         ),
     )

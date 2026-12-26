@@ -100,8 +100,11 @@ class _SupervisorRecord:
         The observation also supplies the monotonic clock, so the exit stamp is
         measured on the same clock the run's deadline is.
         """
+        clock = (
+            time.monotonic if observation is None else _observation_clock(observation)
+        )
         self.observation = observation
-        self.clock = _observation_clock(observation)
+        self.clock = clock
 
     def set_cleanup_grace(self, grace: float) -> None:
         """Bound cleanup settlement by the run's grace plus the allowance."""

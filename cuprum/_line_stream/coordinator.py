@@ -178,7 +178,7 @@ async def _await_line_stream_exit(
             exc,
             payloads=(stdout_drain.payload, stderr_drain.payload),
             timeout=execution.timeout,
-            exited_at=_timeout_timestamp(),
+            exited_at=_timeout_timestamp(clock=execution.observation.monotonic_clock),
         )
     except asyncio.CancelledError:
         run.telemetry.emit(LineStreamPhase.CANCELLED)

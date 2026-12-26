@@ -5,9 +5,8 @@ that exists only for POSIX hosts *without* procfs is never executed on the
 platform it was written for. That gap hid the ``ps`` route of the zombie-aware
 exit probe (``tests/helpers/process_exit.py``) from the platform which depends
 on it, and it left the session and process-group promises unexecuted on macOS.
-This module is the manifest the advisory leg runs: the modules it selects, the
-cases it deliberately removes with a reason, and the node IDs whose passing is
-the point of the exercise.
+This manifest selects modules, records justified deselections and names
+the cases that must pass.
 
 The run is guarded by ``tests.helpers.required_outcomes``, which fails on a
 skip, an xfail, an empty selection, or any other outcome that would let the leg
@@ -99,6 +98,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_reconciliation_contracts.py",
     "cuprum/unittests/test_stream_pipe_window_contracts.py",
     "cuprum/unittests/test_stream_notification_expiry.py",
+    "cuprum/unittests/test_stream_collection_steps.py",
     "cuprum/unittests/test_stream_work_window_contracts.py",
     "cuprum/unittests/test_stream_late_eof_contracts.py",
     "cuprum/unittests/test_stream_abandonment_contracts.py",
@@ -108,10 +108,12 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_allowance_capture_contracts.py",
     "cuprum/unittests/test_stream_capture_abandonment_contracts.py",
     "cuprum/unittests/test_stream_reconciliation_capture_contracts.py",
+    "cuprum/unittests/test_stream_preserving_expiry_failure.py",
     "cuprum/unittests/test_stream_stdin_reclaim_contracts.py",
     "cuprum/unittests/test_supervisor_communicate_shim_contracts.py",
     "cuprum/unittests/test_supervisor_reclaim_channel_deadlines.py",
     "cuprum/unittests/test_supervisor_startup_reclaim_contracts.py",
+    "cuprum/unittests/test_supervisor_startup_timeout_identity.py",
     "cuprum/unittests/test_supervisor_teardown_deadline_contracts.py",
     "cuprum/unittests/test_supervisor_teardown_remaining_allowance_contracts.py",
 )

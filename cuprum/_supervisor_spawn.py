@@ -226,16 +226,25 @@ async def _start_with_deadline(
     ------
     TimeoutExpired
         If the remaining budget expires during interruptible startup.
+    TimeoutError
+        If supervisor startup fails independently of the run's deadline.
     """  # ruff: ignore[docstring-extraneous-exception] - TimeoutExpired is raised by _raise_timeout_expired.
     startup_timeout = None
     if config.deadline is not None:
         startup_timeout = max(0.0, config.deadline - config.clock())
+    startup_timer = asyncio.timeout(startup_timeout)
     try:
-        return await asyncio.wait_for(
-            _start_supervisor(config, inherited_environment=inherited_environment),
-            startup_timeout,
-        )
+        async with startup_timer:
+            if startup_timeout is not None and startup_timeout <= 0.0:
+                # Preserve wait_for's expired-budget rule: no startup resources
+                # may be created before the timer delivers its cancellation.
+                await asyncio.sleep(0)
+            return await _start_supervisor(
+                config, inherited_environment=inherited_environment
+            )
     except TimeoutError as error:
+        if not startup_timer.expired():
+            raise
         _raise_timeout_expired(
             _TimeoutContext(
                 cmd_argv=config.argv,
