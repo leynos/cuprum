@@ -46,6 +46,7 @@ from cuprum._live_task_outcomes import (
     _publish_consumer_outcome,
     _publish_writer_failure,
 )
+from cuprum._stream_cancellation import _reader_cancelled
 from cuprum._stream_config import (
     # Re-exported under this module's names as well as imported for use: all
     # three once lived here, and callers still reach the sink resolver and the
@@ -70,6 +71,7 @@ from cuprum._streams import _consume_stream, _RelayDiagnostics, _StreamConfig
 from cuprum._subprocess_startup_abandon import _record_started
 from cuprum._subprocess_stdin import _spawn_run_stdin_writer
 from cuprum._subprocess_wait_types import _RunTaskOwnership
+from cuprum._sync_callbacks import _scope_for_line_hook
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -104,7 +106,9 @@ def _create_stream_callback(
             pid=pid,
             on_line=execution.on_line,
             started_at=execution.started_at,
+            cancelled=_reader_cancelled,
         ),
+        callback_scope=_scope_for_line_hook(execution.on_line),
     )
 
 

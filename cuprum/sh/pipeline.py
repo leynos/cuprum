@@ -250,9 +250,10 @@ class Pipeline:
         """  # ruff: ignore[docstring-extraneous-exception] - public exceptions propagate through run()
         out = _resolve_pipeline_output(output, deprecated_flags)
         return _run_sync(
-            lambda: self.run(output=out, timeout=timeout, context=context),
+            lambda options: self.run(output=options, timeout=timeout, context=context),
             entry_point="run_sync()",
             async_alternative="run()",
+            callback_options=out,
         )
 
     async def run_bytes(
@@ -376,7 +377,9 @@ class Pipeline:
 
         """  # ruff: ignore[docstring-extraneous-exception] - ValueError and the public exceptions propagate through the bytes entry point
         return _run_sync(
-            lambda: self.run_bytes(output=output, timeout=timeout, context=context),
+            lambda _options: self.run_bytes(
+                output=output, timeout=timeout, context=context
+            ),
             entry_point="run_bytes_sync()",
             async_alternative="run_bytes()",
         )
