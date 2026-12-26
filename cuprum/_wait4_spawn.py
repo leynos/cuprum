@@ -90,6 +90,10 @@ class DirectProcessConfig:
     rather than being killed with it. *failure_grace_s* bounds that settlement;
     a direct spawn leaves both at their defaults, preserving the zero-grace
     spawn-failure route.
+
+    *startup_timer* belongs to supervised startup. A pipe attachment failure
+    disarms it before settlement so expiry during cleanup cannot replace that
+    earlier error; caller cancellation still propagates through the shield.
     """
 
     argv: tuple[str, ...]
@@ -107,6 +111,7 @@ class DirectProcessConfig:
     pass_fds: tuple[int, ...] = ()
     cleanup_control_fd: int | None = None
     failure_grace_s: float = 0.0
+    startup_timer: asyncio.Timeout | None = None
 
 
 def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
@@ -152,7 +157,7 @@ async def spawn_wait4_process(
     loop = asyncio.get_running_loop()
     process = _Wait4Process(_spawn_popen(config), loop, config.pipes)
     try:
-        await process.connect_pipes()
+        await _attach_pipes(process, config.startup_timer)
     except BaseException:
         if config.cleanup_control_fd is not None:
             _request_cleanup(config.cleanup_control_fd)
@@ -173,6 +178,19 @@ async def spawn_wait4_process(
             )
         raise
     return process
+
+
+async def _attach_pipes(
+    process: _Wait4Process,
+    startup_timer: asyncio.Timeout | None,
+) -> None:
+    """Disarm the owned startup deadline when attachment fails before cleanup."""
+    try:
+        await process.connect_pipes()
+    except Exception:
+        if startup_timer is not None and not startup_timer.expired():
+            startup_timer.reschedule(None)
+        raise
 
 
 # A spawn that never completed has no in-flight work left to finish: the child

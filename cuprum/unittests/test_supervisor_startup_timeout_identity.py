@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import dataclasses as dc
 import errno
+import os
+import tempfile
 import typing as typ
 
 import pytest
 
 from cuprum import TimeoutExpired
 from cuprum._supervisor_spawn import _start_with_deadline
-from cuprum.unittests._supervisor_review_support import _spawn_config
+from cuprum.unittests._supervisor_review_support import _posix_only, _spawn_config
 
 
 @pytest.mark.parametrize(
@@ -130,5 +132,93 @@ def test_caller_cancellation_is_not_translated_to_a_startup_timeout(
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run_case())
+
+
+class _FailedAttachment:
+    """An attachment failure whose raw supervisor still needs settlement."""
+
+    def __init__(self) -> None:
+        """Keep the original error and observable settlement coordination."""
+        self.error = TimeoutError("pipe attachment failure")
+        self.settling = asyncio.Event()
+        self.release = asyncio.Event()
+        self.settled = False
+
+    async def connect_pipes(self) -> None:
+        """Fail before the startup budget can expire."""
+        raise self.error
+
+    async def settle(self, _process: object) -> None:
+        """Retain cleanup until the test permits the raw supervisor's reap."""
+        self.settling.set()
+        await self.release.wait()
+        self.settled = True
+
+
+@_posix_only
+@pytest.mark.parametrize("caller_cancels", [False, True], ids=["deadline", "caller"])
+def test_attachment_failure_precedes_cleanup_deadline_but_not_caller_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+    caller_cancels: bool,
+) -> None:
+    """An owned timer cannot replace an attachment error during shielded cleanup."""
+
+    async def run_case() -> None:
+        """Cross the original startup deadline while settlement is retained."""
+        attachment = _FailedAttachment()
+
+        def request_descriptor() -> int:
+            """Supply a seekable descriptor on POSIX hosts without memfd."""
+            with tempfile.TemporaryFile() as request:
+                return os.dup(request.fileno())
+
+        monkeypatch.setattr(
+            "cuprum._supervisor_spawn._request_descriptor", request_descriptor
+        )
+        monkeypatch.setattr("cuprum._wait4_spawn._spawn_popen", lambda _config: None)
+        monkeypatch.setattr(
+            "cuprum._wait4_spawn._Wait4Process", lambda *_args: attachment
+        )
+        monkeypatch.setattr(
+            "cuprum._wait4_spawn._settle_raw_supervisor", attachment.settle
+        )
+        monkeypatch.setattr(
+            "cuprum._wait4_spawn.wait4_resource_measurement_available", lambda: True
+        )
+        config = dc.replace(
+            _spawn_config(),
+            deadline=100.01,
+            configured_timeout=0.01,
+            clock=lambda: 100.0,
+        )
+        task = asyncio.create_task(
+            _start_with_deadline(config, inherited_environment={})
+        )
+        try:
+            await asyncio.wait_for(attachment.settling.wait(), 1.0)
+            if caller_cancels:
+                task.cancel()
+            await asyncio.sleep(0.03)
+            assert not task.done(), "startup must wait until attachment cleanup settles"
+            attachment.release.set()
+            done, _ = await asyncio.wait({task}, timeout=1.0)
+            assert task in done, "settled attachment failure must finish promptly"
+            if caller_cancels:
+                with pytest.raises(asyncio.CancelledError):
+                    task.result()
+            else:
+                with pytest.raises(TimeoutError) as caught:
+                    task.result()
+                assert caught.value is attachment.error, (
+                    "the earlier attachment error must survive its cleanup deadline"
+                )
+            assert attachment.settled, "the raw supervisor must finish settlement"
+        finally:
+            attachment.release.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1.0)
 
     asyncio.run(run_case())

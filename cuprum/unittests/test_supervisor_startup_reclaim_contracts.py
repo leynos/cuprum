@@ -92,7 +92,7 @@ def test_the_supervisor_spawn_phase_uses_the_run_budget(
 ) -> None:
     """A stalled interruptible spawn expires within the run's budget."""
 
-    async def slow_spawn(_config: object, *, inherited_environment: object) -> object:
+    async def slow_spawn(_config: object, **_kwargs: object) -> object:
         """Never finish the spawn."""
         await asyncio.sleep(3600)
         return None

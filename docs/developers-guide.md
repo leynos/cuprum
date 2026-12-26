@@ -3378,7 +3378,10 @@ supervisor configured without an observation uses its own monotonic clock.
 
 During supervisor startup, translate only expiry of the run's deadline into
 `TimeoutExpired`. A `TimeoutError` raised by the startup operation itself
-propagates unchanged, including when the run has no timeout.
+propagates unchanged, including when the run has no timeout. Once pipe
+attachment has failed, the startup timer must no longer replace that error
+during supervisor cleanup. Caller cancellation still propagates after the
+shielded cleanup settles.
 
 The record delegates channel reads and decoding to `_SupervisorRecordReader` in
 `_supervisor_record_reader.py`. The reader returns the decoded record and any

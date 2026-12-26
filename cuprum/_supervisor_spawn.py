@@ -143,6 +143,7 @@ async def _spawn_attached_supervisor(
     channel: tuple[int, socket.socket, int],
     *,
     inherited_environment: cabc.Mapping[str, str],
+    startup_timer: asyncio.Timeout | None = None,
 ) -> asyncio.subprocess.Process:
     """Write the request and spawn a supervisor attached to the channel.
 
@@ -177,6 +178,7 @@ async def _spawn_attached_supervisor(
                 pass_fds=(descriptor_fd, child_fd),
                 cleanup_control_fd=parent_sock.fileno(),
                 failure_grace_s=_FAILURE_GRACE_S,
+                startup_timer=startup_timer,
             )
         )
     except BaseException:
@@ -188,6 +190,7 @@ async def _start_supervisor(
     config: _SupervisedSpawnConfig,
     *,
     inherited_environment: cabc.Mapping[str, str],
+    startup_timer: asyncio.Timeout | None = None,
 ) -> tuple[asyncio.subprocess.Process, socket.socket]:
     """Create the supervisor process and its control channel.
 
@@ -203,6 +206,7 @@ async def _start_supervisor(
             config,
             channel,
             inherited_environment=inherited_environment,
+            startup_timer=startup_timer,
         )
     finally:
         os.close(child_fd)
@@ -240,7 +244,9 @@ async def _start_with_deadline(
                 # may be created before the timer delivers its cancellation.
                 await asyncio.sleep(0)
             return await _start_supervisor(
-                config, inherited_environment=inherited_environment
+                config,
+                inherited_environment=inherited_environment,
+                startup_timer=startup_timer,
             )
     except TimeoutError as error:
         if not startup_timer.expired():
