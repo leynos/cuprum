@@ -358,15 +358,15 @@ class SafeCmd(
             If a ``StdinStream`` producer or its encoder fails.
         """  # ruff: ignore[docstring-extraneous-exception] - public exceptions propagate through run()
         return _run_sync(
-            lambda: self.run(
-                output=output,
+            lambda options: self.run(
+                output=options,
                 timeout=timeout,
                 context=context,
                 stdin=stdin,
             ),
             entry_point="run_sync()",
             async_alternative="run()",
-            has_line_callback=output is not None and output.on_line is not None,
+            callback_options=output,
         )
 
 

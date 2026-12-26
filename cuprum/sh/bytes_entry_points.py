@@ -183,7 +183,7 @@ class _BytesEntryPoints:
 
         """  # ruff: ignore[docstring-extraneous-exception] - ValueError and the public exceptions propagate through the bytes entry point
         return _run_sync(
-            lambda: self.run_bytes(
+            lambda _options: self.run_bytes(
                 output=output,
                 timeout=timeout,
                 context=context,

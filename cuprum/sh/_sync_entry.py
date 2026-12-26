@@ -14,13 +14,18 @@ warning.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import sys
 import typing as typ
 
 from cuprum._sync_callback_loop import _run_with_sync_callbacks, _ShutdownPolicy
+from cuprum._sync_callbacks import _CallbackScope, _ScopedLineHook
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum.lines import LineHook
+    from cuprum.sh.output import RunOutputOptions
 
 __all__ = ["RunningEventLoopError"]
 
@@ -61,11 +66,13 @@ def _current_shutdown_policy() -> _ShutdownPolicy:
 
 
 def _run_sync[T](
-    coroutine_factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
+    coroutine_factory: cabc.Callable[
+        [RunOutputOptions | None], cabc.Coroutine[typ.Any, typ.Any, T]
+    ],
     *,
     entry_point: str,
     async_alternative: str,
-    has_line_callback: bool = False,
+    callback_options: RunOutputOptions | None = None,
 ) -> T:
     """Run a coroutine factory to completion unless a loop is already running.
 
@@ -76,11 +83,11 @@ def _run_sync[T](
     Parameters
     ----------
     coroutine_factory : collections.abc.Callable[
-        [], collections.abc.Coroutine[Any, Any, T]
+        [RunOutputOptions | None], collections.abc.Coroutine[Any, Any, T]
     ]
         Builds the coroutine to run. It is called at most once.
-    has_line_callback : bool
-        Select bounded task shutdown for text runs with line hooks.
+    callback_options : RunOutputOptions | None
+        Output settings carrying the registered line hook.
     entry_point : str
         The synchronous method name reported in the error.
     async_alternative : str
@@ -99,12 +106,26 @@ def _run_sync[T](
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        if has_line_callback:
+        if callback_options is not None and callback_options.on_line is not None:
             return _run_with_sync_callbacks(
-                coroutine_factory, policy=_current_shutdown_policy()
+                lambda scope: coroutine_factory(
+                    _bind_callback_output(callback_options, scope)
+                ),
+                policy=_current_shutdown_policy(),
             )
-        return asyncio.run(coroutine_factory())
+        return asyncio.run(coroutine_factory(callback_options))
     raise RunningEventLoopError(
         entry_point=entry_point,
         async_alternative=async_alternative,
+    )
+
+
+def _bind_callback_output(
+    output: RunOutputOptions, scope: _CallbackScope
+) -> RunOutputOptions:
+    """Carry explicit synchronous ownership without altering unregistered hooks."""
+    if output.on_line is None:
+        return output
+    return dc.replace(
+        output, on_line=typ.cast("LineHook", _ScopedLineHook(output.on_line, scope))
     )

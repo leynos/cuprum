@@ -89,7 +89,7 @@ def test_shutdown_returns_immediately_when_only_its_caller_is_pending() -> None:
             set(),
             deadline=asyncio.get_running_loop().time() + 0.02,
         )
-        callback_loop._report_settlement(result, 0.02)
+        observation._report_settlement(result, 0.02)
         return time.monotonic() - started
 
     assert asyncio.run(drive()) < 0.1, "empty shutdown must not consume its allowance"
@@ -121,7 +121,7 @@ def test_shutdown_reports_an_unrelated_task_failure() -> None:
                 set(),
                 deadline=asyncio.get_running_loop().time() + 0.02,
             )
-            callback_loop._report_settlement(result, 0.02)
+            observation._report_settlement(result, 0.02)
             assert task.done(), (
                 "shutdown must observe the task's cancellation finalizer"
             )
@@ -166,7 +166,7 @@ def test_shutdown_bounds_a_task_that_suppresses_cancellation(
                 set(),
                 deadline=asyncio.get_running_loop().time() + 0.02,
             )
-            callback_loop._report_settlement(result, 0.02)
+            observation._report_settlement(result, 0.02)
             elapsed = time.monotonic() - before
             assert 0.02 <= elapsed < 0.5, (
                 f"shutdown should wait one bounded interval, got {elapsed:.3f}s"
@@ -294,7 +294,7 @@ def test_legacy_executor_bounds_the_wait_before_the_join(
 def test_legacy_executor_join_warning_preserves_command_result() -> None:
     """A completed shutdown can warn before the join thread has exited."""
 
-    async def command() -> int:
+    async def command(_scope: _sync_callbacks._CallbackScope) -> int:
         """Supply a successful result before the runner closes its loop."""
         return await asyncio.to_thread(int, "42")
 
@@ -352,7 +352,7 @@ def test_private_loop_preserves_an_existing_thread_loop(failed: bool) -> None:
     ambient = asyncio.new_event_loop()
     asyncio.set_event_loop(ambient)
 
-    async def command() -> int:
+    async def command(_scope: _sync_callbacks._CallbackScope) -> int:
         """Return or fail inside the dedicated callback loop."""
         await asyncio.sleep(0)
         assert asyncio.get_running_loop() is not ambient, (

@@ -13,6 +13,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from cuprum import _sync_callback_loop as callback_loop
+from cuprum import _sync_callback_observation as observation
 from cuprum import _sync_callbacks
 
 if typ.TYPE_CHECKING:
@@ -147,7 +148,7 @@ async def _drive_batch(cases: list[tuple[bool, bool, bool]]) -> _ShutdownOutcome
                 set(tracked),
                 deadline=asyncio.get_running_loop().time() + _SETTLE_WINDOW_S,
             )
-            callback_loop._report_settlement(result, _SETTLE_WINDOW_S)
+            observation._report_settlement(result, _SETTLE_WINDOW_S)
             elapsed = time.monotonic() - started_at
             assert all(task.cancelling() > 0 for task in pending_before), (
                 "shutdown must request cancellation for every live callback layer"
@@ -230,7 +231,6 @@ def test_runner_clears_its_callback_registry_after_return() -> None:
     async def drive() -> None:
         """Retain an unfinished future through the scope's exceptional exit."""
         retained = asyncio.get_running_loop().create_future()
-        original = _sync_callbacks._current_callback_scope()
         await asyncio.sleep(0)
 
         assigned_sets: list[set[asyncio.Future[None]]] = []
@@ -250,8 +250,5 @@ def test_runner_clears_its_callback_registry_after_return() -> None:
             retained.cancel()
         assert len(assigned_sets) == 1, "one callback scope must be created"
         assert not assigned_sets[0], "the registry must be cleared on exit"
-        assert _sync_callbacks._current_callback_scope() is original, (
-            "the outer scope must be restored"
-        )
 
     asyncio.run(drive())

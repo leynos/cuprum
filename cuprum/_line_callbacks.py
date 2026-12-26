@@ -25,12 +25,10 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum import _sync_callback_observation as callback_observation
 from cuprum._line_event_emitter import _LineEventEmitter
 from cuprum._sync_callbacks import (
     _CallbackScope,
     _scope_line_callback,
-    _sync_callback_cancelled,
 )
 from cuprum.lines import (
     LineEvent,
@@ -43,6 +41,7 @@ from cuprum.lines import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum import _sync_callback_observation as callback_observation
     from cuprum._pipeline_types import _StageObservation
 
 
@@ -61,6 +60,8 @@ class _LineEmissionContext:
         The caller's line callback, when one is registered.
     started_at:
         Monotonic reference the ``at`` stamps are measured from.
+    cancelled:
+        Explicit stream-consumer cancellation query, injected by its owner.
     callback_scope:
         Synchronous callback ownership captured when this stream is composed.
         None preserves ordinary asynchronous hook behaviour.
@@ -79,6 +80,7 @@ class _LineEmissionContext:
     started_at: float
     monotonic_clock: cabc.Callable[[], float] = perf_counter
     callback_scope: _CallbackScope | None = None
+    cancelled: cabc.Callable[[], bool] = lambda: False
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -102,6 +104,7 @@ class _StageStreamCallbacks:
     pid: int | None
     on_line: _LineHookFn | None
     started_at: float
+    cancelled: cabc.Callable[[], bool] = lambda: False
 
 
 def _stamp_line(line: str, *, context: _LineEmissionContext) -> LineEvent:
@@ -215,13 +218,19 @@ def _compose_line_callbacks(
 
 def _skip_line_hook(context: _LineEmissionContext) -> bool:
     """Return whether the captured callback scope is unwinding cancellation."""
-    return context.on_line is not None and _sync_callback_cancelled(
-        context.callback_scope
+    return (
+        context.on_line is not None
+        and context.callback_scope is not None
+        and context.cancelled()
     )
 
 
 def _skip_or_invoke_line_hook(
-    line: str, *, context: _LineEmissionContext, event: LineEvent | None = None
+    line: str,
+    *,
+    context: _LineEmissionContext,
+    event: LineEvent | None = None,
+    reporter: callback_observation._CallbackReporter | None = None,
 ) -> _LineHookOutcome:
     """Report a skipped hook once or dispatch the next line to the caller.
 
@@ -233,7 +242,8 @@ def _skip_or_invoke_line_hook(
     if _skip_line_hook(context):
         scope = context.callback_scope
         if scope is not None and scope.record_skip():
-            callback_observation._report_skipped()
+            sink = scope.reporter if reporter is None else reporter
+            sink.report_skipped()
         return None
     return _invoke_on_line(line, context=context, event=event)
 
@@ -311,5 +321,6 @@ def _compose_observation_line_callback(
             started_at=context.started_at,
             monotonic_clock=observation.monotonic_clock,
             callback_scope=callback_scope,
+            cancelled=context.cancelled,
         ),
     )

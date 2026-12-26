@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import dataclasses as dc
 import functools
 import typing as typ
 
+from cuprum._sync_callback_observation import _CallbackReporter
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum.lines import _LineHookFn
 
 
 @dc.dataclass(slots=True)
@@ -26,6 +29,7 @@ class _CallbackScope:
 
     tasks: set[asyncio.Future[None]] = dc.field(default_factory=set)
     skip_reported: bool = False
+    reporter: _CallbackReporter = dc.field(default_factory=_CallbackReporter)
 
     def record_skip(self) -> bool:
         """Record a skipped hook and report whether it needs a diagnostic."""
@@ -34,22 +38,18 @@ class _CallbackScope:
         return first
 
 
-_CALLBACK_SCOPE: contextvars.ContextVar[_CallbackScope | None] = contextvars.ContextVar(
-    "cuprum_sync_callbacks", default=None
-)
+@dc.dataclass(frozen=True, slots=True)
+class _ScopedLineHook:
+    """Carry the explicit callback scope through existing output settings."""
+
+    # A callable slot preserves the hook's exact result without a proxy method.
+    __call__: _LineHookFn = dc.field()
+    scope: _CallbackScope
 
 
-def _current_callback_scope() -> _CallbackScope | None:
-    """Capture the scope when composing a stream's callback boundary."""
-    return _CALLBACK_SCOPE.get()
-
-
-def _sync_callback_cancelled(scope: _CallbackScope | None) -> bool:
-    """Report whether a synchronous reader is unwinding cancellation."""
-    if scope is None:
-        return False
-    task = asyncio.current_task()
-    return task is not None and bool(task.cancelling())
+def _scope_for_line_hook(callback: object) -> _CallbackScope | None:
+    """Read explicit ownership from a hook bound at synchronous entry."""
+    return callback.scope if isinstance(callback, _ScopedLineHook) else None
 
 
 def _scope_line_callback(
@@ -101,12 +101,12 @@ def _settled_failure[T](future: asyncio.Future[T]) -> BaseException | None:
 
 
 @contextlib.contextmanager
-def _callback_scope() -> cabc.Iterator[_CallbackScope]:
+def _callback_scope(
+    *, reporter: _CallbackReporter | None = None
+) -> cabc.Iterator[_CallbackScope]:
     """Own the callback registry for one synchronous invocation."""
-    scope = _CallbackScope()
-    token = _CALLBACK_SCOPE.set(scope)
+    scope = _CallbackScope() if reporter is None else _CallbackScope(reporter=reporter)
     try:
         yield scope
     finally:
         scope.tasks.clear()
-        _CALLBACK_SCOPE.reset(token)

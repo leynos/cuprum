@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging
+import typing as typ
+
+if typ.TYPE_CHECKING:
+    from cuprum._sync_callback_loop import _SettlementOutcome
 
 from cuprum._fail_open_logging import _emit_record
 
@@ -56,3 +60,25 @@ def _report_skipped() -> None:
         ("synchronous line callback skipped during cancellation", ()),
         extra={"cuprum_action": "sync_callback_skipped", "cuprum_outcome": "cancelled"},
     )
+
+
+def _report_settlement(
+    result: _SettlementOutcome, allowance_s: float, *, generators: bool = False
+) -> None:
+    """Publish each explicit settlement outcome at the shutdown boundary."""
+    for task, error in result.unowned_failures:
+        task.get_loop().call_exception_handler({
+            "message": "unhandled exception during synchronous callback shutdown",
+            "exception": error,
+            "task": task,
+        })
+    if result.abandoned_count:
+        _report_abandoned(result.abandoned_count, allowance_s, generators=generators)
+
+
+class _CallbackReporter:
+    """Default diagnostic sink, replaceable at synchronous scope composition."""
+
+    report_settlement = staticmethod(_report_settlement)
+    report_expiry = staticmethod(_report_executor_expiry)
+    report_skipped = staticmethod(_report_skipped)

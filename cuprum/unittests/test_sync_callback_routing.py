@@ -27,9 +27,6 @@ def test_sync_entry_routes_by_line_callback_presence(has_line_callback: bool) ->
 
     def on_line(event: LineEvent) -> None:
         """Observe the line inside its synchronous callback ownership scope."""
-        assert _sync_callbacks._current_callback_scope() is not None, (
-            "synchronous hooks require an ownership scope"
-        )
         seen.append(event.text)
 
     result = make("-c", "print('callback-route')").run_sync(
@@ -57,15 +54,9 @@ def test_await_sync_callback_passes_through_without_a_sync_scope() -> None:
             await asyncio.sleep(0)
 
         outcome = callback()
-        assert _sync_callbacks._current_callback_scope() is None, (
-            "no sync scope should be active"
+        assert _sync_callbacks._scope_line_callback(outcome, scope=None) is outcome, (
+            "async callback outcome must pass through unchanged without sync ownership"
         )
-        assert (
-            _sync_callbacks._scope_line_callback(
-                outcome, scope=_sync_callbacks._current_callback_scope()
-            )
-            is outcome
-        ), "async callback outcome must pass through unchanged without sync ownership"
         await outcome
 
     asyncio.run(drive())
@@ -86,9 +77,7 @@ def test_scope_line_callback_uses_sync_owner_when_active() -> None:
                 await asyncio.sleep(0)
                 called.set()
 
-            outcome = _sync_callbacks._scope_line_callback(
-                callback(), scope=_sync_callbacks._current_callback_scope()
-            )
+            outcome = _sync_callbacks._scope_line_callback(callback(), scope=scope)
             assert outcome is not None, "a callback awaitable must be retained"
             await outcome
             assert called.is_set(), "scoped callback must complete normally"
@@ -137,9 +126,7 @@ def test_await_sync_callback_cancels_and_retrieves_inner_callback() -> None:
 
             async def reader() -> None:
                 """Await the callback through the active synchronous scope."""
-                outcome = _sync_callbacks._scope_line_callback(
-                    callback(), scope=_sync_callbacks._current_callback_scope()
-                )
+                outcome = _sync_callbacks._scope_line_callback(callback(), scope=scope)
                 assert outcome is not None, "scoped callback must be awaitable"
                 await outcome
 
@@ -201,7 +188,9 @@ def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
                 assert task.cancelling(), (
                     "caught cancellation must remain recorded on the task"
                 )
-                context_with_scope = dc.replace(context, callback_scope=scope)
+                context_with_scope = dc.replace(
+                    context, callback_scope=scope, cancelled=lambda: True
+                )
                 outcome = _line_callbacks._skip_or_invoke_line_hook(
                     "second line", context=context_with_scope
                 )
@@ -228,3 +217,118 @@ def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
                 task.uncancel()
 
     asyncio.run(drive())
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_skip_query_uses_explicit_state_without_a_loop(cancelled: bool) -> None:
+    """The hook decision uses the supplied state without querying asyncio."""
+    with _sync_callbacks._callback_scope() as scope:
+        context = _line_callbacks._LineEmissionContext(
+            stream="stdout",
+            pid=1,
+            on_line=lambda _event: None,
+            started_at=0.0,
+            callback_scope=scope,
+            cancelled=lambda: cancelled,
+        )
+        assert _line_callbacks._skip_line_hook(context) is cancelled, (
+            f"explicit cancellation must determine skipping: {cancelled}"
+        )
+
+
+def test_skip_diagnostic_uses_the_injected_sink_once() -> None:
+    """A repeated skipped hook is reported once to the supplied reporter."""
+    from unittest import mock
+
+    from cuprum._sync_callback_observation import _CallbackReporter
+
+    reporter = mock.Mock(spec=_CallbackReporter)
+    with _sync_callbacks._callback_scope() as scope:
+        context = _line_callbacks._LineEmissionContext(
+            stream="stdout",
+            pid=1,
+            on_line=lambda _event: None,
+            started_at=0.0,
+            callback_scope=scope,
+            cancelled=lambda: True,
+        )
+        for line in ("one", "two"):
+            _line_callbacks._skip_or_invoke_line_hook(
+                line, context=context, reporter=reporter
+            )
+    reporter.report_skipped.assert_called_once_with()
+
+
+def test_bound_output_preserves_hook_result_and_explicit_scope() -> None:
+    """Binding ownership retains the hook's event and awaitable identity."""
+    from cuprum import RunOutputOptions
+    from cuprum.lines import LineEvent
+    from cuprum.sh._sync_entry import _bind_callback_output
+
+    async def drive() -> None:
+        """Use a real future as the original asynchronous callback result."""
+        outcome = asyncio.get_running_loop().create_future()
+        outcome.set_result(None)
+        events: list[LineEvent] = []
+
+        def hook(event: LineEvent) -> None:
+            """Record the exact event passed through the wrapper."""
+            events.append(event)
+            return typ.cast("None", outcome)
+
+        output = RunOutputOptions(on_line=hook)
+        event = LineEvent(stream="stdout", at=0.0, text="test")
+        with _sync_callbacks._callback_scope() as scope:
+            bound = _bind_callback_output(output, scope)
+            assert _sync_callbacks._scope_for_line_hook(bound.on_line) is scope, (
+                "the bound hook must carry its explicit owner"
+            )
+            assert bound.on_line is not None, "binding must retain the hook"
+            assert bound.on_line(event) is outcome, (
+                "binding must preserve awaitable identity"
+            )
+            assert events == [event], (
+                "the original hook must receive the original event"
+            )
+            no_hook = RunOutputOptions()
+            assert _bind_callback_output(no_hook, scope) is no_hook, (
+                "unregistered hooks must preserve their options"
+            )
+        await outcome
+
+    asyncio.run(drive())
+
+
+def test_private_loop_uses_the_injected_shutdown_reporter() -> None:
+    """The loop sends typed settlement evidence to its supplied sink."""
+    from unittest import mock
+
+    from cuprum._sync_callback_loop import _run_with_sync_callbacks, _ShutdownPolicy
+    from cuprum._sync_callback_observation import _CallbackReporter
+
+    reporter = mock.Mock(spec=_CallbackReporter)
+
+    async def command(scope: _sync_callbacks._CallbackScope) -> int:
+        """Observe the shared sink at the explicit scope boundary."""
+        await asyncio.sleep(0)
+        assert scope.reporter is reporter, (
+            "scope and shutdown must share the injected sink"
+        )
+        return 43
+
+    result = _run_with_sync_callbacks(
+        command, policy=_ShutdownPolicy((3, 12, 3), reporter=reporter)
+    )
+    assert result == 43, "reporting must preserve the command result"
+    assert reporter.report_settlement.call_count == 2, (
+        "callback and generator outcomes must reach the sink"
+    )
+    reporter.report_expiry.assert_not_called()
+    for call in reporter.report_settlement.call_args_list:
+        outcome = call.args[0]
+        assert outcome.abandoned_count == 0, (
+            "successful shutdown must report no abandoned work"
+        )
+        assert not outcome.unowned_failures, (
+            "successful shutdown must report no unowned failures"
+        )

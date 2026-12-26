@@ -8,7 +8,7 @@ import typing as typ
 
 from cuprum import _sync_callback_observation as observation
 from cuprum import _sync_callback_shutdown as shutdown
-from cuprum._sync_callbacks import _callback_scope, _settled_failure
+from cuprum._sync_callbacks import _callback_scope, _CallbackScope, _settled_failure
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -60,22 +60,6 @@ async def _settle_generators(
     return _settlement_outcome(result, set())
 
 
-def _report_settlement(
-    result: _SettlementOutcome, allowance_s: float, *, generators: bool = False
-) -> None:
-    """Publish each explicit settlement outcome at the shutdown boundary."""
-    for task, error in result.unowned_failures:
-        task.get_loop().call_exception_handler({
-            "message": "unhandled exception during synchronous callback shutdown",
-            "exception": error,
-            "task": task,
-        })
-    if result.abandoned_count:
-        observation._report_abandoned(
-            result.abandoned_count, allowance_s, generators=generators
-        )
-
-
 @dc.dataclass(frozen=True, slots=True)
 class _ShutdownPolicy:
     """Version and independent settle allowances for one private loop."""
@@ -83,6 +67,9 @@ class _ShutdownPolicy:
     python_version: tuple[int, int, int]
     callback_allowance_s: float = shutdown._CALLBACK_SETTLE_S
     executor_allowance_s: float = shutdown._EXECUTOR_SETTLE_S
+    reporter: observation._CallbackReporter = dc.field(
+        default_factory=observation._CallbackReporter
+    )
 
 
 def _shutdown_sequence(
@@ -96,18 +83,20 @@ def _shutdown_sequence(
     callbacks_result = loop.run_until_complete(
         _settle_callbacks(set(callbacks), deadline=deadline)
     )
-    _report_settlement(callbacks_result, policy.callback_allowance_s)
+    policy.reporter.report_settlement(callbacks_result, policy.callback_allowance_s)
     generators_result = loop.run_until_complete(
         _settle_generators(loop, deadline=deadline)
     )
-    _report_settlement(generators_result, policy.callback_allowance_s, generators=True)
+    policy.reporter.report_settlement(
+        generators_result, policy.callback_allowance_s, generators=True
+    )
     outcome = loop.run_until_complete(
         shutdown._shutdown_executor(
             loop, policy.python_version, allowance_s=policy.executor_allowance_s
         )
     )
     if outcome is shutdown._ExecutorOutcome.EXPIRED:
-        observation._report_executor_expiry(policy.executor_allowance_s)
+        policy.reporter.report_expiry(policy.executor_allowance_s)
 
 
 def _run_private_loop[T](
@@ -134,13 +123,16 @@ def _run_private_loop[T](
 
 
 def _run_with_sync_callbacks[T](
-    factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
+    factory: cabc.Callable[[_CallbackScope], cabc.Coroutine[typ.Any, typ.Any, T]],
     *,
     policy: _ShutdownPolicy,
     loop_factory: cabc.Callable[[], asyncio.AbstractEventLoop] = asyncio.new_event_loop,
 ) -> T:
     """Run a command inside a callback scope with explicit shutdown policy."""
-    with _callback_scope() as scope:
+    with _callback_scope(reporter=policy.reporter) as scope:
         return _run_private_loop(
-            factory, scope.tasks, policy=policy, loop_factory=loop_factory
+            lambda: factory(scope),
+            scope.tasks,
+            policy=policy,
+            loop_factory=loop_factory,
         )
