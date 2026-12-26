@@ -130,3 +130,71 @@ def test_standard_blocks_share_a_signature_free_byte_stream(
     assert completed.stdout == expected.encode("utf-8", errors="backslashreplace"), (
         "bounded framing must keep one UTF-8 byte stream with LF terminators"
     )
+
+
+_NONBLOCKING_PROBE = textwrap.dedent("""
+    import fcntl
+    import os
+    import sys
+    from cuprum import RunOutputOptions
+    from cuprum._delivery_standard import _write_standard
+    from cuprum.echo_events import EchoErrorCategory
+    from tests.helpers.catalogue import python_builder
+
+    reader, writer = os.pipe()
+    os.dup2(writer, 1)
+    os.close(writer)
+    os.set_blocking(1, False)
+    capacity = fcntl.fcntl(reader, fcntl.F_GETPIPE_SZ)
+    if sys.argv[1] == "short":
+        # Drain only after a short write. A wrongly admitted retry now has room.
+        received = bytearray()
+        def admit():
+            if not admit.started:
+                admit.started = True
+                return True
+            received.extend(os.read(reader, capacity))
+            return False
+        admit.started = False
+        if not _write_standard(sys.stdout, b'a' * capacity + b'b' * capacity, admit):
+            raise AssertionError("standard path was bypassed")
+        os.set_blocking(reader, False)
+        try:
+            received.extend(os.read(reader, capacity))
+        except BlockingIOError:
+            pass
+        if received != b'a' * capacity:
+            raise AssertionError("expected only the first admitted pipeful")
+    else:
+        if os.write(1, b'x' * capacity) != capacity:
+            raise AssertionError("pipe must be full")
+        try:
+            _write_standard(sys.stdout, b'y', iter([True, False]).__next__)
+        except BlockingIOError as error:
+            if str(error) != "standard stream made no write progress":
+                raise
+        else:
+            raise AssertionError("a zero-progress write must fail")
+        result = python_builder()("-c", "print('retained')").run_sync(
+            timeout=3, output=RunOutputOptions(echo_stdout=True),
+        )
+        if result.stdout != "retained\\n" or not any(
+            item.error_category is EchoErrorCategory.DELIVERY_ERROR
+            for item in result.relay_fallbacks
+        ):
+            raise AssertionError("expected capture and a delivery error")
+    os.close(reader)
+""")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux F_GETPIPE_SZ")
+@pytest.mark.parametrize("scenario", ["short", "stalled"])
+def test_nonblocking_standard_write(scenario: str) -> None:
+    """Exercise raw write progress and retry admission on a real standard pipe."""
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - isolate descriptor changes.
+        [sys.executable, "-c", _NONBLOCKING_PROBE, scenario],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 0, (scenario, completed.stderr)

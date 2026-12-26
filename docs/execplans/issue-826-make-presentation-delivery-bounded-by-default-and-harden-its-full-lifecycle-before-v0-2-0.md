@@ -1,7 +1,7 @@
 # Bound presentation across the sink lifecycle before v0.2.0
 
-Status: Milestones complete. Release verification remains open. Approved
-revision `45c20909d`.
+Status: Milestones complete. PR review and release verification remain open.
+Approved revision `45c20909d`.
 
 [Issue #826](https://github.com/leynos/cuprum/issues/826) supersedes the
 documentation-only proposal. [Lody session][session].
@@ -156,6 +156,40 @@ and operating-system reaping remain outside hard timing guarantees.
   `03efff6` returned exit zero and both exact 8,193-character prefixes with 16
   permits occupied. The default blocked-write probe took 62 ms and reported
   undelivered output with complete capture.
+
+- [x] 2026-12-22. Following `020438f22`, `53cdf02d0` unified reservation and
+  registration. `4edba12a3` tested binary routing and live occupancy,
+  `64370a626` documented the boundaries and `76d9b2921` recovered interrupted
+  CPython registration.
+- [x] 2026-12-23. `92d406be4` integrated both line clocks. `b11e4b88b`
+  excluded idle retirement from loss reports and `4935a8d4c` recorded the
+  opening claim before callback return. `5d257ee26`, `dfe14e08d`, `ec2f40197`
+  and `640db6ea7` separated policy, registry rollback, FIFO reporting and
+  session routing from worker ownership.
+- [x] 2026-12-24. `77bcf1a02` paired the first pipeline clocks before opening.
+  The delivery writer and GitHub Actions frames use `_delivery_standard.py` to
+  avoid holding standard buffer locks at interpreter exit. `85b920f83`
+  installed a `NullHandler` in `_delivery_report.py` after an unconfigured exit
+  warning blocked on full stderr. Configured handlers still receive it.
+  `1186af863` and `d9bfc45bc` documented the stream stack and reducer checks.
+- [x] 2026-12-25. `0d04a0e60` clarified caller flush ordering. After a
+  coverage timeout, `aa55c9274` split five parity witness searches into
+  independent tests with unchanged strategies and budgets. All commands in
+  [Concrete steps and acceptance](#concrete-steps-and-acceptance) passed,
+  including both model targets and 191 focused tests. The eight parity tests
+  passed. Local review returned zero findings. All ten required jobs passed in
+  [CI](https://github.com/leynos/cuprum/actions/runs/51765357834). Repeated
+  `uv build --wheel` and the isolated CPython 3.14.7 trial above. The installed
+  beta wheel had SHA-256
+  `a57e522613076c4d635be2964671d117c5cde4f962074a6ff2c12ee66f78deba`. Lading
+  `03efff6` retained both exact prefixes with 16 slots occupied. Blocked
+  default echo returned in 62 ms with full capture and `UNDELIVERED`.
+- [x] 2026-12-26. Reviewed scope at 1,499 added documentation lines. Keep
+  the additional review history here and limit code changes to tests. A Linux
+  pipe forced a short write and a second case forced no progress. Removing
+  retry admission or the progress guard in separate in-memory copies failed the
+  corresponding probe. The benchmark test now exercises the watchdog expiry
+  path.
 
 ## Surprises and discoveries
 

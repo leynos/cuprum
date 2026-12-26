@@ -77,7 +77,14 @@ def test_watchdog_outlasts_requested_settlement() -> None:
     """A long settlement trial must not measure the watchdog instead."""
     grace = 15.0
     sink = _MeasuredSink("write", grace_s=grace)
-    assert sink.watchdog_s > grace, "watchdog must leave time for the full grace"
+    with (
+        mock.patch.object(sink.release, "wait", return_value=False) as wait,
+        pytest.raises(TimeoutError, match="exceeded its watchdog"),
+    ):
+        sink.write("blocked")
+    assert wait.call_args.args[0] > grace, "watchdog must allow the full grace"
+    assert sink.expired.is_set(), "the expired trial must be invalidated"
+    assert not sink.snapshot(), "a timed-out write cannot count as delivered"
 
 
 def test_failed_memory_probe_restores_tracing() -> None:
