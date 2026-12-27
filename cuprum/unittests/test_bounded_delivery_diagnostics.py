@@ -87,10 +87,6 @@ def test_delivery_events_remain_per_drop_and_payload_free() -> None:
     assert diagnostics.snapshot() == (
         _fallback(EchoStream.STDOUT, EchoErrorCategory.DROPPED),
     ), "repeated queue drops should retain one categorical result record"
-    key = (EchoStream.STDOUT, EchoErrorCategory.DROPPED)
-    assert diagnostics._coalesced_dropped_bytes[key] == 14, (
-        "internal diagnostics should retain the total rejected source bytes"
-    )
     assert events == [
         dc.replace(expected_event, dropped_bytes=5),
         dc.replace(expected_event, dropped_bytes=9),

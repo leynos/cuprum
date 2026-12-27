@@ -31,6 +31,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._bounded_delivery import _DeliveryWorker
+    from cuprum._delivery_report import _DeliveryCloseResult
     from cuprum.echo_events import EchoEvent
     from cuprum.events import ExecEvent
     from cuprum.program import Program
@@ -187,38 +188,30 @@ def test_blocked_delivery_does_not_delay_timeout_or_cancellation(
         assert _BLOCKED_OUTPUT in scenario.timeout_error.stdout
 
 
+@pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_failed_execution_bundle_build_closes_delivery_worker(
     monkeypatch: pytest.MonkeyPatch,
+    cleanup_fails: bool,
 ) -> None:
-    """A preparation failure cannot strand the newly started daemon worker."""
+    """Preserve the setup error even when zero-grace rollback also fails."""
     scenario = _build_subject("command")
-    created_workers: list[_DeliveryWorker] = []
-    original_worker = bounded_delivery._DeliveryWorker
+    closed: list[tuple[_DeliveryWorker, float]] = []
+    original_close = bounded_delivery._DeliveryWorker.close
     run_error = RuntimeError("idle monitor setup failed")
 
-    def record_worker_creation(
-        destinations: dict[EchoStream, typ.IO[str] | typ.BinaryIO],
-        max_queued_bytes: int,
-        *,
-        resources: bounded_delivery._DeliveryResources,
-        startup: cabc.Callable[[], bool] | None = None,
-    ) -> _DeliveryWorker:
-        """Record worker ownership while preserving its real thread lifecycle."""
-        worker = original_worker(
-            destinations, max_queued_bytes, resources=resources, startup=startup
-        )
-        created_workers.append(worker)
-        return worker
+    def close(worker: _DeliveryWorker, grace: float) -> _DeliveryCloseResult:
+        """Observe real rollback and optionally fail after settling the worker."""
+        closed.append((worker, grace))
+        result = original_close(worker, grace)
+        if cleanup_fails:
+            raise BrokenPipeError
+        return result
 
     def fail_idle_monitor(*_args: object, **_kwargs: object) -> None:
-        """Fail after the delivery worker starts but before execution returns."""
+        """Fail after assigning the worker but before spawning the child."""
         raise run_error
 
-    monkeypatch.setattr(
-        bounded_delivery,
-        "_DeliveryWorker",
-        record_worker_creation,
-    )
+    monkeypatch.setattr(bounded_delivery._DeliveryWorker, "close", close)
     monkeypatch.setattr(
         command_execution_config,
         "_build_idle_monitor",
@@ -237,13 +230,20 @@ def test_failed_execution_bundle_build_closes_delivery_worker(
             ),
         )
 
-    assert exc_info.value is run_error
-    assert len(created_workers) == 1
-    assert created_workers[0].take_close_result() is not None, "setup must settle"
-    assert not created_workers[0].has_worker, (
-        "failed preparation must not start a worker"
+    assert exc_info.value is run_error, "rollback must preserve the setup exception"
+    expected = (
+        ["Output delivery worker cleanup also failed (BrokenPipeError)."]
+        if cleanup_fails
+        else []
     )
-    assert not scenario.sink.started.is_set()
+    assert getattr(run_error, "__notes__", []) == expected, (
+        "only failed cleanup adds a note"
+    )
+    [(worker, grace)] = closed
+    assert grace == 0, "setup failure must consume no additional drain allowance"
+    assert worker.take_close_result() is not None, "setup must settle"
+    assert not worker.has_worker, "failed preparation must not start a worker"
+    assert not scenario.sink.started.is_set(), "setup failure must prevent delivery"
 
 
 def test_failed_pipeline_config_build_closes_delivery_worker_and_sink(
