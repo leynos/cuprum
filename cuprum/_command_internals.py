@@ -58,6 +58,7 @@ from cuprum.events import CaptureMode
 
 if typ.TYPE_CHECKING:
     from cuprum._result_types import _AnyCommandResult
+    from cuprum._sync_callbacks import _CallbackScope
     from cuprum.sh import (
         ExecutionContext,
         RunOutputOptions,
@@ -108,6 +109,7 @@ class _ExecutionState:
     # Whether captures are reported as bytes rather than decoded text, carried
     # to both the drain and the event's ``capture_mode``.
     capture_bytes: bool = False
+    callback_scope: _CallbackScope | None = None
     # Whether a live byte handle consumes both streams. A live reader needs a
     # parent-side pipe even when the caller opted out of capture and echo, so
     # the spawn must not fold the pipe down to DEVNULL.

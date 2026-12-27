@@ -67,6 +67,7 @@ if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
     from cuprum._stdio_plan import _ResolvedStdio
     from cuprum._stream_drain_state import _RelayDiagnostics
+    from cuprum._sync_callbacks import _CallbackScope
     from cuprum.capture_policy import CapturePolicy
     from cuprum.lines import _LineHookFn
     from cuprum.sh import ExecutionContext, SafeCmd
@@ -113,6 +114,7 @@ class _SubprocessExecution:
     # off it, so the two cannot disagree about which streams are cuprum's.
     stdio: _ResolvedStdio
     on_line: _LineHookFn | None = None
+    callback_scope: _CallbackScope | None = None
     # Decoded-character bound for a line retained by observation; ``None``
     # disables it. Defaulted for the tests that build this bundle directly, and
     # always resolved from ``RunOutputOptions`` on the production path.

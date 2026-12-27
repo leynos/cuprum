@@ -10733,14 +10733,24 @@ Preserve any event loop already installed on the caller's thread. Check for
 reader cancellation before invoking another hook. Keep this policy out of
 shared drain settlement, where an asynchronous caller owns the event loop.
 
-Pass the text output options to `_run_sync` as `callback_options`. For a
-registered line hook, `_run_with_sync_callbacks` supplies one scope to the
-coroutine factory. Use `_bind_callback_output` to carry it on a
-`_ScopedLineHook` without modifying the caller's options. Leave an absent hook
-alone. Command and pipeline stage stream builders use `_scope_for_line_hook` to
-pass the scope to the line handler. An ordinary asynchronous run has no such
-scope. Supply the reader's cancellation query explicitly so the hook decision
-can be tested without an event loop. Report a skipped hook once per scope.
+Build the shutdown policy at the public synchronous entry point. Pass it through
+`_SyncRunOptions` to `_run_sync`. Check for a running loop before constructing
+the coroutine. Select the private loop only for a synchronous text run with a
+line hook. Both byte entry points use `_run_bytes_sync` to supply the byte
+method names without registering a text callback strategy.
+
+Command and pipeline text entry points share the execution helpers in
+`cuprum/sh/_text_run.py`. Keep the caller's hook in `RunOutputOptions.on_line`.
+Pass `callback_scope` separately from `_TextRunRequest`. For a synchronous
+callback run, `_run_with_sync_callbacks` supplies the scope to the factory. The
+command passes ownership through `_ExecutionState` to `_SubprocessExecution`.
+The pipeline passes it through `_PipelineMode` to `_PipelineRunConfig`. Both
+stream builders pass it to the line handler. Asynchronous runs pass no scope.
+
+Supply the reader cancellation query when composing line callbacks. The gate
+can then be tested without an event loop. Report a skipped hook once per scope
+and send late callback failures to the same injected reporter as the shutdown
+outcomes.
 
 At shutdown, take a snapshot of the private loop's remaining tasks, including
 work spawned by hooks. Skip cancellation for tasks already handling a request

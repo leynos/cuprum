@@ -28,7 +28,6 @@ import typing as typ
 from cuprum._bytes_run import (
     _bytes_output,
     _require_bytes_pipeline_result,
-    _require_pipeline_result,
     _validate_bytes_output,
 )
 from cuprum._pipeline_config import _prepare_pipeline_config
@@ -36,7 +35,13 @@ from cuprum._pipeline_internals import _MIN_PIPELINE_STAGES, _run_pipeline
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._sink_lifecycle import _outcome_for_error
 from cuprum._subprocess_context import _resolve_timeout
-from cuprum.sh._sync_entry import _run_sync
+from cuprum.sh._sync_entry import (
+    _current_shutdown_policy,
+    _run_bytes_sync,
+    _run_sync,
+    _SyncRunOptions,
+)
+from cuprum.sh._text_run import _run_text_pipeline, _TextRunRequest
 from cuprum.sh.execution import ExecutionContext
 from cuprum.sh.output import RunOutputOptions
 from cuprum.sh.pipeline_output import (
@@ -180,23 +185,9 @@ class Pipeline:
             If execution exceeds the effective timeout.
         """  # ruff: ignore[docstring-extraneous-exception] - public exceptions propagate through pipeline helpers
         out = _resolve_pipeline_output(output, deprecated_flags)
-        _reject_stdio_targets(out)
-        effective_timeout = _resolve_timeout(timeout=timeout, context=context)
-        config = _prepare_pipeline_config(
-            output=out,
-            timeout=effective_timeout,
-            context=context,
+        return await _run_text_pipeline(
+            self.parts, _TextRunRequest(out, timeout, context)
         )
-        # The bracket opened with the config; this guard is the last word on
-        # every path out of the pipeline, including one the runner itself
-        # raises on the way to its first stage.
-        try:
-            return _require_pipeline_result(await _run_pipeline(self.parts, config))
-        except BaseException as run_error:
-            await _shielded_cleanup(
-                config.sink_bracket.aclose(outcome=_outcome_for_error(run_error))
-            )
-            raise
 
     def run_sync(
         self,
@@ -249,11 +240,22 @@ class Pipeline:
             If execution exceeds the effective timeout.
         """  # ruff: ignore[docstring-extraneous-exception] - public exceptions propagate through run()
         out = _resolve_pipeline_output(output, deprecated_flags)
+        request = _TextRunRequest(out, timeout, context)
+        scoped = (
+            None
+            if out.on_line is None
+            else lambda scope: _run_text_pipeline(
+                self.parts, request, callback_scope=scope
+            )
+        )
         return _run_sync(
-            lambda options: self.run(output=options, timeout=timeout, context=context),
-            entry_point="run_sync()",
-            async_alternative="run()",
-            callback_options=out,
+            lambda: self.run(output=out, timeout=timeout, context=context),
+            _SyncRunOptions(
+                entry_point="run_sync()",
+                async_alternative="run()",
+                shutdown_policy=_current_shutdown_policy(),
+                scoped_factory=scoped,
+            ),
         )
 
     async def run_bytes(
@@ -376,12 +378,9 @@ class Pipeline:
             If execution exceeds the effective timeout.
 
         """  # ruff: ignore[docstring-extraneous-exception] - ValueError and the public exceptions propagate through the bytes entry point
-        return _run_sync(
-            lambda _options: self.run_bytes(
-                output=output, timeout=timeout, context=context
-            ),
-            entry_point="run_bytes_sync()",
-            async_alternative="run_bytes()",
+        return _run_bytes_sync(
+            lambda: self.run_bytes(output=output, timeout=timeout, context=context),
+            policy=_current_shutdown_policy(),
         )
 
 

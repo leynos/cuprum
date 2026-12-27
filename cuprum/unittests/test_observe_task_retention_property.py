@@ -181,6 +181,7 @@ def _stream_context(stream: _Stream) -> _LineEmissionContext:
         on_line=None,
         started_at=0.0,
         monotonic_clock=lambda: 1.0,
+        cancelled=lambda: False,
     )
 
 

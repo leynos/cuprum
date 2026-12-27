@@ -95,7 +95,11 @@ class TestLineDeliveryHookContract:
             callback = _compose_line_callbacks(
                 observation,
                 _LineEmissionContext(
-                    stream="stdout", pid=7, on_line=None, started_at=0.0
+                    stream="stdout",
+                    pid=7,
+                    on_line=None,
+                    started_at=0.0,
+                    cancelled=lambda: False,
                 ),
             )
             assert callback is not None, "two observe hooks must compose a callback"
@@ -151,7 +155,11 @@ class TestLineDeliveryHookContract:
             callback = _compose_line_callbacks(
                 observation,
                 _LineEmissionContext(
-                    stream="stdout", pid=7, on_line=None, started_at=0.0
+                    stream="stdout",
+                    pid=7,
+                    on_line=None,
+                    started_at=0.0,
+                    cancelled=lambda: False,
                 ),
             )
             assert callback is not None, "two observe hooks must compose a callback"
@@ -208,7 +216,11 @@ class TestLineDeliveryHookContract:
             callback = _compose_line_callbacks(
                 observation,
                 _LineEmissionContext(
-                    stream="stdout", pid=7, on_line=None, started_at=0.0
+                    stream="stdout",
+                    pid=7,
+                    on_line=None,
+                    started_at=0.0,
+                    cancelled=lambda: False,
                 ),
             )
             assert callback is not None, "two observe hooks must compose a callback"
@@ -253,7 +265,13 @@ class TestLineDeliveryHookContract:
         pending = observation.pending_tasks
         callback = _compose_line_callbacks(
             observation,
-            _LineEmissionContext(stream="stdout", pid=7, on_line=None, started_at=0.0),
+            _LineEmissionContext(
+                stream="stdout",
+                pid=7,
+                on_line=None,
+                started_at=0.0,
+                cancelled=lambda: False,
+            ),
         )
         assert callback is not None, "an observe hook must compose a callback"
 
@@ -322,7 +340,11 @@ class TestLineDeliveryHookContract:
             callback = _compose_line_callbacks(
                 observation,
                 _LineEmissionContext(
-                    stream="stdout", pid=7, on_line=None, started_at=0.0
+                    stream="stdout",
+                    pid=7,
+                    on_line=None,
+                    started_at=0.0,
+                    cancelled=lambda: False,
                 ),
             )
             assert callback is not None, "an observe hook must compose a callback"

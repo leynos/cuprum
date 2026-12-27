@@ -36,6 +36,15 @@ if typ.TYPE_CHECKING:
     from cuprum.lines import LineStreamName
 
 
+def _observation_only(
+    stream: LineStreamName, *, pid: int | None
+) -> _LineEmissionContext:
+    """Observe lines without a user callback or reader cancellation."""
+    return _LineEmissionContext(
+        stream=stream, pid=pid, on_line=None, started_at=0.0, cancelled=lambda: False
+    )
+
+
 class TestLineEventPayloadParity:
     """A line event equals what generic emission builds for the same state."""
 
@@ -51,9 +60,7 @@ class TestLineEventPayloadParity:
 
         callback = _compose_line_callbacks(
             observation,
-            _LineEmissionContext(
-                stream="stdout", pid=4242, on_line=None, started_at=0.0
-            ),
+            _observation_only("stdout", pid=4242),
         )
         assert callback is not None
         callback("a line")
@@ -82,7 +89,7 @@ class TestLineEventPayloadParity:
 
         callback = _compose_line_callbacks(
             observation,
-            _LineEmissionContext(stream="stderr", pid=7, on_line=None, started_at=0.0),
+            _observation_only("stderr", pid=7),
         )
         assert callback is not None
         callback("one")
@@ -97,7 +104,7 @@ class TestLineEventPayloadParity:
 
         callback = _compose_line_callbacks(
             observation,
-            _LineEmissionContext(stream="stdout", pid=1, on_line=None, started_at=0.0),
+            _observation_only("stdout", pid=1),
         )
         assert callback is not None
         callback("first")
@@ -114,35 +121,23 @@ class TestLineEventPayloadParity:
         with pytest.raises(dc.FrozenInstanceError):
             captured[0].line = "mutated"  # ty: ignore[invalid-assignment]
 
-    def test_absent_pid_is_preserved_not_coerced(self) -> None:
-        """A ``None`` PID stays ``None`` rather than being asserted or coerced."""
-        captured: list[ExecEvent] = []
-        observation = _make_observation((captured.append,))
-
-        callback = _compose_line_callbacks(
-            observation,
-            _LineEmissionContext(
-                stream="stdout", pid=None, on_line=None, started_at=0.0
-            ),
-        )
-        assert callback is not None
-        callback("a line")
-
-        assert captured[0].pid is None
-
     @pytest.mark.parametrize("stream", ["stdout", "stderr"])
-    def test_phase_follows_the_stream(self, stream: LineStreamName) -> None:
-        """Each stream's events carry that stream's phase."""
+    @pytest.mark.parametrize("pid", [None, 1])
+    def test_event_preserves_stream_and_optional_pid(
+        self, stream: LineStreamName, pid: int | None
+    ) -> None:
+        """Each event preserves its stream and the supplied or absent PID."""
         captured: list[ExecEvent] = []
         observation = _make_observation((captured.append,))
         callback = _compose_line_callbacks(
-            observation,
-            _LineEmissionContext(stream=stream, pid=1, on_line=None, started_at=0.0),
+            observation, _observation_only(stream, pid=pid)
         )
-        assert callback is not None
+        assert callback is not None, "observation must register a line callback"
         callback("line")
 
-        assert captured[0].phase == stream
+        [event] = captured
+        assert event.phase == stream, "the event must identify the emitting stream"
+        assert event.pid == pid, "the event must preserve an absent or known PID"
 
     def test_exec_id_is_shared_across_lines_of_one_stream(self) -> None:
         """Every line of one observation shares that execution's token."""
@@ -152,7 +147,7 @@ class TestLineEventPayloadParity:
 
         callback = _compose_line_callbacks(
             observation,
-            _LineEmissionContext(stream="stdout", pid=1, on_line=None, started_at=0.0),
+            _observation_only("stdout", pid=1),
         )
         assert callback is not None
         callback("one")
@@ -172,6 +167,7 @@ class TestLineEventPayloadParity:
                 pid=1,
                 on_line=lambda event: seen.append(event.text),
                 started_at=0.0,
+                cancelled=lambda: False,
             ),
         )
         assert callback is not None
@@ -192,7 +188,7 @@ class TestLineEventPayloadParity:
         observation = _make_observation(clock=clock)
         callback = _compose_line_callbacks(
             observation,
-            _LineEmissionContext(stream="stdout", pid=1, on_line=None, started_at=0.0),
+            _observation_only("stdout", pid=1),
         )
 
         assert callback is None, (
@@ -207,7 +203,7 @@ class TestLineEventPayloadParity:
 
         callback = _compose_line_callbacks(
             observation,
-            _LineEmissionContext(stream="stdout", pid=1, on_line=None, started_at=0.0),
+            _observation_only("stdout", pid=1),
         )
         assert callback is not None
 

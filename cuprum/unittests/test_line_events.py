@@ -49,7 +49,13 @@ class TestComposeLineCallbacks:
         """The zero-observer path stays callback-free."""
         callback = _compose_line_callbacks(
             _make_observation(),
-            _LineEmissionContext(stream="stdout", pid=1, on_line=None, started_at=0.0),
+            _LineEmissionContext(
+                stream="stdout",
+                pid=1,
+                on_line=None,
+                started_at=0.0,
+                cancelled=lambda: False,
+            ),
         )
 
         assert callback is None, (
@@ -72,6 +78,7 @@ class TestComposeLineCallbacks:
                 # stamp: the field default binds that name when the class is
                 # created, which is before any test patches the module.
                 monotonic_clock=lambda: reading["value"],
+                cancelled=lambda: False,
             ),
         )
 
@@ -101,6 +108,7 @@ class TestComposeLineCallbacks:
                 on_line=received.append,
                 started_at=4.0,
                 monotonic_clock=lambda: 5.0,
+                cancelled=lambda: False,
             ),
         )
 
@@ -121,7 +129,13 @@ class TestComposeLineCallbacks:
         observed: list[ExecEvent] = []
         callback = _compose_line_callbacks(
             _make_observation((observed.append,)),
-            _LineEmissionContext(stream="stdout", pid=42, on_line=None, started_at=0.0),
+            _LineEmissionContext(
+                stream="stdout",
+                pid=42,
+                on_line=None,
+                started_at=0.0,
+                cancelled=lambda: False,
+            ),
         )
 
         typ.cast("_LineConsumer", callback)("observed")

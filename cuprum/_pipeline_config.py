@@ -38,6 +38,7 @@ if typ.TYPE_CHECKING:
     from cuprum._idle_heartbeat import _IdleMonitor
     from cuprum._stream_drain_state import _RelayDiagnostics
     from cuprum._streams import _MirrorCursor
+    from cuprum._sync_callbacks import _CallbackScope
     from cuprum.capture_policy import CapturePolicy
     from cuprum.lines import _LineHookFn
     from cuprum.sh import ExecutionContext, RunOutputOptions
@@ -74,6 +75,7 @@ class _PipelineRunConfig:
     sink_bracket: _SinkBracket
 
     on_line: _LineHookFn | None = None
+    callback_scope: _CallbackScope | None = None
 
     # One decoded-character bound for every stage's line observer.
     max_line_chars: int | None = DEFAULT_MAX_LINE_CHARS
@@ -252,12 +254,32 @@ class _PipelineRunConfig:
         return None if sink is not framed_stderr else idle.mirror
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _PipelineMode:
+    """Explicit stream representation and synchronous callback ownership."""
+
+    capture_bytes: bool = False
+    callback_scope: _CallbackScope | None = None
+
+
 def _prepare_pipeline_config(
     *,
     output: RunOutputOptions,
     timeout: float | None,
     context: ExecutionContext | None,
     capture_bytes: bool = False,
+) -> _PipelineRunConfig:
+    """Normalize options for callers without a synchronous callback scope."""
+    return _prepare_pipeline_config_with_scope(
+        output, timeout, context, _PipelineMode(capture_bytes=capture_bytes)
+    )
+
+
+def _prepare_pipeline_config_with_scope(
+    output: RunOutputOptions,
+    timeout: float | None,
+    context: ExecutionContext | None,
+    mode: _PipelineMode,
 ) -> _PipelineRunConfig:
     """Normalize runtime options for pipeline execution from one options object."""
     ctx, stdout_sink, stderr_sink = _resolve_pipeline_context(context)
@@ -270,7 +292,7 @@ def _prepare_pipeline_config(
     _reject_unsupported_bounded_captures(
         (capture_stdout, capture_stderr),
         encoding=ctx.encoding,
-        capture_bytes=capture_bytes,
+        capture_bytes=mode.capture_bytes,
     )
     sink_bracket = _SinkBracket.open(
         output.sink,
@@ -307,13 +329,14 @@ def _prepare_pipeline_config(
             stdout_sink=stdout_sink,
             stderr_sink=stderr_sink,
             sink_bracket=sink_bracket,
-            capture_bytes=capture_bytes,
+            capture_bytes=mode.capture_bytes,
             delivery_worker=delivery_worker,
             delivery_grace_s=(
                 None if output.delivery is None else output.delivery.drain_grace_s
             ),
             idle_delivery_diagnostics=idle_delivery_diagnostics,
             on_line=output.on_line,
+            callback_scope=mode.callback_scope,
             # One aggregate heartbeat for the whole pipeline, labelled for what it
             # actually observes: the parent-facing output, not the health of every
             # stage. The clock starts when the first stage starts.

@@ -6,6 +6,8 @@ import logging
 import typing as typ
 
 if typ.TYPE_CHECKING:
+    import asyncio
+
     from cuprum._sync_callback_loop import _SettlementOutcome
 
 from cuprum._fail_open_logging import _emit_record
@@ -76,9 +78,19 @@ def _report_settlement(
         _report_abandoned(result.abandoned_count, allowance_s, generators=generators)
 
 
+def _report_late_failure(callback: asyncio.Future[None], error: BaseException) -> None:
+    """Publish the original callback failure to its owning event loop."""
+    callback.get_loop().call_exception_handler({
+        "message": "line callback failed after reader cancellation",
+        "exception": error,
+        "future": callback,
+    })
+
+
 class _CallbackReporter:
     """Default diagnostic sink, replaceable at synchronous scope composition."""
 
     report_settlement = staticmethod(_report_settlement)
     report_expiry = staticmethod(_report_executor_expiry)
     report_skipped = staticmethod(_report_skipped)
+    report_late_failure = staticmethod(_report_late_failure)

@@ -170,6 +170,7 @@ def _execution() -> _SubprocessExecution:
                 stderr=types.SimpleNamespace(is_pipe=True),
             ),
             on_line=None,
+            callback_scope=None,
             started_at=0.0,
             owns_process_group=False,
         ),

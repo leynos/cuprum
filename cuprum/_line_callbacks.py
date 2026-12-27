@@ -78,9 +78,9 @@ class _LineEmissionContext:
     pid: int | None
     on_line: _LineHookFn | None
     started_at: float
+    cancelled: cabc.Callable[[], bool]
     monotonic_clock: cabc.Callable[[], float] = perf_counter
     callback_scope: _CallbackScope | None = None
-    cancelled: cabc.Callable[[], bool] = lambda: False
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -104,7 +104,7 @@ class _StageStreamCallbacks:
     pid: int | None
     on_line: _LineHookFn | None
     started_at: float
-    cancelled: cabc.Callable[[], bool] = lambda: False
+    cancelled: cabc.Callable[[], bool]
 
 
 def _stamp_line(line: str, *, context: _LineEmissionContext) -> LineEvent:

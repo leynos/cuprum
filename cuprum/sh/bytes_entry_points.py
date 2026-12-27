@@ -32,7 +32,7 @@ from cuprum._bytes_run import (
 from cuprum._command_internals import _ExecutionState, _run_prepared_command
 from cuprum._pipeline_internals import _enforce_allowlist
 from cuprum._subprocess_context import _resolve_timeout
-from cuprum.sh._sync_entry import _run_sync
+from cuprum.sh._sync_entry import _current_shutdown_policy, _run_bytes_sync
 from cuprum.sh.execution import (
     ExecutionContext,
     StdinSource,
@@ -182,15 +182,14 @@ class _BytesEntryPoints:
             If a ``StdinStream`` producer or its encoder fails.
 
         """  # ruff: ignore[docstring-extraneous-exception] - ValueError and the public exceptions propagate through the bytes entry point
-        return _run_sync(
-            lambda _options: self.run_bytes(
+        return _run_bytes_sync(
+            lambda: self.run_bytes(
                 output=output,
                 timeout=timeout,
                 context=context,
                 stdin=stdin,
             ),
-            entry_point="run_bytes_sync()",
-            async_alternative="run_bytes()",
+            policy=_current_shutdown_policy(),
         )
 
 

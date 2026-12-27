@@ -34,24 +34,17 @@ import dataclasses as dc
 import typing  # ruff: ignore[unconventional-import-alias]  # Interrogate recognizes only typing.overload.
 
 from cuprum._byte_stream.owned_start import _OwnedBytesStart
-from cuprum._bytes_run import _require_command_result
-from cuprum._command_internals import (
-    _ExecutionState,
-    _run_prepared_command,
-)
 from cuprum._detached_launch import _DetachedLaunchEntryPoints
 from cuprum._line_iteration import LineStream, _open_line_stream
-from cuprum._pipeline_internals import _enforce_allowlist
 from cuprum._process_handle.owned_start import _OwnedStart
-from cuprum._subprocess_context import _resolve_timeout
 from cuprum.catalogue import ProjectSettings
 from cuprum.program import Program
-from cuprum.sh._sync_entry import _run_sync
+from cuprum.sh._sync_entry import _current_shutdown_policy, _run_sync, _SyncRunOptions
+from cuprum.sh._text_run import _run_text_command, _TextRunRequest
 from cuprum.sh.bytes_entry_points import _BytesEntryPoints
 from cuprum.sh.execution import (
     ExecutionContext,
     StdinSource,
-    _resolve_stdin_source,
 )
 from cuprum.sh.line_options import (
     # Re-exported under this module's name as well as imported for use here.
@@ -194,21 +187,8 @@ class SafeCmd(
             If a ``StdinStream`` producer or its encoder fails. The child is
             terminated before this is raised.
         """  # ruff: ignore[docstring-extraneous-exception] - public exceptions propagate through execution helpers
-        out = output or RunOutputOptions()
-        ctx = context or ExecutionContext()
-        _enforce_allowlist(self)
-        stdin_source = _resolve_stdin_source(stdin, ctx)
-        effective_timeout = _resolve_timeout(timeout=timeout, context=context)
-        return _require_command_result(
-            await _run_prepared_command(
-                self,
-                _ExecutionState(
-                    context=ctx,
-                    output=out,
-                    stdin_data=stdin_source,
-                    timeout=effective_timeout,
-                ),
-            )
+        return await _run_text_command(
+            self, _TextRunRequest(output, timeout, context, stdin)
         )
 
     def lines(
@@ -357,16 +337,22 @@ class SafeCmd(
         StdinSourceError
             If a ``StdinStream`` producer or its encoder fails.
         """  # ruff: ignore[docstring-extraneous-exception] - public exceptions propagate through run()
+        request = _TextRunRequest(output, timeout, context, stdin)
+        scoped = (
+            None
+            if output is None or output.on_line is None
+            else lambda scope: _run_text_command(self, request, callback_scope=scope)
+        )
         return _run_sync(
-            lambda options: self.run(
-                output=options,
-                timeout=timeout,
-                context=context,
-                stdin=stdin,
+            lambda: self.run(
+                output=output, timeout=timeout, context=context, stdin=stdin
             ),
-            entry_point="run_sync()",
-            async_alternative="run()",
-            callback_options=output,
+            _SyncRunOptions(
+                entry_point="run_sync()",
+                async_alternative="run()",
+                shutdown_policy=_current_shutdown_policy(),
+                scoped_factory=scoped,
+            ),
         )
 
 

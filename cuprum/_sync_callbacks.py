@@ -20,8 +20,6 @@ from cuprum._sync_callback_observation import _CallbackReporter
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum.lines import _LineHookFn
-
 
 @dc.dataclass(slots=True)
 class _CallbackScope:
@@ -36,20 +34,6 @@ class _CallbackScope:
         first = not self.skip_reported
         self.skip_reported = True
         return first
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _ScopedLineHook:
-    """Carry the explicit callback scope through existing output settings."""
-
-    # A callable slot preserves the hook's exact result without a proxy method.
-    __call__: _LineHookFn = dc.field()
-    scope: _CallbackScope
-
-
-def _scope_for_line_hook(callback: object) -> _CallbackScope | None:
-    """Read explicit ownership from a hook bound at synchronous entry."""
-    return callback.scope if isinstance(callback, _ScopedLineHook) else None
 
 
 def _scope_line_callback(
@@ -88,11 +72,7 @@ def _retrieve_callback(
     scope.tasks.discard(callback)
     error = _settled_failure(callback)
     if error is not None:
-        callback.get_loop().call_exception_handler({
-            "message": "line callback failed after reader cancellation",
-            "exception": error,
-            "future": callback,
-        })
+        scope.reporter.report_late_failure(callback, error)
 
 
 def _settled_failure[T](future: asyncio.Future[T]) -> BaseException | None:

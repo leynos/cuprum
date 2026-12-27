@@ -174,6 +174,7 @@ def test_invoke_on_line_skips_hook_during_callback_scope_cancellation(
         on_line=(lambda _event: called.append("called")) if has_hook else None,
         started_at=0.0,
         monotonic_clock=lambda: 1.0,
+        cancelled=lambda: False,
     )
 
     async def drive() -> None:
@@ -257,46 +258,6 @@ def test_skip_diagnostic_uses_the_injected_sink_once() -> None:
                 line, context=context, reporter=reporter
             )
     reporter.report_skipped.assert_called_once_with()
-
-
-def test_bound_output_preserves_hook_result_and_explicit_scope() -> None:
-    """Binding ownership retains the hook's event and awaitable identity."""
-    from cuprum import RunOutputOptions
-    from cuprum.lines import LineEvent
-    from cuprum.sh._sync_entry import _bind_callback_output
-
-    async def drive() -> None:
-        """Use a real future as the original asynchronous callback result."""
-        outcome = asyncio.get_running_loop().create_future()
-        outcome.set_result(None)
-        events: list[LineEvent] = []
-
-        def hook(event: LineEvent) -> None:
-            """Record the exact event passed through the wrapper."""
-            events.append(event)
-            return typ.cast("None", outcome)
-
-        output = RunOutputOptions(on_line=hook)
-        event = LineEvent(stream="stdout", at=0.0, text="test")
-        with _sync_callbacks._callback_scope() as scope:
-            bound = _bind_callback_output(output, scope)
-            assert _sync_callbacks._scope_for_line_hook(bound.on_line) is scope, (
-                "the bound hook must carry its explicit owner"
-            )
-            assert bound.on_line is not None, "binding must retain the hook"
-            assert bound.on_line(event) is outcome, (
-                "binding must preserve awaitable identity"
-            )
-            assert events == [event], (
-                "the original hook must receive the original event"
-            )
-            no_hook = RunOutputOptions()
-            assert _bind_callback_output(no_hook, scope) is no_hook, (
-                "unregistered hooks must preserve their options"
-            )
-        await outcome
-
-    asyncio.run(drive())
 
 
 def test_private_loop_uses_the_injected_shutdown_reporter() -> None:
