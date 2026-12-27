@@ -1291,8 +1291,8 @@ because Cranelift has no `-C instrument-coverage`.
 
 The lint job installs Nixie and Whitaker through the pinned
 `leynos/shared-actions` installers. Nixie's installer also provisions Merman;
-the bootstrap uses Rust `1.95.0` because Merman CLI `0.7.0` requires that
-compiler. The job then restores Rust `1.88.0`, the project's supported
+the action installs a prebuilt Merman CLI, under a Rust `1.95.0` toolchain kept
+for that step. The job then restores Rust `1.88.0`, the project's supported
 toolchain, before installing Whitaker and running the project gates. On Linux,
 standard debug Rust build, test, Rustdoc, and Clippy commands select
 `nightly-2026-08-23` with the explicit `tools/dev-fast/config.toml` fragment.
