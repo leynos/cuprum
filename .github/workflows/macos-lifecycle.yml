@@ -172,7 +172,7 @@ jobs:
       group: report-failure-macos-lifecycle
       cancel-in-progress: false
     steps:
-      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@705e71b7d83d14971184cd0184cc3e3eccf904b6
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@56b5ee0bdce16f04c9dab3a401be5a5fdedacd11
         with:
           lane: macos-lifecycle
           needs: ${{ toJSON(needs) }}
