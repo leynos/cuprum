@@ -1836,13 +1836,12 @@ implicitly composes commands with `|`, Cuprum's native
 string. The examples use POSIX shell fixtures and descriptor redirection; on
 Windows, replace shell fixtures with Python child programs, and note that
 `StdioTarget.path()` and `StdioTarget.fd()` are unavailable while `pipe()` and
-`inherit()` remain portable. For a held child whose stdout and stderr may both
-fill, consume both streams concurrently as
+`inherit()` remain portable. For a held child, use
+`RunningBytesCommand.drain()` to service both live streams concurrently, then
+call `wait()` for the result. Sequential reads can deadlock if the child blocks
+writing the unread stream before it can close the first. See
 [Consume output from a running child as bytes](#consume-output-from-a-running-child-as-bytes)
-describes; reading one stream to end-of-file before the other can deadlock a
-child that filled the other pipe. A public concurrent drain helper is planned
-under [#830](https://github.com/leynos/cuprum/issues/830) and is not part of
-this candidate.
+for callback examples and closure checks.
 
 #### Environment and working directory
 
@@ -4232,14 +4231,13 @@ async def bounded() -> bytes:
 assert asyncio.run(bounded()) == b"ready"
 ```
 
-The outer timeout is a cancellation of the whole interaction. With cooperative
-consumers, when it expires the context exits, which stops and settles the
-child, and the caller sees `TimeoutError`. That guarantee requires cooperative
-consumers: a consumer that catches `asyncio.CancelledError` and keeps awaiting
-I/O keeps its worker alive, and `drain()` joins its workers without a deadline,
-so the drain can fail to return to the context exit and expiry need not stop or
-settle the child. A cancelled `drain()` does not return a `StreamClosures`
-pair; to learn how each stream actually ended, read `handle.stdout.closure` and
+The outer timeout requests cancellation when the budget expires. It imposes no
+hard deadline on cleanup. A consumer that suppresses cancellation can keep
+`drain()` waiting for its workers indefinitely, preventing context exit. Even
+with cooperative consumers, context exit can wait indefinitely by default for
+the child to be reaped. The timeout raises `TimeoutError` only when its
+cancellation propagates back through the context. A cancelled `drain()` returns
+no `StreamClosures` pair. Inspect `handle.stdout.closure` and
 `handle.stderr.closure` after the context exits. That cancellation can truncate
 either stream, so a closure read after a timeout may be
 `TRUNCATED_BY_SETTLEMENT`. Cleanup remains best-effort within the limits
@@ -4255,8 +4253,8 @@ that another in-flight drain owns, or one a manual read is awaiting, and
 acquires both readers or neither; a second manual read that starts while one is
 awaiting the same reader is refused too. The refusal is `StreamClaimedError`,
 naming the stream. This is a misuse rather than an ordinary outcome, and it
-exists because two consumers on one reader would each receive half the chunks
-and a plausible-looking subsequence of the child's output.
+exists because two consumers on one reader could split the chunks and each see
+a plausible-looking subsequence of the child's output.
 
 The rule covers genuine overlap only. A manual loop that has finished releases
 its reader, so reading one stream by hand and then handing both to `drain()` is

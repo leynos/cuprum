@@ -299,6 +299,8 @@ needed no budget increase, and the split-module style there is reused here.
 - [x] (2026-12-26) Retained the Plumbum recipes from `f43017ccb`. The
   bounded capture example now rejects EOF grace expiry independently of
   retention flags. Windows early EOF guidance relies on handle lifetime.
+- [x] (2026-12-27) Replayed 49 patches onto `43575cddc`. Updated the
+  Plumbum migration guidance to use the shipped helper before settlement.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions

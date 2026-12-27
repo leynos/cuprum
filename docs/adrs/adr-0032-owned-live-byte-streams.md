@@ -350,12 +350,12 @@ No timeout parameter was added. `wait(timeout=...)` is wait-relative by
 contract, so passing the same relative value to a drain and then to a wait
 would not be one total budget. The supported recipe is an outer
 `asyncio.timeout()` around the owned context, which the guide publishes; it
-requires cooperative consumers. With cooperative consumers, expiry cancels the
-whole interaction and the context exit stops and settles the child. A consumer
-that suppresses cancellation and keeps waiting leaves the shielded worker join
-without a deadline, so the drain cannot return to the context exit and expiry
-need not stop or settle the child. This keeps `drain()` clear of the deadline
-redesign tracked separately.
+requires cooperative consumers. Expiry requests cancellation. Context exit
+attempts to stop and settle the child, but the default reap wait is unbounded
+even with cooperative consumers. Suppressing cancellation can also leave the
+shielded worker join without a deadline, so the drain cannot return to the
+context exit and expiry need not stop or settle the child. This keeps `drain()`
+clear of the deadline redesign tracked separately.
 
 The independent readers remain available and first-class, as this ADR required,
 with one ownership rule added: overlapping reads of one reader now raise
