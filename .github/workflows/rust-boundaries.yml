@@ -153,7 +153,7 @@ jobs:
           cache-size: 1G
       - name: Install prebuilt verifier and solver
         id: prover
-        uses: leynos/shared-actions/.github/actions/install-prover-tools@56b5ee0bdce16f04c9dab3a401be5a5fdedacd11
+        uses: leynos/shared-actions/.github/actions/install-prover-tools@e4193921e37f79a246609f55f0c8eff17a81c23f
         env:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
@@ -253,7 +253,7 @@ jobs:
           key: boundary-${{ matrix.check }}-${{ hashFiles('tools/kani/*', 'tools/rust-prover-tools/REF', 'Makefile') }}
       - name: Install prebuilt Kani frontend and bundle
         if: matrix.check == 'kani'
-        uses: leynos/shared-actions/.github/actions/install-prover-tools@56b5ee0bdce16f04c9dab3a401be5a5fdedacd11
+        uses: leynos/shared-actions/.github/actions/install-prover-tools@e4193921e37f79a246609f55f0c8eff17a81c23f
         env:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
@@ -275,7 +275,7 @@ jobs:
       - name: Install prebuilt Verus for the fault runs
         id: prover
         if: matrix.check == 'kani'
-        uses: leynos/shared-actions/.github/actions/install-prover-tools@56b5ee0bdce16f04c9dab3a401be5a5fdedacd11
+        uses: leynos/shared-actions/.github/actions/install-prover-tools@e4193921e37f79a246609f55f0c8eff17a81c23f
         env:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
@@ -343,7 +343,7 @@ jobs:
       group: report-failure-rust-boundaries
       cancel-in-progress: false
     steps:
-      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@56b5ee0bdce16f04c9dab3a401be5a5fdedacd11
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           lane: rust-boundaries
           needs: ${{ toJSON(needs) }}
