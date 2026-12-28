@@ -3169,9 +3169,10 @@ escalation decisions built on them.
 
 The supervisor installs its signal handlers before it spawns the command. A
 setup error reaches the host as a `signals` failure and leaves the command
-unstarted. If the host cannot attach pipes, shielded settlement reports any
-expired allowance or failed reclaim before propagating the original error or
-cancellation.
+unstarted. If a later pipe attachment fails, the host releases the attached
+transports even when a descendant retains a writer. Shielded settlement checks
+for incomplete cleanup within the same allowance and reports it, expiry or
+failed reclaim before propagating the original error or cancellation.
 
 After command exit, an observer capacity wait and the associated line hook
 share one interval of active work. The drain checks expiry on every wake,

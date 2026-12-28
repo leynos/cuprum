@@ -26,11 +26,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses as dc
+import logging
 import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - this isolated spawn seam builds the child from a validated argv.
+import time
 import typing as typ
 
 from cuprum._constants import STDERR_STREAM, STDIN_STREAM, STDOUT_STREAM, PipeStream
+from cuprum._fail_open_logging import _emit_record
 from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
 from cuprum._process_owner_seams import _ResourceUsageOwner
 from cuprum._rusage import (
@@ -40,9 +43,9 @@ from cuprum._rusage import (
     child_rusage_delta,
     wait4_resource_measurement_available,
 )
-from cuprum._supervised_cleanup_report import (
-    SupervisedCleanupReport,
-    report_supervised_cleanup,
+from cuprum._supervisor_attachment_cleanup import (
+    _AttachmentSettlement,
+    settle_attachment_supervisor,
 )
 from cuprum._supervisor_errors import (
     _FORCED_EXIT_WAIT_S,
@@ -56,6 +59,9 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._pipeline_types import _StageObservation
+    from cuprum._supervisor_channel import _AsyncFrameReader
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -121,6 +127,8 @@ class DirectProcessConfig:
     failure_grace_s: float = 0.0
     startup_timer: asyncio.Timeout | None = None
     observation: _StageObservation | None = None
+    cleanup_reader: _AsyncFrameReader | None = None
+    clock: cabc.Callable[[], float] = time.monotonic
 
 
 def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
@@ -168,18 +176,24 @@ async def spawn_wait4_process(
     try:
         await _attach_pipes(process, config.startup_timer)
     except BaseException:
+        await _shielded_cleanup(_settle_failed_attachment(process, config))
+        raise
+    return process
+
+
+async def _settle_failed_attachment(
+    process: _Wait4Process,
+    config: DirectProcessConfig,
+) -> None:
+    """Settle the failed spawn and release every partially attached pipe."""
+    try:
         if config.cleanup_control_fd is not None:
             _request_cleanup(config.cleanup_control_fd)
-            # The supervisor is settled here rather than through the shared
-            # teardown: `process` is still the raw wait4 child, so that route
-            # finds no `_SupervisedProcess` wrapper and reports a delivered
-            # stop without waiting for or escalating anything. Awaiting it
-            # directly, then killing it as a last resort, keeps this path's
-            # bound even when a supervisor stalls, and never signals a group.
-            # The settlement is shielded because a cancellation arriving now
-            # must not abandon a stalled supervisor un-killed and unreaped.
-            await _shielded_cleanup(
-                _settle_raw_supervisor(process, observation=config.observation)
+            await _settle_raw_supervisor(
+                process,
+                observation=config.observation,
+                reader=config.cleanup_reader,
+                clock=config.clock,
             )
         else:
             await _settle_spawned_child(
@@ -187,8 +201,17 @@ async def spawn_wait4_process(
                 owns_group=config.start_new_session,
                 grace=config.failure_grace_s,
             )
-        raise
-    return process
+    finally:
+        for error in process.close_failed_attachment_pipes():
+            _emit_record(
+                _LOGGER,
+                logging.WARNING,
+                (
+                    "cuprum.failed_attachment_pipe_close error_type=%s",
+                    (type(error).__name__,),
+                ),
+                extra={},
+            )
 
 
 async def _attach_pipes(
@@ -224,44 +247,20 @@ async def _settle_raw_supervisor(
     process: asyncio.subprocess.Process,
     *,
     observation: _StageObservation | None = None,
+    reader: _AsyncFrameReader | None = None,
+    clock: cabc.Callable[[], float] = time.monotonic,
 ) -> None:
-    """Reap a raw supervisor that was asked to clean up, escalating if it stalls.
-
-    The supervisor was just told to clean up by ``_request_cleanup``, so the
-    wait gives it the ordinary cleanup allowance rather than the spawn-failure
-    grace: it has descendants to stop and reap before it can exit. A supervisor
-    still running at the allowance is killed and awaited again. Expired waits
-    are reported inside the shield, including an unreaped child after the last
-    wait, before the original attachment error or cancellation is re-raised.
-
-    Group signalling is deliberately absent. The supervisor shares the caller's
-    group, so signalling it as a group would reach the caller and its siblings;
-    a signal aimed at the supervisor alone leaves the descendants to the
-    cleanup request it was already given.
-    """
-    try:
-        await asyncio.wait_for(process.wait(), _SUPERVISED_CLEANUP_ALLOWANCE_S)
-    except TimeoutError:
-        pass
-    else:
-        return
-    with contextlib.suppress(OSError):
-        process.kill()
-    reclaimed = True
-    try:
-        await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
-    except TimeoutError:
-        reclaimed = False
-    report_supervised_cleanup(
-        observation,
-        SupervisedCleanupReport.allowance_expired(
-            process.pid, allowance_s=_SUPERVISED_CLEANUP_ALLOWANCE_S
+    """Settle and report a raw supervisor within its shared cleanup bound."""
+    await settle_attachment_supervisor(
+        process,
+        _AttachmentSettlement(
+            observation,
+            reader,
+            clock,
+            _SUPERVISED_CLEANUP_ALLOWANCE_S,
+            _FORCED_EXIT_WAIT_S,
         ),
     )
-    if not reclaimed:
-        report_supervised_cleanup(
-            observation, SupervisedCleanupReport.reclaim_failed(process.pid)
-        )
 
 
 async def _settle_spawned_child(

@@ -150,6 +150,10 @@ class _FailedAttachment:
         self.settled = False
         self.observation: object = None
 
+    def close_failed_attachment_pipes(self) -> tuple[Exception, ...]:
+        """Accept release of the fake's absent attached pipes."""
+        return ()
+
     async def connect_pipes(self) -> None:
         """Fail before the startup budget can expire."""
         raise self.error

@@ -206,9 +206,7 @@ class _ReclaimedRecords:
     ``None`` when it never got that far; ``final`` is its cleanup record, or
     ``None`` when it was stopped before publishing one.
 
-    The record is mutable on purpose: the drain fills one in place while it
-    reads, so a deadline that cancels the drain still leaves everything
-    recovered up to that point with the caller.
+    The drain mutates this record so deadline cancellation preserves partial recovery.
     """
 
     command_pid: int | None = None
@@ -252,10 +250,7 @@ async def _reap_within_budget(
         may be missing.
     """
     deadline = clock() + _RECLAIM_TIMEOUT_S
-    # The budget is split evenly between the graceful wait and the forced wait
-    # after SIGKILL, so the two together never exceed the one deadline. A
-    # supervisor that settles early leaves the rest of the budget to the
-    # record drain below.
+    # Both waits share the deadline; an early exit leaves time for records.
     half = _RECLAIM_TIMEOUT_S / 2
     status = await _reap_or_kill(
         delegate,
@@ -265,24 +260,34 @@ async def _reap_within_budget(
     )
     if status is None or reader is None:
         return status, _ReclaimedRecords()
-    # The drain gets only what the reap left of the shared budget, so a channel
-    # that stays open cannot extend the reclaim past the bound it documents.
-    # A reaped supervisor keeps its status even when its records went unread.
-    # The reap may already have spent the whole budget; a negative remainder
-    # then expires at once, which is the intended "no time left to read" case.
-    remaining = max(0.0, deadline - clock())
-    # The drain writes into a record the caller owns, so whatever it recovered
-    # before the deadline expires survives the cancellation of its coroutine.
-    # Replacing the result with an empty one would discard a started record the
-    # drain had already read — which is the only evidence a command existed, and
-    # so the difference between reporting unproven cleanup and suppressing it.
+    records = await read_reclaim_records(reader, deadline=deadline, clock=clock)
+    return status, records
+
+
+async def read_reclaim_records(
+    reader: _AsyncFrameReader,
+    *,
+    deadline: float,
+    clock: cabc.Callable[[], float],
+    stop_at_terminal: bool = False,
+) -> _ReclaimedRecords:
+    """Drain records within the remaining budget, preserving partial recovery.
+
+    Returns
+    -------
+    _ReclaimedRecords
+        Records recovered before EOF, channel failure, or the shared deadline.
+    """
     records = _ReclaimedRecords()
+    remaining = deadline - clock()
+    if remaining <= 0.0:
+        return records
     try:
         async with asyncio.timeout(remaining):
-            await _drain_records(reader, records)
+            await _drain_records(reader, records, stop_at_terminal=stop_at_terminal)
     except TimeoutError:
         pass
-    return status, records
+    return records
 
 
 async def _reap_or_kill(
@@ -321,6 +326,8 @@ async def _reap_or_kill(
 async def _drain_records(
     reader: _AsyncFrameReader,
     records: _ReclaimedRecords,
+    *,
+    stop_at_terminal: bool = False,
 ) -> _ReclaimedRecords:
     """Read the supervisor's remaining records, keeping the two that matter.
 
@@ -345,8 +352,12 @@ async def _drain_records(
                 records.pre_command_failure = (
                     records.pre_command_failure or failure.is_pre_command
                 )
+                if stop_at_terminal and failure.is_pre_command:
+                    break
             case _Final() as final_record:
                 records.final = final_record
+                if stop_at_terminal:
+                    break
     return records
 
 

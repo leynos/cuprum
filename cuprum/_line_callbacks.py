@@ -119,11 +119,7 @@ class _LineEmissionContext:
         Synchronous callback ownership captured when this stream is composed.
         None preserves ordinary asynchronous hook behaviour.
     monotonic_clock:
-        The clock the stamps are read from. It must be the same callable
-        ``started_at`` was sampled from, and the same one the post-exit
-        deadline subtracts it from, or the difference is not a duration.
-        Production paths pass the run's observation clock; the default keeps
-        the historical seam for constructions that supply none.
+        The observation clock shared by the start reference and post-exit deadline.
 
     """
 
@@ -224,11 +220,8 @@ def _compose_line_callbacks(
         if emitter.admit_observation():
             emitter.emit_line(line)
             return _skip_or_invoke_line_hook(line, context=context)
-        # Stamp the line now, while it is still the line just decoded. The wait
-        # inside the coroutine can last as long as a slow observer takes, and
-        # ``LineEvent.at`` promises the decode moment, not the delivery one.
-        # The wall-clock ``ExecEvent.timestamp`` is deliberately not captured
-        # here: it records when the event is emitted.
+        # Preserve the decode timestamp through capacity waiting. The emitted
+        # ExecEvent's wall clock still records its actual delivery.
         stamped = (
             None if context.on_line is None else _stamp_line(line, context=context)
         )
@@ -236,9 +229,19 @@ def _compose_line_callbacks(
             return _emit_line_when_capacity(
                 emitter, line, context=context, event=stamped
             )
+        # The deferred task cannot query the original reader's cancellation.
+        # Keep its decision before crossing that task boundary.
+        reader_cancelled = context.cancelled()
         return _track_deferred_line(
             lambda: _emit_line_when_capacity(
-                emitter, line, context=dc.replace(context, activity=None), event=stamped
+                emitter,
+                line,
+                context=dc.replace(
+                    context,
+                    activity=None,
+                    cancelled=lambda: reader_cancelled or context.cancelled(),
+                ),
+                event=stamped,
             ),
             context.activity,
             context.monotonic_clock,

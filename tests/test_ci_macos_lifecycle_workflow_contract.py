@@ -91,6 +91,8 @@ PRODUCTION_PATHS = frozenset({
     "cuprum/_cleanup_windows.py",
     "cuprum/_line_callbacks.py",
     "cuprum/_line_event_emitter.py",
+    "cuprum/_stream_cancellation.py",
+    "cuprum/_sync_callbacks.py",
     "cuprum/_stream_capture_finalize.py",
     "cuprum/_stream_late_io.py",
     "cuprum/_stream_writer_completion.py",

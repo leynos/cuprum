@@ -3297,10 +3297,16 @@ timeout can keep waiting.
 Signal-handler setup precedes command creation. If setup fails, the supervisor
 sends a `signals` failure record. The host logs `cuprum.supervisor_unavailable`
 and raises `RuntimeError`. If pipe attachment fails, the host requests
-termination and waits under shield. A prompt exit needs no cleanup report. An
-expired allowance or an unsuccessful wait after the kill produces a
-`SupervisedCleanupReport` with the run's observation before the attachment
-error or caller cancellation propagates.
+termination and waits under shield. `_supervisor_attachment_cleanup.py` owns
+the bounded wait and reads records through the same drain as failed startup. In
+the final release step, `_wait4_process_pipe_release.py` closes attached
+transports and retained pipe files even when another process still has a
+writer. A prompt exit alone cannot establish complete cleanup. The host checks
+the control records within the remaining allowance and reports a known
+incomplete outcome even when the supervisor exited successfully. A clean prompt
+exit stays silent. Expiry and failed reclaim have independent reports so that a
+raising warning handler cannot prevent the second report or replace the
+attachment error or caller cancellation.
 
 The host side of that settlement is split so each decision has one home.
 `_supervisor_teardown.py` owns the allowance: `settle_cleanup` waits for the

@@ -9,20 +9,66 @@ the settlement is bounded and shielded as one operation.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import typing as typ
 
 import pytest
 
 from cuprum import _wait4_spawn
-from cuprum._supervised_cleanup_report import SupervisedCleanupReport
 from cuprum._wait4_spawn import DirectProcessConfig
+from cuprum.events import GroupTeardownOutcome
 from cuprum.unittests._supervisor_review_support import _posix_only
 
 if typ.TYPE_CHECKING:
-    from cuprum._pipeline_types import _StageObservation
+    import collections.abc as cabc
+
+    from cuprum._pipeline_types import _EventDetails, _StageObservation
 
 pytestmark = _posix_only
+
+
+class _CleanupObservation:
+    """Record actual group teardown events from raw settlement."""
+
+    def __init__(self) -> None:
+        """Start with no outcomes published."""
+        self.events: list[_EventDetails] = []
+
+    def emit(self, _phase: str, details: _EventDetails) -> None:
+        """Retain one group teardown outcome."""
+        self.events.append(details)
+
+
+class _RaisingWarningHandler(logging.Handler):
+    """Expose failures from an application-installed warning handler."""
+
+    def __init__(self, failure: type[BaseException]) -> None:
+        """Choose the handler's failure type."""
+        super().__init__()
+        self.failure = failure
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Raise while rendering every settlement warning."""
+        message = "warning handler failure"
+        raise self.failure(message)
+
+
+@pytest.fixture(params=[None, RuntimeError, asyncio.CancelledError])
+def cleanup_observation(
+    request: pytest.FixtureRequest,
+) -> cabc.Iterator[_CleanupObservation]:
+    """Keep the real reporter active with an optional failing warning handler."""
+    logger = logging.getLogger("cuprum._group_teardown")
+    handler = None if request.param is None else _RaisingWarningHandler(request.param)
+    if handler is not None:
+        logger.addHandler(handler)
+    try:
+        yield _CleanupObservation()
+    finally:
+        if handler is not None:
+            logger.removeHandler(handler)
+            handler.close()
 
 
 class _StallingSupervisor:
@@ -37,6 +83,10 @@ class _StallingSupervisor:
         self.killed = False
         self.waits = 0
         self.waiting = asyncio.Event()
+
+    def close_failed_attachment_pipes(self) -> tuple[Exception, ...]:
+        """Accept release of the fake's absent attached pipes."""
+        return ()
 
     def kill(self) -> None:
         """Record the forced kill that lets the settle reap the supervisor."""
@@ -83,17 +133,12 @@ def test_attachment_cleanup_reports_before_propagating_the_primary_failure(
     monkeypatch: pytest.MonkeyPatch,
     caller_cancels: bool,
     stalls_after_kill: bool,
+    cleanup_observation: _CleanupObservation,
 ) -> None:
     """Publish both settlement outcomes before attachment error or cancellation."""
     monkeypatch.setattr("cuprum._wait4_spawn._SUPERVISED_CLEANUP_ALLOWANCE_S", 0.05)
     monkeypatch.setattr("cuprum._wait4_spawn._FORCED_EXIT_WAIT_S", 0.05)
-    observation = typ.cast("_StageObservation", object())
-    reports: list[tuple[object, SupervisedCleanupReport]] = []
-    monkeypatch.setattr(
-        _wait4_spawn,
-        "report_supervised_cleanup",
-        lambda observation, report: reports.append((observation, report)),
-    )
+    observation = typ.cast("_StageObservation", cleanup_observation)
     read_fd, write_fd = os.pipe()
 
     async def run_case() -> _StallingSupervisor:
@@ -138,18 +183,12 @@ def test_attachment_cleanup_reports_before_propagating_the_primary_failure(
         f"{supervisor.waits} waits"
     )
 
-    expected = [
-        (
-            observation,
-            SupervisedCleanupReport.allowance_expired(
-                supervisor.pid,
-                allowance_s=0.05,
-            ),
-        ),
-    ]
+    expected = [GroupTeardownOutcome.SUPERVISED_ALLOWANCE_EXPIRED]
     if stalls_after_kill:
-        expected.append((
-            observation,
-            SupervisedCleanupReport.reclaim_failed(supervisor.pid),
-        ))
-    assert reports == expected, "publish each expired settlement wait on this run"
+        expected.append(GroupTeardownOutcome.SUPERVISED_RECLAIM_FAILED)
+    assert [event.group_outcome for event in cleanup_observation.events] == expected, (
+        "publish each expired settlement wait even when its warning handler fails"
+    )
+    assert all(event.pid == supervisor.pid for event in cleanup_observation.events), (
+        "settlement outcomes must identify this raw supervisor"
+    )

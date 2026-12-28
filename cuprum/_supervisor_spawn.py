@@ -180,6 +180,8 @@ async def _spawn_attached_supervisor(
                 failure_grace_s=_FAILURE_GRACE_S,
                 startup_timer=startup_timer,
                 observation=config.observation,
+                cleanup_reader=_AsyncFrameReader(parent_sock),
+                clock=config.clock,
             )
         )
     except BaseException:

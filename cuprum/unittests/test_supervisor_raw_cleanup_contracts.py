@@ -9,17 +9,35 @@ from __future__ import annotations
 import asyncio
 import typing as typ
 
+import pytest
+
 if typ.TYPE_CHECKING:
     import socket
 
-    import pytest
 
-
-from cuprum._supervisor_protocol import _FrameDecoder
+from cuprum._supervisor_channel import _AsyncFrameReader
+from cuprum._supervisor_protocol import _FrameDecoder, encode_frame
 from cuprum._wait4_spawn import _request_cleanup, _settle_raw_supervisor
 from cuprum.unittests._supervisor_review_support import _linux_only, _posix_only
 
 pytestmark = _posix_only
+
+
+_NON_BLOCKING = False
+
+
+class _CountingControlReader(_AsyncFrameReader):
+    """Detect an unnecessary wait for EOF after a terminal control record."""
+
+    def __init__(self, control: socket.socket) -> None:
+        """Start the real control reader with no reads attempted."""
+        super().__init__(control)
+        self.reads = 0
+
+    async def next_message(self) -> dict[str, object] | None:
+        """Count each read before using the production framed socket reader."""
+        self.reads += 1
+        return await super().next_message()
 
 
 class _SettlingRawDelegate:
@@ -152,4 +170,66 @@ def test_an_unreaped_raw_supervisor_reports_both_expired_waits(
     )
     assert "cuprum.supervised_reclaim_failed" in caplog.text, (
         "the second expired wait must publish failed reclamation"
+    )
+
+
+@pytest.mark.parametrize(
+    "final_case",
+    [
+        pytest.param(([], False), id="eof-clean"),
+        pytest.param(([4_100_002], False), id="eof-incomplete"),
+        pytest.param(([], True), id="retained-peer-clean"),
+        pytest.param(([4_100_002], True), id="retained-peer-incomplete"),
+    ],
+)
+def test_raw_settlement_recovers_final_record_within_shared_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_pair: tuple[socket.socket, socket.socket],
+    caplog: pytest.LogCaptureFixture,
+    final_case: tuple[list[int], bool],
+) -> None:
+    """A reaped raw supervisor's known cleanup outcome survives a retained peer."""
+    survivors, peer_stays_open = final_case
+    monkeypatch.setattr("cuprum._wait4_spawn._SUPERVISED_CLEANUP_ALLOWANCE_S", 0.02)
+    monkeypatch.setattr("cuprum._wait4_spawn._FORCED_EXIT_WAIT_S", 0.02)
+    host, peer = socket_pair
+    host.setblocking(_NON_BLOCKING)
+    peer.sendall(encode_frame({"type": "started", "pid": 4_100_001}))
+    peer.sendall(
+        encode_frame({
+            "type": "final",
+            "status": 0,
+            "exit_code": 0,
+            "usage": None,
+            "survivors": survivors,
+            "signals_failed": [],
+            "reap_failures": [],
+            "budget_expired": bool(survivors),
+            "elapsed_s": 0.01,
+            "escalated": False,
+        })
+    )
+    if not peer_stays_open:
+        peer.shutdown(1)
+    delegate = _SettlingRawDelegate()
+    reader = _CountingControlReader(host)
+
+    async def run_case() -> None:
+        """Bound the entire settle even when the channel has no EOF."""
+        await asyncio.wait_for(
+            _settle_raw_supervisor(
+                typ.cast("asyncio.subprocess.Process", delegate),
+                reader=reader,
+            ),
+            0.5,
+        )
+
+    asyncio.run(run_case())
+    assert delegate.waits == 1, "a prompt supervisor must not be reaped twice"
+    assert reader.reads == 2, "stop at final instead of waiting for a retained peer EOF"
+    assert ("cuprum.supervised_cleanup_incomplete" in caplog.text) is bool(survivors), (
+        "report a recovered incomplete final and keep clean cleanup silent"
+    )
+    assert "supervised_record_missing" not in caplog.text, (
+        "retain the known final even when the channel read budget expires"
     )

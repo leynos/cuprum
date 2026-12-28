@@ -382,57 +382,59 @@ settlement is abandoned.
 supervisor. Its modules, the process-group ownership seams the policy shares,
 and the shared teardown modules own one responsibility each:
 
-| Module                                    | Responsibility                                                                                   |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `cuprum/_supervise.py`                    | The supervisor entry point and its stdlib-only import graph                                      |
-| `cuprum/_supervisor_runtime.py`           | Composition of supervisor startup and command supervision                                        |
-| `cuprum/_supervisor_startup.py`           | Descriptor arguments, subreaper setup, request validation and child-list discovery               |
-| `cuprum/_supervisor_supervision.py`       | Command spawn, supervision, cleanup and reaping                                                  |
-| `cuprum/_supervisor_spawn_request.py`     | Host configuration and bounded encoding of command inputs                                        |
-| `cuprum/_supervisor_signals.py`           | The supervisor's signal dispositions and wake-up pipe                                            |
-| `cuprum/_supervisor_standard_streams.py`  | Release inherited standard streams                                                               |
-| `cuprum/_supervisor_failure_reclaim.py`   | Use the cleanup ledger to stop and reap the command when supervision fails after process startup |
-| `cuprum/_supervisor_spawn.py`             | Host-side supervisor spawn through the memfd request and the startup handshake                   |
-| `cuprum/_supervisor_process.py`           | The host process handle for the command's PID, stdio pipes and wait operations                   |
-| `cuprum/_supervisor_signal_routing.py`    | Host signal requests over the control channel and direct supervisor fallback                     |
-| `cuprum/_supervisor_record_reader.py`     | Channel reads and record decoding without state publication                                      |
-| `cuprum/_supervisor_record.py`            | The supervisor's records, the command's status and usage, and cleanup bookkeeping                |
-| `cuprum/_supervisor_protocol.py`          | Frame encoding and decoding, record decoding and validation                                      |
-| `cuprum/_supervisor_records.py`           | Wire record type declarations                                                                    |
-| `cuprum/_supervisor_channel.py`           | The async frame reader over the control socket                                                   |
-| `cuprum/_supervisor_control.py`           | The control-channel wait, its selector, and the incremental request decoder                      |
-| `cuprum/_supervisor_handshake.py`         | The bounded read of the supervisor's first record                                                |
-| `cuprum/_supervisor_reclaim.py`           | Stopping, reaping, and reporting a supervisor whose startup handshake did not complete           |
-| `cuprum/_supervisor_messages.py`          | Rendering and sending supervisor records, including failure diagnostics                          |
-| `cuprum/_supervisor_payload.py`           | The compound environment and resource-usage validators                                           |
-| `cuprum/_supervisor_validation.py`        | The scalar and list validators for every control record                                          |
-| `cuprum/_supervisor_fds.py`               | Descriptor relocation, so supervisor internals stay out of 0, 1, and 2                           |
-| `cuprum/_supervisor_errors.py`            | The constants and errors shared by the wrapper and its teardown                                  |
-| `cuprum/_supervisor_pipes.py`             | The host-side stdio helpers behind `communicate()`                                               |
-| `cuprum/_supervisor_cleanup.py`           | Direct-child scanning, signal delivery, and the cleanup ledger                                   |
-| `cuprum/_supervisor_cleanup_round.py`     | One cleanup round's decisions and escalation                                                     |
-| `cuprum/_supervisor_teardown.py`          | Host-side teardown and the bounded allowance                                                     |
-| `cuprum/_supervisor_failures.py`          | Translation of failure records into host exceptions                                              |
-| `cuprum/_supervisor_diagnostics.py`       | The final-record diagnostic predicate and the supervisor-failure record                          |
-| `cuprum/_supervised_cleanup_report.py`    | The supervised cleanup records and their bounded `group_teardown` outcomes                       |
-| `cuprum/_subprocess_stream_direct.py`     | The direct reconciliation routes, their cleanup allowance, and the release they owe              |
-| `cuprum/_subprocess_stream_reconcile.py`  | The policy split choosing a bounded or unbounded streamed reconciliation                         |
-| `cuprum/_subprocess_stream_settlement.py` | The bounded settlement wait, its timer, and the expiry reclamation                               |
-| `cuprum/_subprocess_stream_release.py`    | The parked-writer close and the release an abandoned settlement owes                             |
-| `cuprum/_stream_drain_bound.py`           | The bounded reader settlement: `_gather_within_window` and `_consumer_awaitable`                 |
-| `cuprum/_stream_capture_finalize.py`      | The `_LateIoFinalization` inputs and capture finalization after late I/O                         |
-| `cuprum/_stream_late_io.py`               | Pure predicates for whether a line callback or stdin writer overran its work window              |
-| `cuprum/_stream_writer_completion.py`     | Recording when the stdin writer actually finished, for the drain's late-work check               |
-| `cuprum/_cleanup_windows.py`              | The shared cleanup windows, observation clock, and task-outcome retrieval leaf                   |
-| `cuprum/_process_owner_seams.py`          | Typed protocols for processes that publish owners' own readings and actions                      |
-| `cuprum/_shielded_cleanup.py`             | The cancellation-safe cleanup primitive every teardown route runs under                          |
-| `cuprum/_process_group.py`                | The liveness probe, the backoff poll, and the capped wait                                        |
-| `cuprum/_process_signal.py`               | The signal target and the settlement decision                                                    |
-| `cuprum/_process_lifecycle.py`            | The two-phase escalation and the fail-fast stage selection                                       |
-| `cuprum/_teardown_policy.py`              | The grace period and the per-process ownership record                                            |
-| `cuprum/_subprocess_context.py`           | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`)                              |
-| `cuprum/_group_teardown.py`               | The unsettled-teardown reports and the `group_teardown` execution event                          |
-| `cuprum/_signal_reporting.py`             | The signal-target wrapper `signal_or_publish_refusal` and its refusal report                     |
+| Module                                     | Responsibility                                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `cuprum/_supervise.py`                     | The supervisor entry point and its stdlib-only import graph                                      |
+| `cuprum/_supervisor_runtime.py`            | Composition of supervisor startup and command supervision                                        |
+| `cuprum/_supervisor_startup.py`            | Descriptor arguments, subreaper setup, request validation and child-list discovery               |
+| `cuprum/_supervisor_supervision.py`        | Command spawn, supervision, cleanup and reaping                                                  |
+| `cuprum/_supervisor_spawn_request.py`      | Host configuration and bounded encoding of command inputs                                        |
+| `cuprum/_supervisor_signals.py`            | The supervisor's signal dispositions and wake-up pipe                                            |
+| `cuprum/_supervisor_standard_streams.py`   | Release inherited standard streams                                                               |
+| `cuprum/_supervisor_failure_reclaim.py`    | Use the cleanup ledger to stop and reap the command when supervision fails after process startup |
+| `cuprum/_supervisor_attachment_cleanup.py` | Bound raw supervisor settlement and recover cleanup records after pipe attachment fails          |
+| `cuprum/_wait4_process_pipe_release.py`    | Close connected transports and remaining pipe files after failed attachment                      |
+| `cuprum/_supervisor_spawn.py`              | Host-side supervisor spawn through the memfd request and the startup handshake                   |
+| `cuprum/_supervisor_process.py`            | The host process handle for the command's PID, stdio pipes and wait operations                   |
+| `cuprum/_supervisor_signal_routing.py`     | Host signal requests over the control channel and direct supervisor fallback                     |
+| `cuprum/_supervisor_record_reader.py`      | Channel reads and record decoding without state publication                                      |
+| `cuprum/_supervisor_record.py`             | The supervisor's records, the command's status and usage, and cleanup bookkeeping                |
+| `cuprum/_supervisor_protocol.py`           | Frame encoding and decoding, record decoding and validation                                      |
+| `cuprum/_supervisor_records.py`            | Wire record type declarations                                                                    |
+| `cuprum/_supervisor_channel.py`            | The async frame reader over the control socket                                                   |
+| `cuprum/_supervisor_control.py`            | The control-channel wait, its selector, and the incremental request decoder                      |
+| `cuprum/_supervisor_handshake.py`          | The bounded read of the supervisor's first record                                                |
+| `cuprum/_supervisor_reclaim.py`            | Stopping, reaping, and reporting a supervisor whose startup handshake did not complete           |
+| `cuprum/_supervisor_messages.py`           | Rendering and sending supervisor records, including failure diagnostics                          |
+| `cuprum/_supervisor_payload.py`            | The compound environment and resource-usage validators                                           |
+| `cuprum/_supervisor_validation.py`         | The scalar and list validators for every control record                                          |
+| `cuprum/_supervisor_fds.py`                | Descriptor relocation, so supervisor internals stay out of 0, 1, and 2                           |
+| `cuprum/_supervisor_errors.py`             | The constants and errors shared by the wrapper and its teardown                                  |
+| `cuprum/_supervisor_pipes.py`              | The host-side stdio helpers behind `communicate()`                                               |
+| `cuprum/_supervisor_cleanup.py`            | Direct-child scanning, signal delivery, and the cleanup ledger                                   |
+| `cuprum/_supervisor_cleanup_round.py`      | One cleanup round's decisions and escalation                                                     |
+| `cuprum/_supervisor_teardown.py`           | Host-side teardown and the bounded allowance                                                     |
+| `cuprum/_supervisor_failures.py`           | Translation of failure records into host exceptions                                              |
+| `cuprum/_supervisor_diagnostics.py`        | The final-record diagnostic predicate and the supervisor-failure record                          |
+| `cuprum/_supervised_cleanup_report.py`     | The supervised cleanup records and their bounded `group_teardown` outcomes                       |
+| `cuprum/_subprocess_stream_direct.py`      | The direct reconciliation routes, their cleanup allowance, and the release they owe              |
+| `cuprum/_subprocess_stream_reconcile.py`   | The policy split choosing a bounded or unbounded streamed reconciliation                         |
+| `cuprum/_subprocess_stream_settlement.py`  | The bounded settlement wait, its timer, and the expiry reclamation                               |
+| `cuprum/_subprocess_stream_release.py`     | The parked-writer close and the release an abandoned settlement owes                             |
+| `cuprum/_stream_drain_bound.py`            | The bounded reader settlement: `_gather_within_window` and `_consumer_awaitable`                 |
+| `cuprum/_stream_capture_finalize.py`       | The `_LateIoFinalization` inputs and capture finalization after late I/O                         |
+| `cuprum/_stream_late_io.py`                | Pure predicates for whether a line callback or stdin writer overran its work window              |
+| `cuprum/_stream_writer_completion.py`      | Recording when the stdin writer actually finished, for the drain's late-work check               |
+| `cuprum/_cleanup_windows.py`               | The shared cleanup windows, observation clock, and task-outcome retrieval leaf                   |
+| `cuprum/_process_owner_seams.py`           | Typed protocols for processes that publish owners' own readings and actions                      |
+| `cuprum/_shielded_cleanup.py`              | The cancellation-safe cleanup primitive every teardown route runs under                          |
+| `cuprum/_process_group.py`                 | The liveness probe, the backoff poll, and the capped wait                                        |
+| `cuprum/_process_signal.py`                | The signal target and the settlement decision                                                    |
+| `cuprum/_process_lifecycle.py`             | The two-phase escalation and the fail-fast stage selection                                       |
+| `cuprum/_teardown_policy.py`               | The grace period and the per-process ownership record                                            |
+| `cuprum/_subprocess_context.py`            | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`)                              |
+| `cuprum/_group_teardown.py`                | The unsettled-teardown reports and the `group_teardown` execution event                          |
+| `cuprum/_signal_reporting.py`              | The signal-target wrapper `signal_or_publish_refusal` and its refusal report                     |
 
 _Table 8: Supervised-descendant, process-group ownership, and teardown modules._
 

@@ -2,14 +2,13 @@
 
 ## Status
 
-ACTIVE. Implementation is complete and published as PR #794 on branch
-`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group`. At head
-`462bf6fd6b803485ecaafd643601bb740ed0bfcc`, all six local gates, ten required
-hosted checks, the CodeScene review, 408 macOS lifecycle cases, and six
-installed-wheel probes passed. The plan and original-issue assessments found no
-remaining in-scope defect by inspection. Formal review 6522772233 requested
-changes. The next revision needs fresh validation and review before the stack
-can merge.
+ACTIVE. PR #794 on branch
+`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group` passed all
+six local gates, ten required checks and CodeScene at
+`4397eeb6b4c27ac2cb09fda277aae1dcf6229c3e`. The macOS lifecycle leg passed 429
+cases and the installed wheels passed all six probes. The plan and issue
+assessments identified a partial pipe attachment failure that still needed
+repair. The revised candidate needs fresh assessment and formal review.
 
 The [synchronous timeout fix](https://github.com/leynos/cuprum/pull/882) now
 sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
@@ -1689,3 +1688,17 @@ through its declared type. Include the new modules in the wheel inventory. The
 developer guide and design now describe signal setup failures and the expiry
 check on each callback notification. Record subsequent gate and review results
 against the published commit in the PR review index.
+
+### Assessment follow-up on 28 December 2026
+
+Commit `4397eeb6b` implemented the 27 December repairs. Review confirmed the
+deferred wait count, module boundaries, explicit clocks and documentation.
+Follow-up testing covers a cancelled synchronous reader handing its final line
+to a fresh task and a warning handler raising while the supervisor remains
+unreaped.
+
+Exercise the partial attachment path with stdout attached and stderr attachment
+failing. Verify that the host releases stdout while another writer remains open
+and preserves a known incomplete cleanup report within the original allowance.
+Keep the primary exception or cancellation visible. Repeat the local gates,
+hosted wheel probes and both assessments before merge.

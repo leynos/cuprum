@@ -89,6 +89,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_supervised_tree_capability.py",
     "cuprum/unittests/test_supervisor_raw_cleanup_contracts.py",
     "cuprum/unittests/test_wait4_supervisor_settlement.py",
+    "cuprum/unittests/test_wait4_process_pipe_release.py",
     "cuprum/unittests/test_supervisor_reclaim_report_contracts.py",
     "cuprum/unittests/test_supervisor_protocol_frames.py",
     "cuprum/unittests/test_supervisor_protocol_frames_properties.py",
@@ -100,6 +101,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_pipe_window_contracts.py",
     "cuprum/unittests/test_stream_notification_expiry.py",
     "cuprum/unittests/test_line_deferred_activity.py",
+    "cuprum/unittests/test_line_deferred_cancellation_identity.py",
     "cuprum/unittests/test_stream_collection_steps.py",
     "cuprum/unittests/test_stream_work_window_contracts.py",
     "cuprum/unittests/test_stream_late_eof_contracts.py",
@@ -309,8 +311,7 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
     *_extension_deselections(),
 )
 
-#: These cases detect macOS signal, reaping and pipe regressions.
-#: The leg must run and pass each one.
+#: These macOS signal, reaping and pipe cases must run and pass.
 REQUIRED_PASSING: typ.Final[tuple[str, ...]] = (
     _node(_PROBE_MODULE, "test_a_live_process_is_reported_running[ps]"),
     _node(_PROBE_MODULE, "test_an_unreaped_zombie_is_reported_exited[ps]"),
@@ -384,8 +385,7 @@ def main(extra: cabc.Sequence[str] = ()) -> int:
         Pytest's exit status: zero only when every selected case passed and
         every required outcome was observed.
     """
-    # Fixed before pytest imports the repository conftest, which imports
-    # cuprum and resolves the stream backend at import time.
+    # Select the backend before conftest imports cuprum.
     os.environ["CUPRUM_STREAM_BACKEND"] = "python"
     os.environ.pop("CUPRUM_REQUIRE_RUST_EXTENSION", None)
 

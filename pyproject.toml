@@ -1385,7 +1385,3 @@ members = [
     "cuprum/_supervisor_signals.py",
 ]
 reason = "The detector reports this family's supervisor span as an unnamed fragment (`_supervisor_signals.py:84-84`), so the exception names the three exact paths rather than the unit-keyed entry above. The named closers and the supervisor's wake-up pipe close are the same `os.close(descriptor)` ownership idiom in different control shapes; the named entry above records the full reasoning, and this one covers the unnamed span the detector emits."
-
-[[tool.duplication_gate.allow]]
-members = ["cuprum/_supervisor_teardown.py", "cuprum/_wait4_spawn.py"]
-reason = "Both host adapters import the cleanup report and deadline constants from their defining modules. The reported spans contain imports alone. Raw pipe attachment precedes wrapper construction, so importing through wrapper teardown would couple independent owners without sharing executable logic."
