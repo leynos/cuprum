@@ -16,10 +16,12 @@ import typing as typ
 import pytest
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     from pathlib import Path
 
 
 from cuprum import TimeoutExpired, _supervisor_signals
+from cuprum import _supervisor_failure_reclaim as failure_reclaim
 from cuprum import _supervisor_startup as startup
 from cuprum import _supervisor_supervision as supervision
 from cuprum._supervisor_channel import _AsyncFrameReader
@@ -197,7 +199,7 @@ def _restrict_cleanup(
         hooks = _CleanupHooks(wait4=owned_wait, scan=lambda: (pid,))
         return _cleanup(ledger, hooks=hooks, grace=grace, force=force)
 
-    monkeypatch.setattr(_supervisor_signals, "_cleanup", owned_cleanup)
+    monkeypatch.setattr(failure_reclaim, "_cleanup", owned_cleanup)
 
 
 @_linux_only
@@ -293,6 +295,7 @@ def test_a_cancelled_startup_reclaim_still_reports_its_outcome(
         _control: object,
         *,
         context: _supervisor_reclaim._ReclaimContext,
+        clock: cabc.Callable[[], float],
     ) -> _supervisor_reclaim._ReclaimResult:
         """Wait until the case releases it, then report no status."""
         entered.set()
@@ -371,7 +374,7 @@ def test_unconfirmed_reaping_preserves_the_supervision_failure(
         mock.patch.object(
             supervision, "_supervise", side_effect=OSError(5, "lost status")
         ),
-        mock.patch.object(_supervisor_signals, "_cleanup", side_effect=OSError()),
+        mock.patch.object(failure_reclaim, "_cleanup", side_effect=OSError()),
         mock.patch.object(runtime, "_send") as send,
         socket.socket() as channel,
     ):
@@ -382,7 +385,7 @@ def test_unconfirmed_reaping_preserves_the_supervision_failure(
     message = send.call_args.args[1]
     command.kill.assert_called_once_with()
     command.wait.assert_called_once_with(
-        timeout=_supervisor_signals._COMMAND_REAP_TIMEOUT_S
+        timeout=failure_reclaim._COMMAND_REAP_TIMEOUT_S
     )
     assert status == 70, f"expected supervision failure, got {status}"
     assert message["stage"] == "supervision", (

@@ -13,14 +13,14 @@ from cuprum._supervisor_control import (
     _force_requested,
     _Received,
 )
+from cuprum._supervisor_failure_reclaim import reclaim_after_failure
 from cuprum._supervisor_messages import _exited_message, _failure, _send, final_message
 from cuprum._supervisor_protocol import _Final, _ProtocolError, _SpawnRequest
 from cuprum._supervisor_signals import (
-    close_standard_streams,
     install_signal_handlers,
-    reclaim_after_failure,
     restore_signal_handlers,
 )
+from cuprum._supervisor_standard_streams import close_standard_streams
 
 if typ.TYPE_CHECKING:
     import socket

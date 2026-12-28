@@ -3167,6 +3167,18 @@ the subtree scan, signalling, and reaping primitives; and
 `cuprum/_supervisor_cleanup_round.py` owns the round loop, deadline, and
 escalation decisions built on them.
 
+The supervisor installs its signal handlers before it spawns the command. A
+setup error reaches the host as a `signals` failure and leaves the command
+unstarted. If the host cannot attach pipes, shielded settlement reports any
+expired allowance or failed reclaim before propagating the original error or
+cancellation.
+
+After command exit, an observer capacity wait and the associated line hook
+share one interval of active work. The drain checks expiry on every wake,
+including line activity notifications. A busy observer therefore cannot renew
+the deadline, and a pending delivery cannot be mistaken for an idle pipe
+waiting for end-of-file.
+
 Cleanup signals only the supervisor's live direct children, read fresh each
 round from the kernel's per-task `children` lists
 (`/proc/<pid>/task/<tid>/children`). Reading only those lists avoids touching

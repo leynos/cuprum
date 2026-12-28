@@ -14,6 +14,7 @@ if typ.TYPE_CHECKING:
 
     import pytest
 
+
 from cuprum._supervisor_protocol import _FrameDecoder
 from cuprum._wait4_spawn import _request_cleanup, _settle_raw_supervisor
 from cuprum.unittests._supervisor_review_support import _linux_only, _posix_only
@@ -24,6 +25,7 @@ pytestmark = _posix_only
 class _SettlingRawDelegate:
     """A raw wait4 supervisor double that settles on its own or on a kill."""
 
+    pid = 4_100_009
     returncode: int | None = None
 
     def __init__(self, *, settle_after_kill: bool = False) -> None:
@@ -72,6 +74,7 @@ def test_attachment_failure_sends_a_forced_terminate(
 
 def test_a_reaped_raw_supervisor_is_awaited_without_a_kill(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A supervisor that settles on its own is awaited and left alone."""
     monkeypatch.setattr(
@@ -88,10 +91,12 @@ def test_a_reaped_raw_supervisor_is_awaited_without_a_kill(
         f"the supervisor must be awaited once; got {delegate.waits}"
     )
     assert not delegate.killed, "a supervisor that settled must not be killed"
+    assert not caplog.records, "settlement within the allowance must remain silent"
 
 
 def test_a_stalled_raw_supervisor_is_killed_and_reaped(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A supervisor still running at the allowance is killed, then awaited.
 
@@ -119,4 +124,32 @@ def test_a_stalled_raw_supervisor_is_killed_and_reaped(
     )
     assert delegate.returncode is not None, (
         "the killed supervisor must be reaped, not left a zombie"
+    )
+
+    assert "cuprum.supervised_cleanup_allowance_expired" in caplog.text, (
+        "an attachment cleanup that exceeds its allowance must be reported"
+    )
+
+
+def test_an_unreaped_raw_supervisor_reports_both_expired_waits(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A supervisor surviving the post-kill wait reports failed reclamation."""
+    monkeypatch.setattr("cuprum._wait4_spawn._SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)
+    monkeypatch.setattr("cuprum._wait4_spawn._FORCED_EXIT_WAIT_S", 0.01)
+    delegate = _SettlingRawDelegate()
+    delegate.returncode = None
+
+    asyncio.run(
+        _settle_raw_supervisor(typ.cast("asyncio.subprocess.Process", delegate))
+    )
+
+    assert delegate.killed, "the unreaped supervisor must receive a forced kill"
+    assert delegate.waits == 2, "both supervisor waits must be attempted"
+    assert "cuprum.supervised_cleanup_allowance_expired" in caplog.text, (
+        "the first expired wait must publish its allowance outcome"
+    )
+    assert "cuprum.supervised_reclaim_failed" in caplog.text, (
+        "the second expired wait must publish failed reclamation"
     )

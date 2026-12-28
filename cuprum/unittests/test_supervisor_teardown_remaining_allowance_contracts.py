@@ -16,6 +16,8 @@ from cuprum.events import GroupTeardownOutcome
 from cuprum.unittests._supervisor_cleanup_support import _RecordingAsyncio
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._supervisor_teardown import _SupervisedView
 
 if not hasattr(signal, "SIGKILL"):
@@ -245,6 +247,7 @@ def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
         *,
         remaining: float | None = None,
         teardown_deadline: float | None = None,
+        clock: cabc.Callable[[], float],
     ) -> None:
         """Record what the settlement was given."""
         assert teardown_deadline is not None, (
@@ -291,6 +294,7 @@ def test_a_late_status_error_settles_on_the_remaining_allowance(
         *,
         remaining: float | None = None,
         teardown_deadline: float | None = None,
+        clock: cabc.Callable[[], float],
     ) -> None:
         """Record what the settlement was given."""
         assert teardown_deadline is not None, (
@@ -342,6 +346,7 @@ def test_the_expiry_event_reports_the_runs_allowance_not_the_remainder(
             await _supervisor_teardown._settle_cleanup(
                 typ.cast("_SupervisedView", process),
                 remaining=0.0,
+                clock=asyncio.get_running_loop().time,
             )
         finally:
             task = process.task

@@ -91,12 +91,11 @@ def test_a_late_graceful_wait_leaves_no_fresh_forced_budget(
     """A graceful wait that exhausts the shared deadline skips the forced wait."""
     monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.2)
     clock = [100.0]
-    monkeypatch.setattr("cuprum._supervisor_reclaim._monotonic", lambda: clock[0])
     delegate = _OverrunningSupervisor(clock)
 
     result = asyncio.run(
         _reclaim_supervisor(
-            typ.cast("asyncio.subprocess.Process", delegate),
+            typ.cast("asyncio.subprocess.Process", delegate), clock=lambda: clock[0]
         )
     )
 
@@ -214,6 +213,7 @@ def test_a_reclaim_result_reports_without_a_reporting_double() -> None:
             context=_ReclaimContext(
                 reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
             ),
+            clock=time.monotonic,
         )
     )
 
@@ -239,7 +239,8 @@ def test_an_unreapable_reclaim_result_reports_no_status(
             typ.cast(
                 "asyncio.subprocess.Process",
                 _UnreapableDelegate(),
-            )
+            ),
+            clock=time.monotonic,
         )
     )
 

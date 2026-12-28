@@ -12,6 +12,7 @@ Only the standard library is imported.
 
 from __future__ import annotations
 
+import errno
 import os
 
 try:
@@ -65,6 +66,22 @@ def above_standard(descriptor: int) -> int:
         raise
     os.close(descriptor)
     return relocated
+
+
+def _close_descriptors(*descriptors: int) -> tuple[OSError, ...]:
+    """Attempt each close once and retain unexpected failures in order."""
+    failures: list[OSError] = []
+    for descriptor in descriptors:
+        if descriptor < 0:
+            continue
+        try:
+            os.close(descriptor)
+        except OSError as error:
+            # Closed slots are normal on entry and during partial rollback.
+            # Retrying a failed close could release a reused descriptor.
+            if error.errno != errno.EBADF:
+                failures.append(error)
+    return tuple(failures)
 
 
 __all__ = ["above_standard"]

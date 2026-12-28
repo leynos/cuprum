@@ -1270,9 +1270,9 @@ reason = "Two total functions that map an optional value through `str`, one `str
 members = [
     "cuprum/_rusage.py",
     "cuprum/sh/stdio_rules.py",
-    "cuprum/_supervisor_signals.py",
+    "cuprum/_supervisor_failure_reclaim.py",
 ]
-reason = "One two-line conjunction guard in each module: a resource delta refused when either snapshot is missing, a contested-stdin check refused when either stream is missing, and a reclaim refused when either the command or its ledger is missing. The shared text is `if a is None or b is None`, the None-tolerance idiom recorded throughout this list, not a shared operation; the bodies that follow compute a child's CPU delta, compare two stdio targets, and stop a command a failed supervision would otherwise leave running, and none can use another's. The supervisor's guard moved into `_reclaim_after_failure` when `main` was reduced to sequencing, so this entry follows it."
+reason = "One two-line conjunction guard in each module: a resource delta refused when either snapshot is missing, a contested-stdin check refused when either stream is missing, and a reclaim refused when either the command or its ledger is missing. The shared text is `if a is None or b is None`, the None-tolerance idiom recorded throughout this list, not a shared operation; the bodies that follow compute a child's CPU delta, compare two stdio targets, and stop a command a failed supervision would otherwise leave running, and none can use another's. The supervisor's guard moved into `reclaim_after_failure` in `_supervisor_failure_reclaim.py` when `main` was reduced to sequencing, so this entry follows it."
 
 [[tool.duplication_gate.allow]]
 members = ["cuprum/_pipeline_stream_fds.py", "cuprum/redaction.py"]
@@ -1385,3 +1385,7 @@ members = [
     "cuprum/_supervisor_signals.py",
 ]
 reason = "The detector reports this family's supervisor span as an unnamed fragment (`_supervisor_signals.py:84-84`), so the exception names the three exact paths rather than the unit-keyed entry above. The named closers and the supervisor's wake-up pipe close are the same `os.close(descriptor)` ownership idiom in different control shapes; the named entry above records the full reasoning, and this one covers the unnamed span the detector emits."
+
+[[tool.duplication_gate.allow]]
+members = ["cuprum/_supervisor_teardown.py", "cuprum/_wait4_spawn.py"]
+reason = "Both host adapters import the cleanup report and deadline constants from their defining modules. The reported spans contain imports alone. Raw pipe attachment precedes wrapper construction, so importing through wrapper teardown would couple independent owners without sharing executable logic."

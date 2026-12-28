@@ -1,74 +1,16 @@
-"""The supervisor's process-wide signal dispositions and stream hygiene.
+"""Install and restore supervisor signal dispositions and wake-up pipes.
 
-The supervisor is a small, stdlib-only process whose only job is to start a
-command, wait for it, and clean up its subtree. Three pieces of process-wide
-state have to be arranged before that loop can run and undone when it ends:
-the ``SIGTERM``/``SIGINT``/``SIGHUP`` handlers that ask for cleanup, the
-``SIGCHLD`` disposition and wake-up pipe that make a signal interrupt the
-``select``, and the inherited copies of the command's standard descriptors.
-
-They live here, apart from the supervision loop, because they are the one part
-of the supervisor that is *global* rather than local to one run: installing
-them twice, or restoring them early, is a defect the loop cannot detect. Keeping
-them in one module with one installer and one restorer gives that pair a single
-owner.
-
-Failure reclaim belongs beside the signal operations because it can send a
-last-resort kill to the command. It needs the command ledger to distinguish
-an unreaped child from a PID that could already belong to another process.
-The normal supervision loop delegates these process-wide effects here.
-
-Only the standard library is imported: ``cuprum._supervise`` loads this module
-in a fresh interpreter that has not run Cuprum's package initializer.
+Only the standard library and supervisor descriptor adapter are imported so
+this module remains usable by the isolated supervisor interpreter.
 """
 
 from __future__ import annotations
 
 import dataclasses as dc
-import errno
 import os
 import signal
-import typing as typ
 
-from cuprum._supervisor_cleanup import _cleanup, _Ledger
-from cuprum._supervisor_fds import _LAST_STANDARD_FD, above_standard
-
-if typ.TYPE_CHECKING:
-    import subprocess
-
-    from cuprum._supervisor_protocol import _SpawnRequest
-
-# Bound the last-resort wait after SIGKILLing a command whose scan failed.
-_COMMAND_REAP_TIMEOUT_S = 1.0
-
-
-def _close_descriptors(*descriptors: int) -> tuple[OSError, ...]:
-    """Attempt each close once and retain unexpected failures in order."""
-    failures: list[OSError] = []
-    for descriptor in descriptors:
-        if descriptor < 0:
-            continue
-        try:
-            os.close(descriptor)
-        except OSError as error:
-            # Closed slots are normal on entry and during partial rollback.
-            # Retrying a failed close could release a reused descriptor.
-            if error.errno != errno.EBADF:
-                failures.append(error)
-    return tuple(failures)
-
-
-def close_standard_streams(protected: int) -> tuple[OSError, ...]:
-    """Release inherited stream copies, preserving the control channel.
-
-    Returns
-    -------
-    tuple[OSError, ...]
-        Unexpected close failures. Never log to inherited stderr here because
-        it belongs to the command and may itself have already closed.
-    """
-    streams = range(_LAST_STANDARD_FD + 1)
-    return _close_descriptors(*(fd for fd in streams if fd != protected))
+from cuprum._supervisor_fds import _close_descriptors, above_standard
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -171,44 +113,4 @@ def restore_signal_handlers(pipe: _WakeUpPipe) -> tuple[OSError, ...]:
     return _close_descriptors(*descriptors)
 
 
-def reclaim_after_failure(
-    command: subprocess.Popen[bytes] | None,
-    ledger: _Ledger | None,
-    request: _SpawnRequest,
-) -> bool:
-    """Force cleanup after supervision failed, retaining the primary failure.
-
-    Returns
-    -------
-    bool
-        Whether no command needs reaping or its wait has completed. Unexpected
-        errors propagate to the supervision boundary after fallback cleanup.
-    """
-    if command is None or ledger is None:
-        # Without a ledger the supervisor cannot prove it still owns the PID.
-        return command is None
-    try:
-        _cleanup(ledger, grace=request.grace, force=True)
-    finally:
-        if ledger.status is None:
-            # The unreaped child still owns its PID. Even a failed kill must
-            # allow a bounded wait in case the command exited concurrently.
-            _kill_and_wait(command)
-    return True
-
-
-def _kill_and_wait(command: subprocess.Popen[bytes]) -> None:
-    """Reap the directly owned child even if it races the last signal."""
-    try:
-        command.kill()
-    finally:
-        command.wait(timeout=_COMMAND_REAP_TIMEOUT_S)
-
-
-__all__ = [
-    "_WakeUpPipe",
-    "close_standard_streams",
-    "install_signal_handlers",
-    "reclaim_after_failure",
-    "restore_signal_handlers",
-]
+__all__ = ["_WakeUpPipe", "install_signal_handlers", "restore_signal_handlers"]

@@ -3,9 +3,13 @@
 ## Status
 
 ACTIVE. Implementation is complete and published as PR #794 on branch
-`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group`. Delivery is
-waiting on hosted CI, the ExecPlan and original-issue assessments, and the
-formal review/merge loop.
+`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group`. At head
+`462bf6fd6b803485ecaafd643601bb740ed0bfcc`, all six local gates, ten required
+hosted checks, the CodeScene review, 408 macOS lifecycle cases, and six
+installed-wheel probes passed. The plan and original-issue assessments found no
+remaining in-scope defect by inspection. Formal review 6522772233 requested
+changes. The next revision needs fresh validation and review before the stack
+can merge.
 
 The [synchronous timeout fix](https://github.com/leynos/cuprum/pull/882) now
 sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
@@ -13,7 +17,7 @@ sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
 `run_sync()` hook. The baseline logged timeout expiry without returning. The
 isolated direct and nested callback cases now verify timeout delivery and child
 reaping on both layers. The original review thread was resolved after
-publication. Remaining review work concerns the supervised layer.
+publication. Both layers remain under review.
 
 ## Conformance basis
 
@@ -268,8 +272,9 @@ differs; injected-double tests assert the double was actually called.
 - [x] M4 teardown and diagnostics.
 - [x] M5 lifecycle tests.
 - [x] M6 documentation: ADR-0040, users' guide, design, contents, changelog.
-- [x] M7 opened PR #794 and passed local and hosted gates on `a3491a8bf`.
-- [ ] M7 complete review and merge the validated stack.
+- [x] M7 opened PR #794 and passed local and hosted gates at
+  `462bf6fd6b803485ecaafd643601bb740ed0bfcc`.
+- [ ] M7 complete formal review and merge the validated stack.
 
 ## Surprises & discoveries
 
@@ -945,13 +950,13 @@ differs; injected-double tests assert the double was actually called.
   prove supervision through a sessioned worker rather than through output
   alone; the validation properties carry assertion messages; the callbacks and
   line-work cases reap a survivor on failure; and new direct contracts cover
-  `signal_target_or_report`, `_force_requested`, and `supervised_spawn_config`.
-  The two verification scripts share one inherited-descriptor redirect. A stale
-  kernel FLOCK on this worktree's `.cache/cuprum-environment.lock`, attributed
-  to a pid that no longer exists, blocks
-  `make fmt`/`make lint`/`make typecheck`; the same checks were run directly
-  with each recipe's own tools (Ruff, mdtablefix, ty 0.0.74, both Pylint
-  passes, Skylos, duplication, the spelling gate) and all passed.
+  `signal_or_publish_refusal`, `_force_requested`, and
+  `supervised_spawn_config`. The two verification scripts share one
+  inherited-descriptor redirect. A stale kernel FLOCK on this worktree's
+  `.cache/cuprum-environment.lock`, attributed to a pid that no longer exists,
+  blocks `make fmt`/`make lint`/`make typecheck`; the same checks were run
+  directly with each recipe's own tools (Ruff, mdtablefix, ty 0.0.74, both
+  Pylint passes, Skylos, duplication, the spelling gate) and all passed.
 - 2026-12-15: Clear the two CodeScene findings and the df12 R9104 findings the
   `401ed7bbf` head raised. The reconciliation test's fixtures and its
   double-cancel drive moved to focused helpers, and the handshake's reap and
@@ -1638,4 +1643,49 @@ repair also separates settlement scheduling from record publication, retains
 failed waits for the cleanup report, and distinguishes unconfirmed reaping from
 the supervision error that triggered recovery. Stream timeout callers supply
 their exit timestamps explicitly. See the signal reporting addendum to
-ADR-0021. The revised head still needs validation and review before merge.
+ADR-0021. The revised head `462bf6fd6b803485ecaafd643601bb740ed0bfcc` passed
+all local and required hosted validation. Formal review and merge remain open.
+
+The Developer Documentation finding on the 462bf6fd6 review is resolved in this
+revision. The ten commits omitted from the earlier plan entry are recorded
+below in order. Each row gives the resulting head, the repair, and its direct
+test evidence. The six local gates, ten required hosted checks, CodeScene, 408
+macOS lifecycle cases, and six installed-wheel probes passed cumulatively at
+`462bf6fd6b803485ecaafd643601bb740ed0bfcc`.
+
+| Resulting head                             | Repair                                                                                                                                                        | Direct test evidence                                                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `891f3bfef2f85369a4449e5790b2f68baa6236df` | Carry supervisor descriptor-release failures through terminal records without losing command or spawn errors.                                                 | Cleanup-result, protocol-record, and startup-reclaim contracts cover publication and failure outcomes.                          |
+| `81afcf9f239bf24599bb647576df9bf47d987ef9` | Publish signal setup stage and errno to the host before command spawn.                                                                                        | Framed failure response is checked and the test verifies the command never starts.                                              |
+| `376f6231932781fa97348e5095285c8c5c64b9cb` | Preserve host environment, ignored signals, and input errors; separate setup, supervision, and pipe handling; publish cleanup events before warning handlers. | Startup, cleanup, and macOS lifecycle contracts were extended; the cumulative repository test gate passed at the recorded head. |
+| `f0b763f30e37776725687ca3165b174a9fd15e04` | Extract wake-pipe relocation and spawn-error mapping, and isolate worker capability and cleanup fixtures.                                                     | Startup reclaim contracts exercise error mapping and child-specific cleanup.                                                    |
+| `658a0a0a313f59297f8800e8f0fcc9ad8e57bbb5` | Clarify supervisor publication and record failures, signal refusal publication, captured environment, and cleanup ownership.                                  | Signal-reporting and supervisor-startup contracts were updated; cumulative six gates passed at the recorded head.               |
+| `a82e9ef1d80687024180055de292c4d27a2488ba` | Separate hook settlement from line dispatch and distinguish absent exit status from unreadable cleanup records.                                               | Exit-publication contracts cover both cases through the process waiter.                                                         |
+| `22fc482332cec6c1e3bf1402118f4d3ce95da8c9` | Apply drain expiry decisions to every callback-notification round and return immutable transitions.                                                           | Repeated-notification tests cover bounded and unbounded consumers.                                                              |
+| `5296604a152b9d1c7f83387977bef7283a7d5a80` | Include synthetic deadline cases in the macOS lifecycle manifest and workflow trigger.                                                                        | Manifest and workflow contract tests cover the added module selection.                                                          |
+| `e037e42ef51038b8de4d547ee30c68da763202bc` | Preserve stream decode and startup failures at expiry, pass explicit exit timestamps, and add portable regression modules to macOS selection.                 | Stream reconciliation, settlement, subprocess-timeout, startup-timeout, and lifecycle selection tests cover these paths.        |
+| `462bf6fd6b803485ecaafd643601bb740ed0bfcc` | Disarm the startup timer after pipe attachment failure while preserving shielded cleanup and later caller cancellation.                                       | Startup-reclaim and startup-timeout identity tests cover both outcomes across the original deadline.                            |
+
+The guide's current signal contract names `signal_or_publish_refusal` in
+`_signal_reporting.py`, returns `SignalDelivery`, and delegates the refusal log
+and event to `report_group_teardown` in `_group_teardown.py`. Both guide
+references name the same helper module. Its supervised internals section names
+`_supervisor_runtime.py`, `_supervisor_pipes.py`, `_supervisor_channel.py`, and
+`_supervisor_failures.py`. ADR-0021 records the signal-reporting change in a
+dated addendum. The design and guide describe the startup failure reporting and
+callback-notification deadlines implemented through these ten commits.
+
+### Review 6522772233 on 27 December 2026
+
+Count a decoded line throughout observer backpressure and hook settlement.
+Exercise observer-only streams, cancellation before and during the wait, and
+late completion. Report both expired allowance and failed reclaim within
+shielded pipe-attachment recovery. Check that the attachment error or caller
+cancellation still reaches the caller.
+
+Separate failure reclaim and standard-stream release from signal handling. Pass
+the loop clock into reclaim and escalation decisions and read the stdin task
+through its declared type. Include the new modules in the wheel inventory. The
+developer guide and design now describe signal setup failures and the expiry
+check on each callback notification. Record subsequent gate and review results
+against the published commit in the PR review index.

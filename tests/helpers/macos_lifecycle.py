@@ -88,6 +88,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_supervisor_spawn_semantics.py",
     "cuprum/unittests/test_supervised_tree_capability.py",
     "cuprum/unittests/test_supervisor_raw_cleanup_contracts.py",
+    "cuprum/unittests/test_wait4_supervisor_settlement.py",
     "cuprum/unittests/test_supervisor_reclaim_report_contracts.py",
     "cuprum/unittests/test_supervisor_protocol_frames.py",
     "cuprum/unittests/test_supervisor_protocol_frames_properties.py",
@@ -98,6 +99,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_reconciliation_contracts.py",
     "cuprum/unittests/test_stream_pipe_window_contracts.py",
     "cuprum/unittests/test_stream_notification_expiry.py",
+    "cuprum/unittests/test_line_deferred_activity.py",
     "cuprum/unittests/test_stream_collection_steps.py",
     "cuprum/unittests/test_stream_work_window_contracts.py",
     "cuprum/unittests/test_stream_late_eof_contracts.py",
@@ -112,6 +114,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_stdin_reclaim_contracts.py",
     "cuprum/unittests/test_supervisor_communicate_shim_contracts.py",
     "cuprum/unittests/test_supervisor_reclaim_channel_deadlines.py",
+    "cuprum/unittests/test_supervisor_explicit_clock_contracts.py",
     "cuprum/unittests/test_supervisor_startup_reclaim_contracts.py",
     "cuprum/unittests/test_supervisor_startup_timeout_identity.py",
     "cuprum/unittests/test_supervisor_teardown_deadline_contracts.py",
@@ -278,8 +281,7 @@ def _supervision_deselections() -> tuple[Deselection, ...]:
 
 #: Cases removed before pytest starts. Every entry is passed to pytest twice:
 #: once as ``--deselect`` and once as ``--expected-deselect``, so the guard
-#: fails when a predicted removal no longer matches and when anything else
-#: removes a case.
+#: rejects both stale predictions and unexpected removals.
 DESELECTED: typ.Final[tuple[Deselection, ...]] = (
     Deselection(
         _node(_PROBE_MODULE, "test_a_live_process_is_reported_running[procfs]"),
@@ -307,9 +309,8 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
     *_extension_deselections(),
 )
 
-#: The node IDs the leg promises to execute and pass. Each is the case a
-#: macOS-specific defect in signal delivery, reaping, or pipe behaviour would
-#: change, so a skip here is a gap rather than a result.
+#: These cases detect macOS signal, reaping and pipe regressions.
+#: The leg must run and pass each one.
 REQUIRED_PASSING: typ.Final[tuple[str, ...]] = (
     _node(_PROBE_MODULE, "test_a_live_process_is_reported_running[ps]"),
     _node(_PROBE_MODULE, "test_an_unreaped_zombie_is_reported_exited[ps]"),
@@ -351,8 +352,7 @@ def _pytest_arguments(extra: cabc.Sequence[str]) -> list[str]:
     arguments = [
         "-v",
         "-rA",
-        # The leg must be serial: the guard cannot observe another worker, and
-        # the process-lifecycle cases contend for the same process table.
+        # Run serially so the guard sees every case sharing the process table.
         "-p",
         "no:xdist",
         "-p",

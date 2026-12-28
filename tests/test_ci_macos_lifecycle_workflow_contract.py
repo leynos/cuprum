@@ -76,6 +76,7 @@ SUPPORT_PATHS = frozenset({
     "cuprum/unittests/_supervisor_review_readers.py",
     "cuprum/unittests/_supervisor_reclaim_report_support.py",
     "cuprum/unittests/_stream_contract_support.py",
+    "cuprum/unittests/test_line_event_emission_support.py",
     "cuprum/unittests/_supervisor_cleanup_support.py",
 })
 PRODUCTION_PATHS = frozenset({
@@ -89,6 +90,7 @@ PRODUCTION_PATHS = frozenset({
     "cuprum/_capture_types.py",
     "cuprum/_cleanup_windows.py",
     "cuprum/_line_callbacks.py",
+    "cuprum/_line_event_emitter.py",
     "cuprum/_stream_capture_finalize.py",
     "cuprum/_stream_late_io.py",
     "cuprum/_stream_writer_completion.py",

@@ -179,6 +179,7 @@ async def _spawn_attached_supervisor(
                 cleanup_control_fd=parent_sock.fileno(),
                 failure_grace_s=_FAILURE_GRACE_S,
                 startup_timer=startup_timer,
+                observation=config.observation,
             )
         )
     except BaseException:

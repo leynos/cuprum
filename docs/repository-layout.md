@@ -389,7 +389,9 @@ and the shared teardown modules own one responsibility each:
 | `cuprum/_supervisor_startup.py`           | Descriptor arguments, subreaper setup, request validation and child-list discovery               |
 | `cuprum/_supervisor_supervision.py`       | Command spawn, supervision, cleanup and reaping                                                  |
 | `cuprum/_supervisor_spawn_request.py`     | Host configuration and bounded encoding of command inputs                                        |
-| `cuprum/_supervisor_signals.py`           | The supervisor's signal dispositions, wake-up pipe, standard-stream release, and failure reclaim |
+| `cuprum/_supervisor_signals.py`           | The supervisor's signal dispositions and wake-up pipe                                            |
+| `cuprum/_supervisor_standard_streams.py`  | Release inherited standard streams                                                               |
+| `cuprum/_supervisor_failure_reclaim.py`   | Use the cleanup ledger to stop and reap the command when supervision fails after process startup |
 | `cuprum/_supervisor_spawn.py`             | Host-side supervisor spawn through the memfd request and the startup handshake                   |
 | `cuprum/_supervisor_process.py`           | The host process handle for the command's PID, stdio pipes and wait operations                   |
 | `cuprum/_supervisor_signal_routing.py`    | Host signal requests over the control channel and direct supervisor fallback                     |

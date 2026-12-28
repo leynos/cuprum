@@ -15,6 +15,9 @@ from cuprum import TimeoutExpired
 from cuprum._supervisor_spawn import _start_with_deadline
 from cuprum.unittests._supervisor_review_support import _posix_only, _spawn_config
 
+if typ.TYPE_CHECKING:
+    from cuprum._pipeline_types import _StageObservation
+
 
 @pytest.mark.parametrize(
     "configured_timeout", [None, 30.0], ids=["unbounded", "budgeted"]
@@ -145,13 +148,15 @@ class _FailedAttachment:
         self.settling = asyncio.Event()
         self.release = asyncio.Event()
         self.settled = False
+        self.observation: object = None
 
     async def connect_pipes(self) -> None:
         """Fail before the startup budget can expire."""
         raise self.error
 
-    async def settle(self, _process: object) -> None:
+    async def settle(self, _process: object, **_kwargs: object) -> None:
         """Retain cleanup until the test permits the raw supervisor's reap."""
+        self.observation = _kwargs.get("observation")
         self.settling.set()
         await self.release.wait()
         self.settled = True
@@ -192,6 +197,7 @@ def test_attachment_failure_precedes_cleanup_deadline_but_not_caller_cancellatio
             deadline=100.01,
             configured_timeout=0.01,
             clock=lambda: 100.0,
+            observation=typ.cast("_StageObservation", attachment),
         )
         task = asyncio.create_task(
             _start_with_deadline(config, inherited_environment={})
@@ -215,6 +221,9 @@ def test_attachment_failure_precedes_cleanup_deadline_but_not_caller_cancellatio
                     "the earlier attachment error must survive its cleanup deadline"
                 )
             assert attachment.settled, "the raw supervisor must finish settlement"
+            assert attachment.observation is attachment, (
+                "raw settlement must receive this run's observation"
+            )
         finally:
             attachment.release.set()
             if not task.done():

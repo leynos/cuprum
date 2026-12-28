@@ -75,8 +75,6 @@ def _line_work_finished_late(
     bool
         ``True`` when a callback is running, cancelled, or finished late.
     """
-    if getattr(execution, "on_line", None) is None:
-        return False
     activity = execution.line_activity
     if activity.cancelled or activity.in_flight:
         return True
@@ -135,7 +133,7 @@ def _writer_own_completion(writer: _WriterCompletion) -> float | None:
     tasks = writer.tasks
     if tasks is None:
         return None
-    stdin_task = getattr(tasks, "stdin_task", None)
+    stdin_task = tasks.stdin_task
     if stdin_task is None:
         return _recorded_completion(tasks)
     if not stdin_task.done() or stdin_task.cancelled():

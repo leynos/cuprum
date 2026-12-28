@@ -3271,19 +3271,20 @@ from it. `_wait_for_exit_code` and `_stop_child` read that policy rather than
 re-deriving ownership from the `ProcessGroupPolicy` value, so a spawn path that
 recorded no ownership cannot silently acquire group teardown.
 
-The post-exit drain reads `_LineActivity` to track callbacks. Only the line
-dispatcher pairs `begin()` with `finish_hook()` after the hook returns.
-Synchronous work ends immediately. For an awaitable, the dispatcher passes the
-tracked awaitable back to the reader so completion or cancellation ends the
-work. If the hook raises before returning, the dispatcher ends the work itself.
-A consumer task that is still pending cannot say whether a callback is running
-or a reader is waiting for end-of-file, so the record reports whether line work
-is in flight. The record also publishes a started event that fires when a
-callback begins while the pipe window runs, so the drain returns to its work
-budget instead of spending the pipe allowance on work that has only just
-started. The drain's work and pipe windows are measured from the work-start and
-settlement samples; when the run deadline has already expired, the record's
-last-completion time also classifies line work that finished late.
+The post-exit drain reads `_LineActivity` to track line delivery. When an
+observer has no capacity, the reader counts the wait and any subsequent hook as
+one delivery. Cancellation releases that count even on observer-only streams.
+With capacity available, the dispatcher tracks the hook until it returns,
+raises, or finishes awaiting its result. A reader with neither an observer nor
+a hook starts no delivery. A consumer task that is still pending cannot say
+whether a callback is running or a reader is waiting for end-of-file, so the
+record reports whether line work is in flight. The record also publishes a
+started event that fires when a delivery begins while the pipe window runs, so
+the drain returns to its work budget instead of spending the pipe allowance on
+work that has only just started. The drain's work and pipe windows are measured
+from the work-start and settlement samples; when the run deadline has already
+expired, the record's last-completion time also classifies line work that
+finished late.
 
 The drain loop applies each window decision explicitly. A `_DrainTransition`
 carries the next bound, the output preservation decision, the settlement anchor
@@ -3292,6 +3293,14 @@ Check expiry after every round that leaves the consumer pending, even when a
 callback has started or finished. Otherwise a steady stream of notifications
 could keep the drain running beyond its deadline. A proven drain with no
 timeout can keep waiting.
+
+Signal-handler setup precedes command creation. If setup fails, the supervisor
+sends a `signals` failure record. The host logs `cuprum.supervisor_unavailable`
+and raises `RuntimeError`. If pipe attachment fails, the host requests
+termination and waits under shield. A prompt exit needs no cleanup report. An
+expired allowance or an unsuccessful wait after the kill produces a
+`SupervisedCleanupReport` with the run's observation before the attachment
+error or caller cancellation propagates.
 
 The host side of that settlement is split so each decision has one home.
 `_supervisor_teardown.py` owns the allowance: `settle_cleanup` waits for the
@@ -3313,7 +3322,9 @@ observation it is attached to, so tests can inject time instead of waiting on
 owns what the supervisor's records mean — the command's status and usage, the
 cleanup bookkeeping, and the interpretation of the final record — and
 `_supervisor_signals.py` owns the process-wide signal dispositions, wake-up
-pipe, and standard-stream release.
+pipe. `_supervisor_standard_streams.py` releases inherited standard streams.
+`_supervisor_failure_reclaim.py` uses the command ledger to reclaim the command
+after a failure.
 
 [layout-supervised]: repository-layout.md#supervised-descendant-modules
 

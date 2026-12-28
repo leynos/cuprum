@@ -8,6 +8,7 @@ import typing as typ
 
 import pytest
 
+from cuprum._line_callbacks import _LineActivity
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._stream_writer_completion import _WriterCompletion
 from cuprum._subprocess_wait_types import _CollectionContext, _CollectionExpiredError
@@ -128,7 +129,7 @@ def test_a_proven_drain_expires_the_same_way_inside_or_before_a_wait() -> None:
             started_at=started_at,
             supervises_descendants=True,
             on_line=None,
-            line_activity=None,
+            line_activity=_LineActivity(),
             observation=types.SimpleNamespace(monotonic_clock=loop.time),
         )
         consuming = asyncio.Event()

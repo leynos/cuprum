@@ -14,6 +14,8 @@ import contextlib
 import typing as typ
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._pipeline_types import _StageObservation
 
 from cuprum._shielded_cleanup import _shielded_cleanup
@@ -134,10 +136,12 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
     supervised = supervised_view(process)
     if supervised is None:
         return
-    await _settle_cleanup(supervised)
+    await _settle_cleanup(supervised, clock=asyncio.get_running_loop().time)
 
 
-def _escalation_wait(teardown_deadline: float | None) -> float:
+def _escalation_wait(
+    teardown_deadline: float | None, *, clock: cabc.Callable[[], float]
+) -> float:
     """Return how long an escalation wait may run inside *teardown_deadline*.
 
     When a caller supplies the whole teardown's deadline, an escalation wait
@@ -151,7 +155,7 @@ def _escalation_wait(teardown_deadline: float | None) -> float:
     """
     if teardown_deadline is None:
         return _FORCED_EXIT_WAIT_S
-    remaining = max(0.0, teardown_deadline - asyncio.get_running_loop().time())
+    remaining = max(0.0, teardown_deadline - clock())
     return min(_FORCED_EXIT_WAIT_S, remaining)
 
 
@@ -160,6 +164,7 @@ async def _settle_cleanup(
     *,
     remaining: float | None = None,
     teardown_deadline: float | None = None,
+    clock: cabc.Callable[[], float],
 ) -> None:
     """Settle one wrapper's cleanup within its allowance.
 
@@ -194,14 +199,14 @@ async def _settle_cleanup(
         try:
             await asyncio.wait_for(
                 asyncio.shield(task),
-                _escalation_wait(teardown_deadline),
+                _escalation_wait(teardown_deadline, clock=clock),
             )
         except TimeoutError:
             supervised.hard_kill()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
                     asyncio.shield(task),
-                    _escalation_wait(teardown_deadline),
+                    _escalation_wait(teardown_deadline, clock=clock),
                 )
             supervised.mark_cleanup(allowance_expired=True)
             report_supervised_cleanup(
@@ -238,7 +243,8 @@ async def terminate_supervised_process(
     process.terminate()
     allowance = max(0.0, grace_period) + _SUPERVISED_CLEANUP_ALLOWANCE_S
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + allowance
+    clock = loop.time
+    deadline = clock() + allowance
     # The documented bound covers the graceful allowance plus the forced wait
     # and the hard-kill wait; every escalation draws on this one deadline so a
     # late status error cannot add fresh waits past it.
@@ -251,8 +257,9 @@ async def terminate_supervised_process(
         # phase, is what the documented bound covers.
         await _settle_cleanup(
             process,
-            remaining=max(0.0, deadline - loop.time()),
+            remaining=max(0.0, deadline - clock()),
             teardown_deadline=teardown_deadline,
+            clock=clock,
         )
         return False
     except TimeoutError:
@@ -260,7 +267,7 @@ async def terminate_supervised_process(
         try:
             await asyncio.wait_for(
                 process.wait(),
-                _escalation_wait(teardown_deadline),
+                _escalation_wait(teardown_deadline, clock=clock),
             )
         except _SupervisedStatusMissingError:
             # The graceful wait already spent the allowance before this branch
@@ -269,8 +276,9 @@ async def terminate_supervised_process(
             # escalate at once rather than wait out another full allowance.
             await _settle_cleanup(
                 process,
-                remaining=max(0.0, deadline - loop.time()),
+                remaining=max(0.0, deadline - clock()),
                 teardown_deadline=teardown_deadline,
+                clock=clock,
             )
             return False
         except TimeoutError:
@@ -278,7 +286,7 @@ async def terminate_supervised_process(
             with contextlib.suppress(TimeoutError, _SupervisedStatusMissingError):
                 await asyncio.wait_for(
                     process.wait(),
-                    _escalation_wait(teardown_deadline),
+                    _escalation_wait(teardown_deadline, clock=clock),
                 )
             # The host has now spent this run's allowance, so a later
             # settlement in the same run must not start another one.

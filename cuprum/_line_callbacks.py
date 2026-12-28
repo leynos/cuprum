@@ -173,15 +173,8 @@ def _line_event_emitter(
         A prepared emitter, or ``None`` when no observe hook is installed, so
         a stream nobody observes pays nothing to prepare.
 
-    Notes
-    -----
-    The emitter holds ``observation._emit_event`` rather than a copy of its
-    body. That method catches ``_ExecEventEmissionError``, retains the
-    observation's pending-task list, and owns the tasks of hooks that already
-    ran when a later hook failed, so re-implementing the dispatch here — or
-    reaching past it to ``_emit_exec_event`` — would silently drop that
-    ownership. The private access is deliberate and confined to this factory.
-
+    The emitter retains the observation's dispatcher so task ownership and
+    failure handling stay at the execution boundary.
     """
     if not observation.hooks.observe_hooks:
         return None
@@ -211,18 +204,6 @@ def _compose_line_callbacks(
 ) -> cabc.Callable[[str], _LineHookOutcome] | None:
     """Compose the observe-hook emission and the user ``on_line`` per line.
 
-    Three shapes are possible. With nothing observing the stream the result is
-    ``None``. With observation capacity available the callback emits and calls
-    ``on_line`` inline, returning the hook's outcome unchanged so the caller
-    still owns the backpressure decision. At the retention ceiling it returns
-    a coroutine instead: that coroutine waits for a slot, emits, and then
-    calls ``on_line``, preserving the observation-before-callback order while
-    holding the read loop for as long as the wait lasts.
-
-    Only the last shape suspends. Keeping the other two synchronous means a
-    line whose observation fits costs exactly what it cost before, and the
-    caller's hook is never delayed behind an unrelated scheduling turn.
-
     Returns
     -------
     collections.abc.Callable[[str], _LineHookOutcome] | None
@@ -251,11 +232,16 @@ def _compose_line_callbacks(
         stamped = (
             None if context.on_line is None else _stamp_line(line, context=context)
         )
-        return _emit_line_when_capacity(
-            emitter,
-            line,
-            context=context,
-            event=stamped,
+        if context.activity is None:
+            return _emit_line_when_capacity(
+                emitter, line, context=context, event=stamped
+            )
+        return _track_deferred_line(
+            lambda: _emit_line_when_capacity(
+                emitter, line, context=dc.replace(context, activity=None), event=stamped
+            ),
+            context.activity,
+            context.monotonic_clock,
         )
 
     return emit_line
@@ -326,6 +312,31 @@ async def _record_line_outcome(
     activity.end(clock)
 
 
+def _track_deferred_line(
+    deliver_line: cabc.Callable[[], cabc.Awaitable[None]],
+    activity: _LineActivity,
+    clock: cabc.Callable[[], float],
+) -> asyncio.Task[None]:
+    """Own one decoded line across capacity waiting and hook settlement."""
+    activity.begin()
+    started = False
+
+    async def deliver() -> None:
+        """Track the whole delivery once, including observer-only waits."""
+        nonlocal started
+        started = True
+        await _record_line_outcome(deliver_line(), activity, clock)
+
+    def release_unstarted(task: asyncio.Task[None]) -> None:
+        """Release activity if cancellation prevented the coroutine entering."""
+        if not started and task.cancelled():
+            activity.cancel()
+
+    task = asyncio.create_task(deliver())
+    task.add_done_callback(release_unstarted)
+    return task
+
+
 async def _emit_line_when_capacity(
     emitter: _LineEventEmitter,
     line: str,
@@ -341,8 +352,7 @@ async def _emit_line_when_capacity(
     The wait itself is cancelled without disturbing the observer tasks it was
     waiting on; they belong to the run and are settled by its final drain.
 
-    ``event`` carries the ``LineEvent`` stamped before the wait, so a deferred
-    line reports the moment it was decoded rather than the moment a slot freed.
+    ``event`` keeps the decode timestamp through deferred delivery.
     """
     await emitter.await_capacity()
     emitter.emit_line(line)

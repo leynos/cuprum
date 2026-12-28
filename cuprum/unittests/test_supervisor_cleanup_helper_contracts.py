@@ -129,7 +129,7 @@ def test_reclaim_after_failure_runs_forced_cleanup_with_request_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reclaim applies the spawn request's grace and forces cleanup."""
-    from cuprum import _supervisor_signals
+    from cuprum import _supervisor_failure_reclaim
     from cuprum._supervisor_cleanup import _Ledger
     from cuprum._supervisor_records import _SpawnRequest
 
@@ -156,12 +156,12 @@ def test_reclaim_after_failure_runs_forced_cleanup_with_request_grace(
             self.command_calls.append("wait")
             return 0
 
-    monkeypatch.setattr(_supervisor_signals, "_cleanup", fake_cleanup)
+    monkeypatch.setattr(_supervisor_failure_reclaim, "_cleanup", fake_cleanup)
     request = _SpawnRequest(argv=("/bin/true",), env=None, cwd=None, grace=0.7)
     ledger = _Ledger(command_pid=4_000_010)
     command = _Command()
 
-    reaped = _supervisor_signals.reclaim_after_failure(
+    reaped = _supervisor_failure_reclaim.reclaim_after_failure(
         typ.cast("typ.Any", command),
         ledger,
         request,
@@ -180,7 +180,7 @@ def test_close_standard_streams_releases_unprotected_standard_descriptors() -> N
     """Closing standard streams leaves the protected channel open."""
     probe = (
         "import os\n"
-        "from cuprum import _supervisor_signals\n"
+        "from cuprum import _supervisor_standard_streams\n"
         "for fd in (0, 2):\n"
         "    try:\n"
         "        os.close(fd)\n"
@@ -193,7 +193,7 @@ def test_close_standard_streams_releases_unprotected_standard_descriptors() -> N
         "if write_fd != 2:\n"
         "    os.dup2(write_fd, 2)\n"
         "    os.close(write_fd)\n"
-        "_supervisor_signals.close_standard_streams(protected=1)\n"
+        "_supervisor_standard_streams.close_standard_streams(protected=1)\n"
         "def opened(fd):\n"
         "    try:\n"
         "        os.fstat(fd)\n"
@@ -220,19 +220,21 @@ def test_unexpected_descriptor_errors_survive_best_effort_release() -> None:
     """Every close is tried once, with absent slots distinguished from errors."""
     from unittest import mock
 
+    from cuprum import _supervisor_fds as descriptors
     from cuprum import _supervisor_signals as signals
+    from cuprum import _supervisor_standard_streams as streams
 
     failure = OSError(errno.EIO, "close failed")
-    with mock.patch.object(signals, "os") as system:
+    with mock.patch.object(descriptors, "os") as system:
         system.close.side_effect = [OSError(errno.EBADF, "absent"), failure]
-        errors = signals.close_standard_streams(protected=1)
+        errors = streams.close_standard_streams(protected=1)
     assert errors == (failure,), f"only the unexpected error should remain: {errors!r}"
     assert system.close.call_args_list == [mock.call(0), mock.call(2)], (
         "a failed close must not be retried or prevent the next release"
     )
 
     with (
-        mock.patch.object(signals, "os") as system,
+        mock.patch.object(descriptors, "os") as system,
         mock.patch.object(signals, "signal") as dispositions,
     ):
         dispositions.set_wakeup_fd.return_value = 22

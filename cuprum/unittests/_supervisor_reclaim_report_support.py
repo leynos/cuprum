@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from cuprum._supervisor_reclaim import (
     _reclaim_supervisor,
@@ -17,6 +18,8 @@ def _reclaim_and_report(
     context: _ReclaimContext | None = None,
 ) -> int | None:
     """Reclaim a supervisor, report the outcome, and return its status."""
-    result = asyncio.run(_reclaim_supervisor(delegate, context=context))
+    result = asyncio.run(
+        _reclaim_supervisor(delegate, context=context, clock=time.monotonic)
+    )
     report_reclaim(result)
     return result.status

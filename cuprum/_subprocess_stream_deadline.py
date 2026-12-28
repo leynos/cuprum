@@ -67,8 +67,6 @@ def _work_active(
     """
     if tasks.stdin_task is not None and not tasks.stdin_task.done():
         return True
-    if execution.on_line is None:
-        return False
     tracker = state.activity if state is not None else None
     if tracker is None:
         tracker = execution.line_activity

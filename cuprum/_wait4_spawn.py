@@ -40,6 +40,10 @@ from cuprum._rusage import (
     child_rusage_delta,
     wait4_resource_measurement_available,
 )
+from cuprum._supervised_cleanup_report import (
+    SupervisedCleanupReport,
+    report_supervised_cleanup,
+)
 from cuprum._supervisor_errors import (
     _FORCED_EXIT_WAIT_S,
     _SUPERVISED_CLEANUP_ALLOWANCE_S,
@@ -50,6 +54,8 @@ from cuprum._wait4_process import _Wait4Process
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum._pipeline_types import _StageObservation
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -94,6 +100,8 @@ class DirectProcessConfig:
     *startup_timer* belongs to supervised startup. A pipe attachment failure
     disarms it before settlement so expiry during cleanup cannot replace that
     earlier error; caller cancellation still propagates through the shield.
+    *observation* carries the run identity used to publish failed raw-supervisor
+    settlement before the attachment error or cancellation reaches the caller.
     """
 
     argv: tuple[str, ...]
@@ -112,6 +120,7 @@ class DirectProcessConfig:
     cleanup_control_fd: int | None = None
     failure_grace_s: float = 0.0
     startup_timer: asyncio.Timeout | None = None
+    observation: _StageObservation | None = None
 
 
 def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
@@ -169,7 +178,9 @@ async def spawn_wait4_process(
             # bound even when a supervisor stalls, and never signals a group.
             # The settlement is shielded because a cancellation arriving now
             # must not abandon a stalled supervisor un-killed and unreaped.
-            await _shielded_cleanup(_settle_raw_supervisor(process))
+            await _shielded_cleanup(
+                _settle_raw_supervisor(process, observation=config.observation)
+            )
         else:
             await _settle_spawned_child(
                 process,
@@ -209,14 +220,19 @@ def _request_cleanup(control_fd: int) -> None:
         os.write(control_fd, frame)
 
 
-async def _settle_raw_supervisor(process: asyncio.subprocess.Process) -> None:
+async def _settle_raw_supervisor(
+    process: asyncio.subprocess.Process,
+    *,
+    observation: _StageObservation | None = None,
+) -> None:
     """Reap a raw supervisor that was asked to clean up, escalating if it stalls.
 
     The supervisor was just told to clean up by ``_request_cleanup``, so the
     wait gives it the ordinary cleanup allowance rather than the spawn-failure
     grace: it has descendants to stop and reap before it can exit. A supervisor
-    still running at the allowance is killed and awaited again, so this path
-    never returns to its caller with an unreaped direct child.
+    still running at the allowance is killed and awaited again. Expired waits
+    are reported inside the shield, including an unreaped child after the last
+    wait, before the original attachment error or cancellation is re-raised.
 
     Group signalling is deliberately absent. The supervisor shares the caller's
     group, so signalling it as a group would reach the caller and its siblings;
@@ -231,8 +247,21 @@ async def _settle_raw_supervisor(process: asyncio.subprocess.Process) -> None:
         return
     with contextlib.suppress(OSError):
         process.kill()
-    with contextlib.suppress(TimeoutError):
+    reclaimed = True
+    try:
         await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
+    except TimeoutError:
+        reclaimed = False
+    report_supervised_cleanup(
+        observation,
+        SupervisedCleanupReport.allowance_expired(
+            process.pid, allowance_s=_SUPERVISED_CLEANUP_ALLOWANCE_S
+        ),
+    )
+    if not reclaimed:
+        report_supervised_cleanup(
+            observation, SupervisedCleanupReport.reclaim_failed(process.pid)
+        )
 
 
 async def _settle_spawned_child(
