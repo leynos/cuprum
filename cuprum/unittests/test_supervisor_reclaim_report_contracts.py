@@ -84,6 +84,7 @@ def _patch_supervisor_start(
     ) -> tuple[object, socket.socket]:
         """Return a delegate whose supervisor has already been reaped."""
         await asyncio.sleep(0)
+        parent.settimeout(0.0)
         return _ReclaimSupervisorDelegate(), parent
 
     monkeypatch.setattr("cuprum._supervisor_spawn._start_with_deadline", start)

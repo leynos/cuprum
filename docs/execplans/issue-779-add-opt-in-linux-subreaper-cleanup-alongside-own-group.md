@@ -5,10 +5,10 @@
 ACTIVE. PR #794 on branch
 `issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group` passed all
 six local gates, ten required checks and CodeScene at
-`4397eeb6b4c27ac2cb09fda277aae1dcf6229c3e`. The macOS lifecycle leg passed 429
-cases and the installed wheels passed all six probes. The plan and issue
-assessments identified a partial pipe attachment failure that still needed
-repair. The revised candidate needs fresh assessment and formal review.
+`895aa5f87892d2df64e9742fee485cbf046f14a0`. The macOS lifecycle leg passed 444
+cases and the installed wheels passed all six probes. Both assessments found
+that a missing terminal record could block the event loop during attachment
+recovery. The revised candidate needs fresh assessment and formal review.
 
 The [synchronous timeout fix](https://github.com/leynos/cuprum/pull/882) now
 sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
@@ -1702,3 +1702,12 @@ failing. Verify that the host releases stdout while another writer remains open
 and preserves a known incomplete cleanup report within the original allowance.
 Keep the primary exception or cancellation visible. Repeat the local gates,
 hosted wheel probes and both assessments before merge.
+
+### Missing terminal record on 28 December 2026
+
+Commit `895aa5f87` closed the partially attached pipes, recovered known
+incomplete records and preserved cancellation across deferred delivery. The
+retained-writer regression covered a final record that was already available.
+Move non-blocking mode selection ahead of spawning so that even a silent
+supervisor cannot defeat the deadline. Check the public run with an independent
+watchdog and exercise known final records in asyncio debug mode.

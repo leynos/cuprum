@@ -152,8 +152,8 @@ class _PartialAttachmentProbe:
                 )
                 await self.await_failure(task)
 
-    def assert_released(self, log: str) -> None:
-        """Check release before EOF and report propagation after the raw reap."""
+    def assert_resources_released(self) -> None:
+        """Check pipe release before EOF after the raw supervisor was reaped."""
         assert self.observed, "the real wait4 process must attach stdout"
         process = self.observed[0]
         assert process.returncode == 0, (
@@ -172,6 +172,10 @@ class _PartialAttachmentProbe:
                 "attached and retained parent descriptors must close before returning"
             )
         os.fstat(self.retained[0])
+
+    def assert_released(self, log: str) -> None:
+        """Check release and incomplete-final reporting together."""
+        self.assert_resources_released()
         outcomes = [event.group_outcome for event in self.events]
         assert GroupTeardownOutcome.SUPERVISED_CLEANUP_INCOMPLETE in outcomes, (
             f"the wire report must reach the execution event: {outcomes!r}"
@@ -206,7 +210,7 @@ def test_partial_attachment_releases_retained_stdout_and_reports_incomplete(
     monkeypatch.setattr(_supervisor_spawn, "_supervisor_argv", probe.argv)
     try:
         with tempfile.TemporaryDirectory(prefix="cuprum-attachment-") as directory:
-            asyncio.run(probe.drive(str(Path(directory) / "writer.sock")))
+            asyncio.run(probe.drive(str(Path(directory) / "writer.sock")), debug=True)
         probe.assert_released(caplog.text)
     finally:
         probe.close()

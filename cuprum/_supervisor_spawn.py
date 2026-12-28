@@ -161,6 +161,8 @@ async def _spawn_attached_supervisor(
     """
     descriptor_fd, parent_sock, child_fd = channel
     try:
+        # Attachment recovery also reads this socket, before the handshake.
+        parent_sock.setblocking(_NON_BLOCKING)
         _write_all(
             descriptor_fd,
             _spawn_request_payload(config, inherited_environment=inherited_environment),
@@ -343,7 +345,6 @@ async def spawn_supervised_process(
     delegate, parent_sock = await _start_with_deadline(
         config, inherited_environment=inherited
     )
-    parent_sock.setblocking(_NON_BLOCKING)
     reader = _AsyncFrameReader(parent_sock)
     completed = False
     failed = _FailedStartup(delegate, parent_sock, reader, config)
