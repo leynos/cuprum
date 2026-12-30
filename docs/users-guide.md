@@ -5893,9 +5893,9 @@ remain unfinished when the allowance expires. A callback that blocks the
 event-loop thread prevents the deadline from running at all.
 
 When `on_line` is set, command and pipeline `run_sync()` calls use the shared
-text runner directly. If you override or patch `run()` to intercept execution,
-also intercept `run_sync()` for those calls. Calls without a line hook still
-delegate to `run()`.
+text runner directly. If an override or patch intercepts execution through
+`run()`, also intercept `run_sync()` for those calls. Calls without a line hook
+still delegate to `run()`.
 
 In `run_sync()`, a reader cancelled while finalizing captured text skips any
 remaining line hook and keeps the text it already captured. When a hook uses

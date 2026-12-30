@@ -140,7 +140,7 @@ class _RetainedStdoutWriter:
 
 
 @contextlib.contextmanager
-def retained_stdout_writer() -> cabc.Iterator[_RetainedStdoutWriter]:
+def retained_stdout_writer() -> cabc.Generator[_RetainedStdoutWriter, None, None]:
     """Hold stdout open without adopting a child or changing process-wide state.
 
     Yields

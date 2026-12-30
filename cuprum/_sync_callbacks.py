@@ -83,7 +83,7 @@ def _settled_failure[T](future: asyncio.Future[T]) -> BaseException | None:
 @contextlib.contextmanager
 def _callback_scope(
     *, reporter: _CallbackReporter | None = None
-) -> cabc.Iterator[_CallbackScope]:
+) -> cabc.Generator[_CallbackScope, None, None]:
     """Own the callback registry for one synchronous invocation."""
     scope = _CallbackScope() if reporter is None else _CallbackScope(reporter=reporter)
     try:
