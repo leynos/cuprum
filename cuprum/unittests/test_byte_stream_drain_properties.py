@@ -33,8 +33,10 @@ def _drain_payloads(
     capacity = draw(st.integers(min_value=1, max_value=32))
     stdout = draw(st.lists(st.binary(max_size=64), max_size=10))
     stderr = draw(st.lists(st.binary(max_size=64), max_size=10))
-    stdout_big = draw(st.binary(min_size=capacity + 1, max_size=capacity + 64))
-    stderr_big = draw(st.binary(min_size=capacity + 1, max_size=capacity + 64))
+    # 0xff cannot occur in UTF-8, even across a chunk boundary.
+    oversized = st.binary(min_size=capacity, max_size=capacity + 63)
+    stdout_big = b"\xff" + draw(oversized)
+    stderr_big = draw(oversized) + b"\xff"
     return capacity, [*stdout, stdout_big], [*stderr, stderr_big]
 
 

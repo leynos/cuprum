@@ -137,9 +137,9 @@ needed no budget increase, and the split-module style there is reused here.
   a few kilobytes.
 - Risk: the guide's fail-closed capture example could assert something that
   only holds for one storage backend. Severity: medium. Likelihood: medium.
-  Mitigation: the example asserts the requirement (a capture record exists and
-  is not truncated) through the documented `captures` contract, and the text
-  distinguishes capture truncation from live-reader closure.
+  Mitigation: require a capture record and reject `truncated` or
+  `storage_failed`. Retention alone cannot establish payload availability or
+  EOF. Reject capture EOF grace expiry and check live closures separately.
 - Risk: line ceilings. `tests/helpers/live_byte_scenarios.py` is at 379 lines
   of a 400-line limit, and `cuprum/_byte_stream/handle.py` at 232. Severity:
   low. Likelihood: medium. Mitigation: new drain logic lives in a new module
@@ -301,6 +301,9 @@ needed no budget increase, and the split-module style there is reused here.
   retention flags. Windows early EOF guidance relies on handle lifetime.
 - [x] (2026-12-27) Replayed 49 patches onto `43575cddc`. Updated the
   Plumbum migration guidance to use the shipped helper before settlement.
+- [x] (2026-12-30) Replayed 50 patches onto `fc7bbc46d`. Each generated
+  stream now includes an oversized chunk containing an invalid UTF-8 byte.
+  Aligned both capture requirements with the tested guard.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
@@ -644,9 +647,9 @@ Files and content:
   readers remain", with an interactive example and a low-level concurrent
   example that uses `asyncio.gather`, the early-close limit, per-stream
   ordering, and the handoff to `drain()`.
-- `docs/users-guide.md`, in "Bounded capture": add a fail-closed example that
-  establishes the record exists and is not truncated, and distinguish capture
-  truncation, missing capture, and live-reader closure.
+- In the bounded capture section of `docs/users-guide.md`, require a record,
+  reject `truncated`, `storage_failed` and capture EOF grace expiry, and
+  distinguish retention from payload availability and live-reader closure.
 - `docs/adrs/adr-0032-owned-live-byte-streams.md`: append
   `### Amendment (2026-12-16): a handle-level concurrent drain`, recording the
   decision, the ownership and cancellation rules, and the rejected alternative
