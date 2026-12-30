@@ -178,11 +178,12 @@ _NONBLOCKING_PROBE = textwrap.dedent("""
         result = python_builder()("-c", "print('retained')").run_sync(
             timeout=3, output=RunOutputOptions(echo_stdout=True),
         )
+        # Settlement may abandon the queued write before the worker runs.
+        losses = {EchoErrorCategory.DELIVERY_ERROR, EchoErrorCategory.UNDELIVERED}
         if result.stdout != "retained\\n" or not any(
-            item.error_category is EchoErrorCategory.DELIVERY_ERROR
-            for item in result.relay_fallbacks
+            item.error_category in losses for item in result.relay_fallbacks
         ):
-            raise AssertionError("expected capture and a delivery error")
+            raise AssertionError("expected capture and reported delivery loss")
     os.close(reader)
 """)
 
