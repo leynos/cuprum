@@ -8,6 +8,10 @@ The restore steps then report nothing, which is a tool-cache miss. The runner's
 own expression engine decides every guard, and the scenario reads which steps
 ran, and in what order.
 
+The projection proves step admission and ordering only; it publishes no cache.
+Cache ownership — writer identity and save guards — is checked statically by
+`tests/test_ci_cache_ownership.py`.
+
 Like the other scenarios, these need `act` and are opt-in (`make test-act`).
 """
 
@@ -36,7 +40,6 @@ WORKFLOW: typ.Final = ".github/workflows/probe.yml"
 EVENT_FILE: typ.Final = ".act-event.json"
 SUITE: typ.Final = "Run extension-gated tests"
 TYPECHECK: typ.Final = "Run typechecker"
-TOOL_SAVE: typ.Final = "Save the installed tools"
 #: The steps `act` reports for every job, whatever its guards say.
 FRAME: typ.Final = frozenset({"Set up job", "Complete job"})
 
@@ -114,13 +117,14 @@ def _ran_in_order(run: ActRun) -> list[str]:
 
 @pytest.mark.timeout(SCENARIO_TIMEOUT)
 @pytest.mark.parametrize("event_name", list(EventName))
-def test_the_typecheck_follows_the_suite_and_a_push_saves_the_tools(
+def test_the_typecheck_follows_the_suite(
     tmp_path: pth.Path, event_name: EventName
 ) -> None:
-    """The job runs the gated suite, then typechecks, then saves on a push.
+    """The job runs the gated suite, then the typechecker, on every event.
 
-    The typecheck installs its pinned tool into the archived tool directory, so
-    it must precede the save that publishes the tool family.
+    Both steps run unconditionally, so ``act`` deciding the job's own guards
+    must admit the suite before the typecheck on a push and on a pull request
+    alike.
     """
     reason = harness_skip_reason()
     if reason:
@@ -136,11 +140,3 @@ def test_the_typecheck_follows_the_suite_and_a_push_saves_the_tools(
     assert ran.index(SUITE) < ran.index(TYPECHECK), (
         f"{JOB} must typecheck after its gated modules: {ran}"
     )
-    is_push = event_name is EventName.PUSH
-    assert (TOOL_SAVE in ran) == is_push, (
-        f"{JOB} must save the tool family on a push only: {ran}"
-    )
-    if is_push:
-        assert ran.index(TYPECHECK) < ran.index(TOOL_SAVE), (
-            f"{JOB} must typecheck before saving the tool family: {ran}"
-        )
