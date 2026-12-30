@@ -143,7 +143,7 @@ def boundary_cargo_run(
     run_root: Path,
     workspace: Path,
     prepare_cargo_home: cabc.Callable[[Path, Path], float],
-) -> cabc.Iterator[None]:
+) -> cabc.Generator[None, None, None]:
     """Record Cargo preparation and workload timings around one run.
 
     Preparation timing is recorded even when preparation fails. Errors from

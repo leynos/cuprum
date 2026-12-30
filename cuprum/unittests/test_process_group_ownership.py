@@ -32,6 +32,7 @@ from cuprum.unittests._process_group_ownership_support import (
     _posix_only,
     _spawn_immune_child,
     _spawn_owned_run,
+    _stop_unrelated,
     _terminate_owned_run,
     _wait_for_descendant_exit,
 )
@@ -62,15 +63,18 @@ def test_owned_group_teardown_terminates_a_grandchild_that_ignores_sigterm(
     async def run_case() -> None:
         """Tear down an owned group while its grandchild is still up."""
         run = await _spawn_owned_run(tmp_path)
-        assert _descendant_is_running(run.grandchild_pid), (
-            "the grandchild must be running before teardown, or this test "
-            "cannot observe what the teardown does"
-        )
-        await _terminate_owned_run(run)
-        _wait_for_descendant_exit(
-            run.grandchild_pid,
-            context="owned-group teardown",
-        )
+        try:
+            assert _descendant_is_running(run.grandchild_pid), (
+                "the grandchild must be running before teardown, or this test "
+                "cannot observe what the teardown does"
+            )
+            await _terminate_owned_run(run)
+            _wait_for_descendant_exit(
+                run.grandchild_pid,
+                context="owned-group teardown",
+            )
+        finally:
+            await _stop_unrelated(run)
 
     asyncio.run(run_case())
 
@@ -86,12 +90,15 @@ def test_owned_group_teardown_releases_the_inherited_pipe(tmp_path: Path) -> Non
     async def run_case() -> None:
         """Drain stdout after a teardown that released the write end."""
         run = await _spawn_owned_run(tmp_path)
-        assert run.process.stdout is not None, "the run must expose its stdout pipe"
-        await _terminate_owned_run(run)
-        remaining = await asyncio.wait_for(run.process.stdout.read(), timeout=5.0)
-        assert remaining == b"", (
-            "stdout must reach EOF once the grandchild holding it is gone"
-        )
+        try:
+            assert run.process.stdout is not None, "the run must expose its stdout pipe"
+            await _terminate_owned_run(run)
+            remaining = await asyncio.wait_for(run.process.stdout.read(), timeout=5.0)
+            assert remaining == b"", (
+                "stdout must reach EOF once the grandchild holding it is gone"
+            )
+        finally:
+            await _stop_unrelated(run)
 
     asyncio.run(run_case())
 
@@ -115,12 +122,7 @@ def test_owned_group_teardown_leaves_an_unrelated_process_untouched(
                 "a process outside the owned group must survive its teardown"
             )
         finally:
-            os.kill(run.unrelated_pid, signal.SIGKILL)
-            await asyncio.to_thread(
-                wait_for_process_death,
-                run.unrelated_pid,
-                context="unrelated process cleanup",
-            )
+            await _stop_unrelated(run)
 
     asyncio.run(run_case())
 
@@ -157,12 +159,7 @@ def test_inherited_policy_signals_only_the_direct_child(tmp_path: Path) -> None:
                     run.grandchild_pid,
                     context="grandchild cleanup",
                 )
-            os.kill(run.unrelated_pid, signal.SIGKILL)
-            await asyncio.to_thread(
-                wait_for_process_death,
-                run.unrelated_pid,
-                context="unrelated process cleanup",
-            )
+            await _stop_unrelated(run)
 
     asyncio.run(run_case())
 
@@ -329,12 +326,7 @@ def test_repeated_cancellation_does_not_abandon_owned_group_cleanup(
                     run.grandchild_pid,
                     context="grandchild cleanup",
                 )
-            os.kill(run.unrelated_pid, signal.SIGKILL)
-            await asyncio.to_thread(
-                wait_for_process_death,
-                run.unrelated_pid,
-                context="unrelated process cleanup",
-            )
+            await _stop_unrelated(run)
 
     asyncio.run(run_case())
 

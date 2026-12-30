@@ -58,7 +58,9 @@ _FORKING_SCRIPT = (
 
 
 @contextlib.contextmanager
-def _zombie_descendant() -> cabc.Iterator[tuple[subprocess.Popen[bytes], int]]:
+def _zombie_descendant() -> cabc.Generator[
+    tuple[subprocess.Popen[bytes], int], None, None
+]:
     """Run a child that forks a descendant which exits unreaped."""
     with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv runs a literal script.
         [sys.executable, "-c", _FORKING_SCRIPT],

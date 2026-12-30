@@ -33,13 +33,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The Makefile defaults RUFF_VERSION and TY_VERSION with `?=`, so these
-# workflow-level values are what every `make` invocation below actually
-# runs. The pin-parity contract test in
-# cuprum/unittests/test_toolchain_pins.py keeps them aligned with the
-# Makefile defaults and the pyproject.toml dev dependencies.
+# The Makefile defaults TY_VERSION with `?=`, so these workflow-level values
+# are what every `make` invocation below actually runs. The pin-parity contract
+# test in cuprum/unittests/test_toolchain_pins.py keeps them aligned with the
+# Makefile defaults and the pyproject.toml dev dependencies. Ruff has no
+# workflow literal: its Make default reads the pyproject.toml pin at runtime.
 env:
-  RUFF_VERSION: '0.16.4'
   TY_VERSION: '0.0.74'
   PYLINT_VERSION: '4.0.9'
   ASTROID_VERSION: '4.0.4'
@@ -109,7 +108,7 @@ jobs:
           df -m /
 
       - name: Start CI telemetry
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@e4193921e37f79a246609f55f0c8eff17a81c23f
 
       - name: Start resource sampler
         uses: ./.github/actions/resource-sampler
@@ -183,12 +182,12 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.13'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
 
       - name: Check the CV-005 contracts
         run: make test-workflow-contracts
@@ -249,10 +248,10 @@ jobs:
         run: |
           uv tool install "mbake==${MBAKE_VERSION}"
 
-      # Merman CLI 0.7.0 needs Rust 1.95+, while the project gates must keep
+      # The Nixie installer's own toolchain; the project gates must keep
       # running with the supported Rust 1.88.0 toolchain below.
       - name: Install Rust toolchain for Nixie
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: '1.95.0'
           cache-provider: external
@@ -274,24 +273,24 @@ jobs:
       - name: Install mdtablefix
         # The shared action accepts only releases with correct multi-platform
         # metadata and fails closed instead of compiling a formatter in CI.
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
       - name: Install Nixie
-        uses: leynos/shared-actions/.github/actions/install-nixie@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-nixie@e4193921e37f79a246609f55f0c8eff17a81c23f
 
       # The formatter profile needs nightly-only settings. Install its pinned
       # maintenance toolchain before restoring the supported project compiler.
       - name: Install formatter Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: 'nightly-2026-05-28'
           cache-provider: external
           use-sccache: 'false'
 
       - name: Install project Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -304,7 +303,7 @@ jobs:
         uses: ./.github/actions/setup-dev-fast
 
       - name: Install Whitaker
-        uses: leynos/shared-actions/.github/actions/install-whitaker@0eabb6bc07148981de5da395e30cd78d83f5c7c2
+        uses: leynos/shared-actions/.github/actions/install-whitaker@e4193921e37f79a246609f55f0c8eff17a81c23f
 
       - name: Validate Mermaid diagrams
         run: make nixie
@@ -327,7 +326,7 @@ jobs:
         # resolved from the registry at run time, and Dependabot manages the
         # pin alongside the other actions. It reads .markdownlint-cli2.jsonc
         # from the workspace, so the rules and ignores match `make markdownlint`.
-        uses: DavidAnson/markdownlint-cli2-action@21c1be1b93ad9ed58fa840aacc3f279cde2a72ff  # v24.2.0
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7  # v25.1.0
         with:
           globs: |
             **/*.md
@@ -343,7 +342,7 @@ jobs:
       # Installs the pinned yamllint, actionlint and shellcheck, each verified
       # against a digest embedded in the action, ahead of the `make lint` below.
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@e4193921e37f79a246609f55f0c8eff17a81c23f
 
       # The accelerated lint pass uses a maintenance nightly, so retain a
       # separate fragment-free compilation check on the published Rust MSRV. It
@@ -356,10 +355,10 @@ jobs:
         run: /usr/bin/make lint
 
       - name: Dead-code gate
-        uses: leynos/shared-actions/.github/actions/df12-skylos@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/df12-skylos@e4193921e37f79a246609f55f0c8eff17a81c23f
 
       - name: Duplication gate
-        uses: leynos/shared-actions/.github/actions/df12-duplication@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/df12-duplication@e4193921e37f79a246609f55f0c8eff17a81c23f
 
       # The Windows wheel build compiles this arm but without `-D warnings`,
       # so it catches a Windows arm that fails to build and nothing else. This
@@ -480,7 +479,7 @@ jobs:
 
       - name: Report CI telemetry
         if: always()
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           sccache-status: ${{ steps.sccache.outputs.status }}
 
@@ -624,17 +623,17 @@ jobs:
         uses: ./.github/actions/setup-sccache
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -652,7 +651,7 @@ jobs:
       # binary goes outside `~/.local/bin`, which the tool cache archives.
       - name: Install makeutil
         id: makeutil
-        uses: leynos/shared-actions/.github/actions/install-makeutil@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-makeutil@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           bin-dir: ${{ runner.temp }}/makeutil/bin
 
@@ -669,7 +668,7 @@ jobs:
       # The full Python suite exercises the native mdtablefix file selector.
       # Restoring the tool cache is an optimization, not a prerequisite.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
@@ -1065,12 +1064,12 @@ jobs:
           pr-number: ${{ github.event.pull_request.number }}
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.13'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
@@ -1078,7 +1077,7 @@ jobs:
       # pinned toolchain the other Rust-touching jobs use rather than whatever
       # the runner image happens to ship.
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -1323,17 +1322,17 @@ jobs:
         uses: ./.github/actions/setup-sccache
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.13'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
       - name: Install project Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -1446,12 +1445,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.13'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
 
@@ -1573,7 +1572,7 @@ jobs:
           persist-credentials: false
 
       - name: Start CI telemetry
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@e4193921e37f79a246609f55f0c8eff17a81c23f
 
       # Started before the first cache restore, so the archive downloads and
       # every build below fall inside the measured window. `ubicloud-standard-2`
@@ -1664,7 +1663,7 @@ jobs:
           ${{ !(vars.UBICLOUD_RUNNERS == 'off'
           || github.event.pull_request.head.repo.fork
           || github.event.pull_request.user.login == 'dependabot[bot]') }}
-        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@a9e83dc3b9692e13912aeef001968007f99d232f"
+        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@e4193921e37f79a246609f55f0c8eff17a81c23f"
 
       - name: Set up sccache
         id: sccache
@@ -1683,17 +1682,17 @@ jobs:
             && 'local' || 'gha' }}
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -1703,7 +1702,7 @@ jobs:
       # Coverage runs the full Python suite, including native selector parity.
       # The restored tool cache is optional, so provision the pinned binary.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
@@ -1712,7 +1711,7 @@ jobs:
       # binary goes outside `~/.local/bin`, which the tool cache archives.
       - name: Install makeutil
         id: makeutil
-        uses: leynos/shared-actions/.github/actions/install-makeutil@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-makeutil@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           bin-dir: ${{ runner.temp }}/makeutil/bin
 
@@ -1751,7 +1750,7 @@ jobs:
       # treats changes within one percentage point as measurement noise.
       #
       - name: Generate coverage
-        uses: leynos/shared-actions/.github/actions/generate-coverage@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/generate-coverage@e4193921e37f79a246609f55f0c8eff17a81c23f
         env:
           # The same warnings posture and the same core budget the
           # uninstrumented run used.
@@ -1825,7 +1824,7 @@ jobs:
 
       - name: Report CI telemetry
         if: always()
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@41696007cd0b232cae8f0b44abb0a93f2a0b8bcf
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           sccache-status: ${{ steps.sccache.outputs.status }}
 
@@ -2043,7 +2042,7 @@ jobs:
         id: gate-log-upload
         if: ${{ !cancelled() && env.ACT != 'true' && steps.gate-log.outputs.written == 'true' }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: benchmark-gate-decision-${{ github.run_attempt }}
           path: ${{ runner.temp }}/benchmark-gate/decisions.jsonl
@@ -2123,17 +2122,17 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.13'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@e4193921e37f79a246609f55f0c8eff17a81c23f
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -2295,12 +2294,12 @@ jobs:
         uses: ./.github/actions/setup-sccache
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.13'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
@@ -2609,7 +2608,7 @@ jobs:
 
       - name: Upload benchmark ratchet artefacts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: benchmark-ratchet
           retention-days: 90
@@ -2694,7 +2693,7 @@ jobs:
           ${{ !cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' &&
           steps.candidate-artefacts.outputs.available == 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: benchmark-ratchet-main-baseline
           if-no-files-found: error

@@ -10,6 +10,8 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from benchmarks._archive_limits import ArchiveLimits
+from benchmarks._archive_snapshot import _SnapshotBudget
 from benchmarks._archive_state import _RecoveryContext
 
 if typ.TYPE_CHECKING:
@@ -45,6 +47,9 @@ class Publication:
     on_manifest_created : collections.abc.Callable[[tuple[int, int]], None] or None
         Called with the recovery-manifest directory's identity once it is
         created, so staging cleanup can verify ownership before removal.
+    limits : ArchiveLimits
+        Extraction ceilings that also bound the logical bytes copied into
+        independent destination snapshots.
     """
 
     target: PublicationTarget
@@ -54,6 +59,17 @@ class Publication:
     token_factory: TokenFactory
     on_retired: cabc.Callable[[str], None] | None = None
     on_manifest_created: cabc.Callable[[tuple[int, int]], None] | None = None
+    limits: ArchiveLimits = dc.field(default_factory=ArchiveLimits)
+
+    snapshot_budget: _SnapshotBudget = dc.field(init=False)
+
+    def __post_init__(self) -> None:
+        """Create the per-transaction snapshot budget from *limits*."""
+        object.__setattr__(
+            self,
+            "snapshot_budget",
+            _SnapshotBudget(limits=self.limits),
+        )
 
 
 def _recovery_context(

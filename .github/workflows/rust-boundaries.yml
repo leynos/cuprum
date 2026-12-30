@@ -99,7 +99,7 @@ jobs:
         run: sccache --show-stats --stats-format json
       - name: Archive native evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: native-boundaries-${{ runner.os }}
           path: rust/target/boundary-verification
@@ -133,7 +133,7 @@ jobs:
             ~/.cargo/git
           key: ${{ env.CARGO_CACHE_KEY }}
           restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.13'
       - name: Restore pinned verifier, solver, and compiler objects
@@ -153,7 +153,7 @@ jobs:
           cache-size: 1G
       - name: Install prebuilt verifier and solver
         id: prover
-        uses: leynos/shared-actions/.github/actions/install-prover-tools@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-prover-tools@e4193921e37f79a246609f55f0c8eff17a81c23f
         env:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
@@ -186,7 +186,7 @@ jobs:
         run: sccache --show-stats --stats-format json
       - name: Archive proof and negative compiler evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: verus-and-compiler-contracts-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -233,7 +233,7 @@ jobs:
             ~/.cargo/git
           key: ${{ env.CARGO_CACHE_KEY }}
           restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.13'
       - name: Restore proof tools and Miri sysroots
@@ -253,7 +253,7 @@ jobs:
           key: boundary-${{ matrix.check }}-${{ hashFiles('tools/kani/*', 'tools/rust-prover-tools/REF', 'Makefile') }}
       - name: Install prebuilt Kani frontend and bundle
         if: matrix.check == 'kani'
-        uses: leynos/shared-actions/.github/actions/install-prover-tools@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-prover-tools@e4193921e37f79a246609f55f0c8eff17a81c23f
         env:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
@@ -275,7 +275,7 @@ jobs:
       - name: Install prebuilt Verus for the fault runs
         id: prover
         if: matrix.check == 'kani'
-        uses: leynos/shared-actions/.github/actions/install-prover-tools@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-prover-tools@e4193921e37f79a246609f55f0c8eff17a81c23f
         env:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
@@ -297,14 +297,14 @@ jobs:
           make boundary-faults
       - name: Archive proof summaries and failures
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: extended-${{ matrix.check }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: rust/target/boundary-verification
           retention-days: 14
       - name: Archive Kani fault-sensitivity logs
         if: always() && matrix.check == 'kani'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: boundary-fault-runs-${{ github.run_id }}-${{ github.run_attempt }}
           path: .cache/boundary-faults/runs
@@ -325,3 +325,26 @@ jobs:
             .cache/boundary-z3
             ~/.rustup/toolchains/1.98.0-x86_64-unknown-linux-gnu
           key: ${{ steps.boundary-cache.outputs.cache-primary-key }}
+
+  # Raise an issue when a scheduled run fails, and comment on that issue while
+  # it stays open. Only failed runs join the concurrency group: GitHub cancels
+  # an older waiting job, so a passing run could displace the only report.
+  report-failure:
+    needs: [native, verus, extended]
+    if: >-
+      ${{ always() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure')
+      || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    concurrency:
+      group: report-failure-rust-boundaries
+      cancel-in-progress: false
+    steps:
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@e4193921e37f79a246609f55f0c8eff17a81c23f
+        with:
+          lane: rust-boundaries
+          needs: ${{ toJSON(needs) }}
+          include-cancelled: "true"

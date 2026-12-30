@@ -60,7 +60,9 @@ class _RecordCollector(logging.Handler):
 
 
 @contextlib.contextmanager
-def _capture_timeout_records(level: int) -> cabc.Iterator[list[logging.LogRecord]]:
+def _capture_timeout_records(
+    level: int,
+) -> cabc.Generator[list[logging.LogRecord], None, None]:
     """Capture ``cuprum.timeout`` records, isolated per generated example.
 
     Hypothesis does not reset function-scoped fixtures between examples, so

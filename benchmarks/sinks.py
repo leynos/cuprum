@@ -72,7 +72,7 @@ def open_sink(
     *,
     encoding: str,
     errors: str,
-) -> cabc.Iterator[typ.IO[str]]:
+) -> cabc.Generator[typ.IO[str], None, None]:
     """Open a profiling sink by kind.
 
     Parameters

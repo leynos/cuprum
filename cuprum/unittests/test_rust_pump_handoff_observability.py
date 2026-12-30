@@ -106,7 +106,7 @@ class _RejectingNativePumpExecutor:
 
 
 @contextlib.contextmanager
-def _pipe_fds() -> cabc.Iterator[tuple[int, int]]:
+def _pipe_fds() -> cabc.Generator[tuple[int, int], None, None]:
     """Yield a pipe pair and release any descriptor neither worker owns."""
     reader_fd, writer_fd = os.pipe()
     try:

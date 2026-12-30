@@ -429,7 +429,7 @@ def test_windows_consume_duplicates_the_validated_reader(
     exited = mock.Mock()
 
     @contextlib.contextmanager
-    def duplicate(reader_fd: int) -> cabc.Iterator[int]:
+    def duplicate(reader_fd: int) -> cabc.Generator[int, None, None]:
         """Yield a fake duplicate and record when it is closed."""
         duplicated.append(reader_fd)
         try:
@@ -508,7 +508,7 @@ def test_windows_consume_closes_the_duplicate_when_native_raises(
     closed = mock.Mock()
 
     @contextlib.contextmanager
-    def duplicate(_reader_fd: int) -> cabc.Iterator[int]:
+    def duplicate(_reader_fd: int) -> cabc.Generator[int, None, None]:
         """Yield a fake duplicate that records its own close."""
         try:
             yield 99
@@ -534,7 +534,7 @@ def test_windows_consume_does_not_convert_the_borrowed_reader(
     transfer = mock.Mock()
 
     @contextlib.contextmanager
-    def duplicate(reader_fd: int) -> cabc.Iterator[int]:
+    def duplicate(reader_fd: int) -> cabc.Generator[int, None, None]:
         """Yield an offset duplicate so the native call is distinguishable."""
         yield reader_fd + 100
 

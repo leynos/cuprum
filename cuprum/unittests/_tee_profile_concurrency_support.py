@@ -232,7 +232,7 @@ class _CoordinatedBackendSelector(_BaseBackendSelector):
     def _activate(
         self,
         backend: tee_profile_worker.BackendName,
-    ) -> cabc.Iterator[None]:
+    ) -> cabc.Generator[None, None, None]:
         """Coordinate worker timing at the selector boundary.
 
         For non-python backends the method signals *second_selector_attempting*
@@ -267,7 +267,7 @@ class _CheckpointBackendSelector(_BaseBackendSelector):
     def _activate(
         self,
         backend: tee_profile_worker.BackendName,
-    ) -> cabc.Iterator[None]:
+    ) -> cabc.Generator[None, None, None]:
         """Coordinate lock contention at selector state-machine boundaries."""
         with self._delegate(backend):
             if backend == "python":

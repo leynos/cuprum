@@ -149,7 +149,7 @@ class _ScheduleRunner:
         *,
         engage: cabc.Callable[..., object] | None = None,
         guard_init: cabc.Callable[..., typ.NoReturn] | None = None,
-    ) -> cabc.Iterator[None]:
+    ) -> cabc.Generator[None, None, None]:
         """Apply the seams one act needs for the duration of the block."""
         with pytest.MonkeyPatch.context() as patch:
             self._install(patch, drain, engage=engage, guard_init=guard_init)

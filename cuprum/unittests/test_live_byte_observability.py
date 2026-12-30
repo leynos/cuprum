@@ -57,7 +57,7 @@ class _RaisingHandler(logging.Handler):
 
 
 @contextlib.contextmanager
-def _raising_handler(logger_name: str) -> cabc.Iterator[None]:
+def _raising_handler(logger_name: str) -> cabc.Generator[None, None, None]:
     """Install a raising handler on *logger_name* for the block."""
     logger = logging.getLogger(logger_name)
     handler = _RaisingHandler()

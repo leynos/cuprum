@@ -110,12 +110,6 @@ def test_copy_fallback_restores_original_file_metadata(
         "b.json": b'{"second": true}',
     })
 
-    def fail_link(*_args: object, **_kwargs: object) -> None:
-        """Report that hard links are unsupported."""
-        msg = "hard links unsupported"
-        raise OSError(msg)
-
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
     patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(OSError, match="publication failed"):
@@ -282,11 +276,11 @@ def test_a_fifo_swapped_in_after_preflight_is_rejected_before_backup(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A leaf swapped for a FIFO after the preflight is never linked or read.
+    """A leaf swapped for a FIFO after the preflight is never read.
 
-    The transaction backs up after the preflight, so a writer that plants a
-    FIFO in between would otherwise have it hard-linked and read as a backup,
-    and reading a FIFO blocks indefinitely.
+    The transaction snapshots after the preflight, so a writer that plants a
+    FIFO in between would otherwise have it opened as a backup, and reading a
+    FIFO blocks indefinitely.
     """
     output_dir = tmp_path / "output"
     output_dir.mkdir()

@@ -460,7 +460,7 @@ def test_moving_the_member_parent_after_it_is_opened_aborts_the_rename(
         parts: cabc.Sequence[str],
         *,
         request: publication._ParentRequest,
-    ) -> cabc.Iterator[int]:
+    ) -> cabc.Generator[int, None, None]:
         """Open and verify the parent, then move it out of the root."""
         nonlocal triggered
         with real_parent(

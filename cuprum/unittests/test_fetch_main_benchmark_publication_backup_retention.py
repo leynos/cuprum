@@ -1,9 +1,9 @@
 """Retention tests for artefact publication backups.
 
-A backup that shares its inode with a live destination must never be cleared
-or removed: doing so would change or delete the live file. Cleanup also leaves
-an entry that no longer matches the recorded backup identity, while treating an
-already-absent backup as removed.
+A retained backup must never have its mode changed to force removal, and a
+refused removal must leave the backup and any multi-linked sibling inode
+intact. Cleanup also leaves an entry that no longer matches the recorded backup
+identity, while treating an already-absent backup as removed.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def _install_os_refusals(
         *,
         dir_fd: int | None = None,
     ) -> None:
-        """Refuse to remove the hard-linked backup, like a busy handle."""
+        """Refuse to remove the backup, like a busy handle."""
         if name == backup.name:
             msg = "busy"
             raise PermissionError(msg)
@@ -118,11 +118,11 @@ def _open_output_root(root: pth.Path) -> cabc.Generator[int, None, None]:
 
 
 @_ANCHORED_ONLY
-def test_hard_linked_backup_is_never_cleared_or_removed(
+def test_refused_backup_removal_never_clears_or_removes_multiple_links(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A hard-linked backup stays intact and its live inode keeps its mode."""
+    """A refused backup with a sibling link stays intact and keeps its mode."""
     live = tmp_path / "live.json"
     live.write_text("keep", encoding="utf-8")
     live.chmod(0o640)

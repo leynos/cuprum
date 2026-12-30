@@ -179,7 +179,7 @@ def require_lock_path_unclaimed(
 @contextmanager
 def output_directory_lock(
     output_root: pth.Path,
-) -> cabc.Iterator[LockReservation]:
+) -> cabc.Generator[LockReservation, None, None]:
     """Hold the exclusive artefact publication lock for *output_root*.
 
     The caller must create the output directory before entering the lock. The
@@ -212,7 +212,9 @@ def output_directory_lock(
 
 
 @contextmanager
-def _posix_output_lock(output_root: pth.Path) -> cabc.Iterator[LockReservation]:
+def _posix_output_lock(
+    output_root: pth.Path,
+) -> cabc.Generator[LockReservation, None, None]:
     """Hold the advisory directory lock used on POSIX."""
     import fcntl
 
@@ -228,7 +230,9 @@ def _posix_output_lock(output_root: pth.Path) -> cabc.Iterator[LockReservation]:
 
 
 @contextmanager
-def _windows_output_lock(output_root: pth.Path) -> cabc.Iterator[LockReservation]:
+def _windows_output_lock(
+    output_root: pth.Path,
+) -> cabc.Generator[LockReservation, None, None]:
     """Hold the byte-range lock used on Windows."""
     kernel32 = _kernel32()
     lock_path = output_root / LOCK_FILENAME

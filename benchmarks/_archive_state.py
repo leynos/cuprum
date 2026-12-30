@@ -15,9 +15,11 @@ import stat
 import typing as typ
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib as pth
 
     from benchmarks._archive_naming import TokenFactory
+    from benchmarks._archive_snapshot import _SnapshotEvidence
 
 
 class _FileSignature(typ.NamedTuple):
@@ -35,7 +37,6 @@ class _BackupOwner:
 
     signature: _FileSignature | None
     parent: tuple[int, int] | None
-    linked: bool = False
 
 
 @dc.dataclass(slots=True)
@@ -60,8 +61,10 @@ class _PublishRecord:
     #: Parent directory identities for each prepared backup, so cleanup can
     #: reject a backup directory replaced after preparation.
     backup_parents: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
-    #: Whether each prepared backup hard-links its destination's inode.
-    backup_linked: dict[pth.Path, bool] = dc.field(default_factory=dict)
+    #: Recorded byte evidence for each completed independent snapshot.
+    snapshot_evidence: dict[pth.Path, _SnapshotEvidence] = dc.field(
+        default_factory=dict
+    )
     #: Identity of the staging manifest directory this run claimed, if any.
     manifest_identity: tuple[int, int] | None = None
     #: Verified identities of directories that received a published rename,
@@ -74,6 +77,31 @@ class _PublishRecord:
     created: dict[pth.Path, tuple[int, int] | None] = dc.field(default_factory=dict)
     #: Parent directory identity recorded when each created directory appeared.
     created_parents: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _RollbackPass:
+    """Inputs and outcomes for one rollback pass."""
+
+    published: cabc.Mapping[pth.Path, _FileSignature | None]
+    previous: cabc.Mapping[pth.Path, _FileSignature | None]
+    backups: cabc.Mapping[pth.Path, pth.Path]
+    state: _RollbackState
+    output_root: pth.Path
+    output_fd: int
+    token_factory: TokenFactory
+    backup_signatures: cabc.Mapping[pth.Path, _FileSignature] = dc.field(
+        default_factory=dict
+    )
+    snapshot_evidence: cabc.Mapping[pth.Path, _SnapshotEvidence] = dc.field(
+        default_factory=dict
+    )
+    published_parents: cabc.Mapping[pth.Path, tuple[int, int]] = dc.field(
+        default_factory=dict
+    )
+    backup_parents: cabc.Mapping[pth.Path, tuple[int, int]] = dc.field(
+        default_factory=dict
+    )
 
 
 @dc.dataclass(slots=True)

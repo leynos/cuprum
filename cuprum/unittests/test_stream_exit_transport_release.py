@@ -227,7 +227,7 @@ def _capture_policy(tmp_path: pathlib.Path) -> FileBackedCapture:
 async def _pipe_holding_child(
     tmp_path: pathlib.Path,
     spawn_pipe_holder: _SpawnPipeHolder,
-) -> cabc.AsyncIterator[tuple[asyncio.subprocess.Process, int, tuple[int, ...]]]:
+) -> cabc.AsyncGenerator[tuple[asyncio.subprocess.Process, int, tuple[int, ...]], None]:
     """Spawn the descendant-holding child and kill any descendant on exit.
 
     Yields

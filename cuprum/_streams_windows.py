@@ -113,7 +113,7 @@ def _close_windows_handle(handle: int) -> None:
 
 
 @contextlib.contextmanager
-def _duplicate_binary_reader(reader_fd: int) -> cabc.Iterator[int]:
+def _duplicate_binary_reader(reader_fd: int) -> cabc.Generator[int, None, None]:
     """Yield a duplicated CRT descriptor in binary mode, then close it."""
     duplicate_fd = os.dup(reader_fd)
     try:

@@ -8,6 +8,7 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_backup_copy as backup_copy_module
 from benchmarks._archive_backup_copy import (
     _BackupAttempt,
     _closing_sink,
@@ -86,13 +87,13 @@ def test_partial_backup_cleanup_checks_created_identity(
 
 @ANCHORED_ONLY
 @pytest.mark.parametrize("replace_destination", [False, True])
-def test_replaced_link_backup_is_retained(
+def test_replaced_snapshot_backup_is_retained(
     tmp_path: pth.Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     replace_destination: bool,
 ) -> None:
-    """Neither one nor two substituted names can transfer backup ownership."""
+    """A snapshot replaced before validation never transfers ownership."""
     from benchmarks._archive_recovery import RollbackIncompleteError
     from benchmarks._artefact_archive import extract_artefact_archive
     from cuprum.unittests._artefact_archive_support import archive_limits, zip_bytes
@@ -101,43 +102,32 @@ def test_replaced_link_backup_is_retained(
     output_dir.mkdir()
     destination = output_dir / "a.json"
     destination.write_bytes(b"original")
-    real_link = os.link
+    real_copy = backup_copy_module._copy_destination
     planted: list[pth.Path] = []
 
-    def replace_link(
-        source: str,
-        target: str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-        follow_symlinks: bool = True,
-    ) -> None:
-        """Replace the newly linked backup before its validation."""
-        real_link(
-            source,
-            target,
-            src_dir_fd=src_dir_fd,
-            dst_dir_fd=dst_dir_fd,
-            follow_symlinks=follow_symlinks,
-        )
-        backup = output_dir / target
+    def replace_snapshot(attempt: backup_copy_module._BackupAttempt) -> object:
+        """Replace the newly written snapshot before its validation."""
+        created = real_copy(attempt)
+        backup = attempt.backup
         backup.unlink()
+        backup.write_bytes(b"foreign")
         if replace_destination:
             destination.unlink()
             destination.write_bytes(b"foreign")
-            real_link(destination, backup)
-        else:
-            backup.write_bytes(b"foreign")
         planted.append(backup)
+        return created
 
-    monkeypatch.setattr(os, "link", replace_link)
+    monkeypatch.setattr(
+        "benchmarks._archive_preparation._copy_destination",
+        replace_snapshot,
+    )
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
         extract_artefact_archive(
             archive_bytes=zip_bytes({"a.json": b"new"}),
             output_dir=output_dir,
             limits=archive_limits(),
         )
-    assert planted, "the race must run after a real hard link was created"
+    assert planted, "the race must run after a real snapshot was created"
     assert planted[0].read_bytes() == b"foreign", "foreign backup must survive"
     expected = b"foreign" if replace_destination else b"original"
     assert destination.read_bytes() == expected, (

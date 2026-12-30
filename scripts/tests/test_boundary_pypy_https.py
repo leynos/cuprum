@@ -285,7 +285,7 @@ def _body_handler(body: bytes) -> support.Handler:
 def _serving(
     scenario: str,
     certificates: support.Certificates,
-) -> cabc.Iterator[support.LoopbackServer]:
+) -> cabc.Generator[support.LoopbackServer, None, None]:
     """Serve one named scenario until the caller is finished with the server."""
     with _serving_handler(scenarios.SCENARIOS[scenario], certificates) as server:
         yield server
@@ -295,7 +295,7 @@ def _serving(
 def _serving_handler(
     handler: support.Handler,
     certificates: support.Certificates,
-) -> cabc.Iterator[support.LoopbackServer]:
+) -> cabc.Generator[support.LoopbackServer, None, None]:
     """Serve one handler until the caller is finished with the server."""
     server = support.LoopbackServer(certificates, handler)
     try:

@@ -105,8 +105,8 @@ def duplicate_ruff_requirement(repository: Path) -> None:
 
 
 def remove_makefile_declaration(repository: Path) -> None:
-    """Drop the Makefile Ruff default."""
-    declaration = f"RUFF_VERSION ?= {pin(repository, 'ruff')}\n"
+    """Drop the Makefile ty default."""
+    declaration = f"TY_VERSION ?= {pin(repository, 'ty')}\n"
     replace(repository, "Makefile", declaration, "")
 
 
@@ -117,53 +117,53 @@ def duplicate_makefile_declaration(repository: Path) -> None:
 
 
 def empty_leading_makefile_declaration(repository: Path) -> None:
-    """Define the Makefile Ruff default empty ahead of the real assignment."""
-    declaration = f"RUFF_VERSION ?= {pin(repository, 'ruff')}\n"
-    replace(repository, "Makefile", declaration, f"RUFF_VERSION ?=\n{declaration}")
+    """Define the Makefile ty default empty ahead of the real assignment."""
+    declaration = f"TY_VERSION ?= {pin(repository, 'ty')}\n"
+    replace(repository, "Makefile", declaration, f"TY_VERSION ?=\n{declaration}")
 
 
 def empty_makefile_declaration(repository: Path) -> None:
-    """Empty the Makefile Ruff default."""
-    declaration = f"RUFF_VERSION ?= {pin(repository, 'ruff')}\n"
-    replace(repository, "Makefile", declaration, "RUFF_VERSION ?=\n")
+    """Empty the Makefile ty default."""
+    declaration = f"TY_VERSION ?= {pin(repository, 'ty')}\n"
+    replace(repository, "Makefile", declaration, "TY_VERSION ?=\n")
 
 
 def indented_leading_makefile_declaration(repository: Path) -> None:
-    """Indent a first Makefile Ruff default ahead of the real assignment."""
-    declaration = f"RUFF_VERSION ?= {pin(repository, 'ruff')}\n"
+    """Indent a first Makefile ty default ahead of the real assignment."""
+    declaration = f"TY_VERSION ?= {pin(repository, 'ty')}\n"
     replace(repository, "Makefile", declaration, f" {declaration}{declaration}")
 
 
 def malformed_leading_makefile_declaration(repository: Path) -> None:
-    """Give the first Makefile Ruff default a multi-token value."""
-    declaration = f"RUFF_VERSION ?= {pin(repository, 'ruff')}\n"
+    """Give the first Makefile ty default a multi-token value."""
+    declaration = f"TY_VERSION ?= {pin(repository, 'ty')}\n"
     replace(
         repository,
         "Makefile",
         declaration,
-        f"RUFF_VERSION ?= 0.1.0 stale\n{declaration}",
+        f"TY_VERSION ?= 0.1.0 stale\n{declaration}",
     )
 
 
 def multi_token_makefile_declaration(repository: Path) -> None:
-    """Give the Makefile Ruff default a multi-token value."""
-    ruff = pin(repository, "ruff")
+    """Give the Makefile ty default a multi-token value."""
+    ty = pin(repository, "ty")
     replace(
         repository,
         "Makefile",
-        f"RUFF_VERSION ?= {ruff}\n",
-        f"RUFF_VERSION ?= {ruff} stale\n",
+        f"TY_VERSION ?= {ty}\n",
+        f"TY_VERSION ?= {ty} stale\n",
     )
 
 
 def unquoted_workflow_declaration(repository: Path) -> None:
     """Remove the quoting the workflow site depends on."""
-    ruff = pin(repository, "ruff")
+    ty = pin(repository, "ty")
     replace(
         repository,
         ".github/workflows/ci.yml",
-        f"RUFF_VERSION: '{ruff}'",
-        f"RUFF_VERSION: {ruff}",
+        f"TY_VERSION: '{ty}'",
+        f"TY_VERSION: {ty}",
     )
 
 

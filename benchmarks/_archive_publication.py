@@ -158,7 +158,7 @@ def _created_verified_parent(
     parts: cabc.Sequence[str],
     *,
     request: _ParentRequest,
-) -> cabc.Iterator[int]:
+) -> cabc.Generator[int, None, None]:
     """Create the member parent and confirm its path still identifies it."""
     destination = request.destination
     create = _ChainRequest(

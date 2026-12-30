@@ -126,7 +126,7 @@ def _arm_socket(connection: http.client.HTTPSConnection, transfer: _Transfer) ->
 
 
 @contextlib.contextmanager
-def _deadline_failures(transfer: _Transfer) -> cabc.Iterator[None]:
+def _deadline_failures(transfer: _Transfer) -> cabc.Generator[None, None, None]:
     """Report a socket failure past the deadline as the transfer's TimeoutError.
 
     The watchdog releases a blocked read or send by shutting its socket down,

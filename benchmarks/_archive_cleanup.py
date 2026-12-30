@@ -56,7 +56,7 @@ def _discard_verified_backup(
     backup: pth.Path,
     observed: os.stat_result,
 ) -> bool:
-    """Remove a verified backup, clearing a read-only copy but not a hard link."""
+    """Remove a verified backup, clearing a read-only copy when needed."""
     try:
         _unlink_backup_entry(parent_fd, name)
     except FileNotFoundError:
@@ -142,15 +142,7 @@ def _ownership_matches(
     """Report whether *status* still identifies the backup *owner* recorded."""
     if owner.signature is None:
         return False
-    if _signature_of(status) == owner.signature:
-        return True
-    # A hard-link backup shares its inode with the destination, so a writer
-    # mutating that inode in place changes size, time, and mode without
-    # replacing the entry. When the destination still carries a second link to
-    # the inode, the entry cannot be a foreign replacement that reused it.
-    return (
-        owner.linked and status.st_ino == owner.signature.inode and status.st_nlink > 1
-    )
+    return _signature_of(status) == owner.signature
 
 
 def discard_backup(

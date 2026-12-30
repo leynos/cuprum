@@ -38,7 +38,6 @@ def _backup_owner(
     return _BackupOwner(
         signature=record.backup_signatures.get(destination),
         parent=record.backup_parents.get(destination),
-        linked=record.backup_linked.get(destination, False),
     )
 
 
@@ -47,7 +46,7 @@ def _forget_backup(record: _PublishRecord, destination: pth.Path) -> None:
     del record.backups[destination]
     record.backup_signatures.pop(destination, None)
     record.backup_parents.pop(destination, None)
-    record.backup_linked.pop(destination, None)
+    record.snapshot_evidence.pop(destination, None)
 
 
 def _discard_durable_restores(

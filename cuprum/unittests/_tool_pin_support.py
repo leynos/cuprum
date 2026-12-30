@@ -278,7 +278,7 @@ def read_makefile_pin(root: pth.Path, name: str) -> str:
     root : pathlib.Path
         The repository root.
     name : str
-        The Make variable, such as ``"RUFF_VERSION"``.
+        The Make variable, such as ``"TY_VERSION"``.
 
     Returns
     -------
@@ -298,7 +298,7 @@ def read_makefile_pin(root: pth.Path, name: str) -> str:
     Examples
     --------
     >>> from tests.helpers.docs import repo_root
-    >>> read_makefile_pin(repo_root(), "RUFF_VERSION").count(".")
+    >>> read_makefile_pin(repo_root(), "TY_VERSION").count(".")
     2
     """
     # A trailing comment is part of the line but not of the value: Make keeps

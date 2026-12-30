@@ -17,6 +17,7 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_backup_copy as backup_copy_module
 from benchmarks._archive_commit import (
     _record_and_back_up as _real_record_and_back_up,
 )
@@ -144,7 +145,7 @@ def test_swapped_destination_during_backup_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A backup of a version swapped in during preparation is rejected."""
+    """A snapshot of a destination swapped during preparation is rejected."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     existing = output_dir / "a.json"
@@ -157,35 +158,19 @@ def test_swapped_destination_during_backup_is_rejected(
         replacement,
         ns=(original.st_atime_ns, original.st_mtime_ns),
     )
-    probe_link = output_dir / ".link-probe"
-    try:
-        os.link(existing, probe_link)
-    except OSError:
-        pytest.skip("hard links are unavailable on this filesystem")
-    probe_link.unlink()
-    real_link = os.link
+    real_copy = backup_copy_module._copy_destination
 
-    def swap_then_link(
-        source: os.PathLike[str] | str,
-        target: os.PathLike[str] | str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-        follow_symlinks: bool = True,
-    ) -> None:
-        """Swap in a same-size, same-time inode, then link it as the backup."""
+    def swap_then_copy(attempt: backup_copy_module._BackupAttempt) -> object:
+        """Swap in a same-size, same-time inode before copying the snapshot."""
         replacement.replace(existing)
-        real_link(
-            source,
-            target,
-            src_dir_fd=src_dir_fd,
-            dst_dir_fd=dst_dir_fd,
-            follow_symlinks=follow_symlinks,
-        )
+        return real_copy(attempt)
 
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", swap_then_link)
+    monkeypatch.setattr(
+        "benchmarks._archive_preparation._copy_destination",
+        swap_then_copy,
+    )
 
-    with pytest.raises(RollbackIncompleteError, match="unresolved:") as caught:
+    with pytest.raises(ValueError, match="changed while it was being backed up"):
         extract_artefact_archive(
             archive_bytes=_zip_bytes({"a.json": b'{"new": true}'}),
             output_dir=output_dir,
@@ -195,12 +180,9 @@ def test_swapped_destination_during_backup_is_rejected(
     assert existing.read_text(encoding="utf-8") == "KEEP", (
         "the swapped-in destination must be preserved"
     )
-    cause = caught.value.__cause__
-    assert isinstance(cause, ValueError), "the backup rejection must survive"
-    assert "backup changed before validation" in str(cause), "reject the foreign inode"
-    (backup,) = output_dir.glob(".cuprum-*.backup")
-    assert backup.samefile(existing), "cleanup must leave the unverified link intact"
-    assert str(existing) in str(caught.value), "report the unresolved destination"
+    assert published_names(output_dir) == ["a.json"], (
+        "the rejected snapshot must not leave a backup behind"
+    )
 
 
 def test_symlink_replacement_retains_backup(

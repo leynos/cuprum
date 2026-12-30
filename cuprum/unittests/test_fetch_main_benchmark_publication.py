@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import shutil
 import stat
 import sys
 import typing as typ
@@ -18,6 +17,7 @@ import pytest
 
 import benchmarks._archive_commit as commit_module
 import benchmarks._archive_fs as archive_fs
+import benchmarks._archive_snapshot as snapshot_module
 from benchmarks._archive_preparation import (
     random_sibling_name as _real_random_sibling_name,
 )
@@ -171,76 +171,35 @@ def test_published_member_survives_a_colliding_backup_path(
     )
 
 
-def _require_hard_links_supported(tmp_path: pth.Path) -> None:
-    """Skip the calling test when the filesystem has no hard links."""
-    source_probe = tmp_path / "source-probe"
-    source_probe.write_text("probe", encoding="utf-8")
-    link_probe = tmp_path / "link-probe"
-    try:
-        os.link(source_probe, link_probe)
-    except OSError:
-        pytest.skip("hard links are unavailable on this filesystem")
-    link_probe.unlink()
-
-
-def _record_link_and_copy(
-    monkeypatch: pytest.MonkeyPatch,
-    linked: list[tuple[str, str, int | None, int | None]],
-    copies: list[int],
-) -> None:
-    """Route link and copy calls through recording wrappers."""
-    real_link = os.link
-    real_copy = shutil.copyfileobj
-
-    def record_link(
-        source: os.PathLike[str] | str,
-        target: os.PathLike[str] | str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-        follow_symlinks: bool = True,
-    ) -> None:
-        """Record the hard link and delegate to the real implementation."""
-        linked.append((str(source), str(target), src_dir_fd, dst_dir_fd))
-        real_link(
-            source,
-            target,
-            src_dir_fd=src_dir_fd,
-            dst_dir_fd=dst_dir_fd,
-            follow_symlinks=follow_symlinks,
-        )
-
-    def record_copy(
-        source: typ.IO[bytes],
-        sink: typ.IO[bytes],
-        length: int = 0,
-    ) -> None:
-        """Record a copy and delegate to the real implementation."""
-        copies.append(length)
-        real_copy(source, sink, length)
-
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", record_link)
-    monkeypatch.setattr(
-        "benchmarks._archive_backup_copy.shutil.copyfileobj",
-        record_copy,
-    )
-
-
 @_ANCHORED_ONLY
-def test_existing_destination_is_preserved_without_copying(
+def test_existing_destination_is_preserved_as_independent_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """Backups hard-link the existing destination instead of copying it."""
-    _require_hard_links_supported(tmp_path)
+    """Existing destinations are snapshotted into a distinct inode."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
     archive_bytes = _zip_bytes({"a.json": b'{"new": true}'})
-    linked: list[tuple[str, str, int | None, int | None]] = []
-    copies: list[int] = []
-    _record_link_and_copy(monkeypatch, linked, copies)
+    copies: list[tuple[int, int]] = []
+    real_copy = snapshot_module._copy_exact_bytes
+
+    def record_copy(
+        source: typ.IO[bytes],
+        sink: typ.IO[bytes],
+        *,
+        length: int,
+        subject: str,
+    ) -> str:
+        """Record the chunk limit and copy length, then delegate."""
+        copies.append((length, snapshot_module._COPY_CHUNK_BYTES))
+        return real_copy(source, sink, length=length, subject=subject)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_backup_copy._copy_exact_bytes",
+        record_copy,
+    )
 
     extract_artefact_archive(
         archive_bytes=archive_bytes,
@@ -248,21 +207,14 @@ def test_existing_destination_is_preserved_without_copying(
         limits=_limits(),
     )
 
-    assert len(linked) == 1, "the existing file should be preserved by one link"
-    source, target, src_dir_fd, dst_dir_fd = linked[0]
-    assert source == existing.name, (
-        "the hard link source should be the destination basename"
+    assert copies == [(len("keep"), 64 * 1024)], (
+        "the existing destination should be snapshotted once with a bounded chunk"
     )
-    assert target.endswith(".backup"), "the hard link target should be the backup"
-    assert src_dir_fd is not None, (
-        "the backup link source must be anchored to a parent descriptor"
+    assert existing.read_text(encoding="utf-8") == '{"new": true}', (
+        "the destination should hold the new content"
     )
-    assert dst_dir_fd is not None, (
-        "the backup link target must be anchored to a parent descriptor"
-    )
-    assert not copies, (
-        "the staged payload is renamed, not copied, and the backup is a hard "
-        "link, so publication copies nothing"
+    assert published_names(output_dir) == ["a.json"], (
+        "the snapshot must be removed after successful publication"
     )
 
 
@@ -512,53 +464,31 @@ def test_new_destination_keeps_the_staged_payload_mode(tmp_path: pth.Path) -> No
 
 
 @_ANCHORED_ONLY
-def test_publication_falls_back_to_copy_without_hard_links(
-    monkeypatch: pytest.MonkeyPatch,
+def test_publication_snapshots_existing_destination_without_hard_links(
     tmp_path: pth.Path,
 ) -> None:
-    """A filesystem without hard links still backs up existing files."""
+    """Publication snapshots existing files without creating hard links."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
-    copies: list[int] = []
-    real_copy = shutil.copyfileobj
-
-    def fail_link(*_args: object, **_kwargs: object) -> None:
-        """Report that hard links are unsupported."""
-        msg = "hard links unsupported"
-        raise OSError(msg)
-
-    def record_copy(
-        source: typ.IO[bytes],
-        sink: typ.IO[bytes],
-        length: int = 0,
-    ) -> None:
-        """Record the chunk bound and delegate to the real copy."""
-        copies.append(length)
-        real_copy(source, sink, length)
-
-    monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
-    monkeypatch.setattr(
-        "benchmarks._archive_backup_copy.shutil.copyfileobj",
-        record_copy,
-    )
+    original_inode = existing.stat().st_ino
+    archive_bytes = _zip_bytes({"a.json": b'{"new": true}'})
 
     extract_artefact_archive(
-        archive_bytes=_zip_bytes({"a.json": b'{"new": true}'}),
+        archive_bytes=archive_bytes,
         output_dir=output_dir,
         limits=_limits(),
     )
 
-    assert copies == [64 * 1024], (
-        "the copied backup must use a bounded 64 KiB chunk; the staged payload "
-        "is renamed rather than copied"
-    )
     assert existing.read_text(encoding="utf-8") == '{"new": true}', (
         "the destination should hold the new content"
     )
+    assert existing.stat().st_ino != original_inode, (
+        "replacement must install the staged inode rather than mutate the old one"
+    )
     assert published_names(output_dir) == ["a.json"], (
-        "the copied backup must be removed after successful publication"
+        "the snapshot must be removed after successful publication"
     )
 
 

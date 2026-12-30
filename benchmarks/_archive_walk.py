@@ -152,7 +152,7 @@ def open_directory_chain(
     parts: cabc.Sequence[str],
     *,
     request: _ChainRequest,
-) -> cabc.Iterator[int]:
+) -> cabc.Generator[int, None, None]:
     """Open the directory named by *parts* below *root_fd*.
 
     When the request asks to create and supplies a recheck, that callback runs
@@ -221,7 +221,7 @@ def open_existing_parent(
     parts: cabc.Sequence[str],
     *,
     destination: pth.Path,
-) -> cabc.Iterator[int | None]:
+) -> cabc.Generator[int | None, None, None]:
     """Open an existing parent directory, yielding ``None`` when it is absent.
 
     Parameters

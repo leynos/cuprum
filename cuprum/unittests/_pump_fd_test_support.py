@@ -40,7 +40,7 @@ def duplicate_state_fds(reader_fd: int, writer_fd: int) -> tuple[int, int]:
 
 
 @contextlib.contextmanager
-def owned_fds() -> cabc.Iterator[tuple[int, int]]:
+def owned_fds() -> cabc.Generator[tuple[int, int], None, None]:
     """Yield a private pipe's descriptors, closing both on exit.
 
     The pump seams are doubled out in every path that uses this helper, but

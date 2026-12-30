@@ -48,7 +48,7 @@ def force_synthetic_native_pump_path(
     monkeypatch: pytest.MonkeyPatch,
     *,
     pipeline_backend: PipelinePumpBackend | None = None,
-) -> cabc.Iterator[_PumpStreamDispatchDependencies]:
+) -> cabc.Generator[_PumpStreamDispatchDependencies, None, None]:
     """Route a test-owned pipe pair through the otherwise unsupported native path.
 
     The synthetic descriptors do not come from the reader transport, so a

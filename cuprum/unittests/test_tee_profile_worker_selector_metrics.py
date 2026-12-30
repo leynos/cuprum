@@ -137,7 +137,7 @@ def test_worker_resets_prepopulated_selector_metrics(
         def _activate(
             self,
             backend: tee_profile_worker.BackendName,
-        ) -> cabc.Iterator[None]:
+        ) -> cabc.Generator[None, None, None]:
             """Enter the real selector without adding coordination events."""
             with self._delegate(backend):
                 yield

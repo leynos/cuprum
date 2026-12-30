@@ -63,7 +63,7 @@ def unsafe_was_forbidden(code: int, output: str) -> bool:
 
 
 @contextlib.contextmanager
-def probe_appended(path: Path, probe: str) -> cabc.Iterator[None]:
+def probe_appended(path: Path, probe: str) -> cabc.Generator[None, None, None]:
     """Append a probe temporarily and restore the source bytes on context exit.
 
     The original bytes are written back from a ``finally`` block even when

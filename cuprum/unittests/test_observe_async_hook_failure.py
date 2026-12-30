@@ -78,7 +78,7 @@ def test_async_hook_failure_on_timeout_preserves_timeout_expired() -> None:
     with (
         scoped(ScopeConfig(allowlist=catalogue.allowlist)),
         sh.observe(hook),
-        pytest.raises(BaseExceptionGroup) as exc_info,
+        pytest.RaisesGroup(sh.TimeoutExpired, _ObserveTaskError) as exc_info,
     ):
         cmd.run_sync(timeout=0)
 
@@ -113,7 +113,9 @@ def test_async_hook_failure_on_cancellation_preserves_cancelled_error() -> None:
             await asyncio.wait_for(started.wait(), timeout=10.0)
             task.cancel()
 
-            with pytest.raises(BaseExceptionGroup) as exc_info:
+            with pytest.RaisesGroup(
+                asyncio.CancelledError, _ObserveTaskError
+            ) as exc_info:
                 await task
 
         _assert_aggregates(exc_info.value, asyncio.CancelledError)

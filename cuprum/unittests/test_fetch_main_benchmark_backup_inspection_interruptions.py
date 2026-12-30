@@ -81,20 +81,16 @@ def _record_prepared_backups(
 ) -> list[tuple[pth.Path, pth.Path]]:
     """Record real backup destinations and paths as publication prepares."""
     prepared: list[tuple[pth.Path, pth.Path]] = []
-    real_link = backup_copy_module._link_destination
+    real_copy = backup_copy_module._copy_destination
 
-    def record_backup(
-        attempt: _BackupAttempt,
-        *,
-        source_stat: os.stat_result,
-    ) -> object:
-        """Record one backup after successful real creation."""
-        result = real_link(attempt, source_stat=source_stat)
+    def record_backup(attempt: _BackupAttempt) -> object:
+        """Record one snapshot after successful real creation."""
+        result = real_copy(attempt)
         prepared.append((attempt.destination, attempt.backup))
         return result
 
     monkeypatch.setattr(
-        "benchmarks._archive_preparation._link_destination",
+        "benchmarks._archive_preparation._copy_destination",
         record_backup,
     )
     return prepared

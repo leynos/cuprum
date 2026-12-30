@@ -1,13 +1,20 @@
 """Tests for the lint and typecheck toolchain pins staying synchronized.
 
-The Ruff, ty, Pylint and Astroid versions are pinned in four places: the
-Makefile defaults (`RUFF_VERSION ?=` / `TY_VERSION ?=`), the workflow-level
-``env`` block in ``.github/workflows/ci.yml`` (which overrides the Makefile
-defaults via ``?=`` semantics), the ``ruff==`` / ``ty==`` dev dependencies in
-``pyproject.toml`` (which pin the virtual environment's copies for editors and
-ad hoc use), and the resolved entries in ``uv.lock``. A mismatch between any
-two sites means CI and local runs lint or typecheck with different rule sets,
-so drift must fail on the pull request that introduces it.
+The ty, Pylint and Astroid versions are pinned in four places: the Makefile
+defaults (`TY_VERSION ?=`), the workflow-level ``env`` block in
+``.github/workflows/ci.yml`` (which overrides the Makefile defaults via ``?=``
+semantics), the ``ty==`` dev dependency in ``pyproject.toml`` (which pins the
+virtual environment's copy for editors and ad hoc use), and the resolved
+entries in ``uv.lock``. A mismatch between any two sites means CI and local
+runs lint or typecheck with different rule sets, so drift must fail on the
+pull request that introduces it.
+
+Ruff has no Makefile or workflow literal: its Make default reads the
+``ruff==`` dev pin from ``pyproject.toml`` at runtime, through the same
+standard-library reader the synchronization gate uses. These tests read the
+canonical Ruff pin, check it against ``uv.lock``, verify the effective Make
+command uses it and honours an override, and prove an unreadable manifest
+fails before Ruff is invoked.
 
 Only the workflow-level ``env`` may set those pins. A job- or step-scoped
 ``env`` entry overrides it for that scope, so one job could lint with a
@@ -53,13 +60,17 @@ if typ.TYPE_CHECKING:
     import pathlib as pth
 
 #: (tool package name, Makefile/ci.yml env var name, human-readable subject)
-#: for each lint/typecheck tool whose pin is synchronized across sites.
+#: for each lint/typecheck tool whose pin is synchronized across literal sites.
+#: Ruff is excluded because its Make default is resolved from the manifest.
 _TOOL_PIN_SITES = (
-    ("ruff", "RUFF_VERSION", "Ruff"),
     ("ty", "TY_VERSION", "ty"),
     ("pylint", "PYLINT_VERSION", "Pylint"),
     ("astroid", "ASTROID_VERSION", "Astroid"),
 )
+
+#: Tools that have no derived literal site but whose manifest and lock entries
+#: must still agree.
+_CANONICAL_ONLY_TOOLS = ("ruff",)
 
 _DF12_PYPROJECT_REF_RE = re.compile(
     r"df12-python-lints @ git\+https://github\.com/leynos/df12-python-lints"
@@ -261,15 +272,46 @@ def test_tool_pins_are_synchronized(tool: str, env_name: str, subject: str) -> N
     _assert_pins_agree(_read_pin_sites(repo_root(), tool, env_name), subject)
 
 
+def _pinned_sites(root: pth.Path) -> list[tuple[str, str, str]]:
+    """Return every ``(tool, site, value)`` triple a pin assertion covers."""
+    derived = [
+        (tool, site, value)
+        for tool, env_name, _subject in _TOOL_PIN_SITES
+        for site, value in _read_pin_sites(root, tool, env_name).items()
+    ]
+    canonical_only = [
+        (tool, site, value)
+        for tool in _CANONICAL_ONLY_TOOLS
+        for site, value in _read_canonical_only_sites(root, tool).items()
+    ]
+    return derived + canonical_only
+
+
+def _assert_release_version(tool: str, site: str, value: str) -> None:
+    """Assert one site pins an exact dotted release version."""
+    assert VERSION_RE.fullmatch(value), (
+        f"{site} pins {tool} as {value!r}, which is not an exact dotted release version"
+    )
+
+
 def test_ruff_and_ty_pins_are_release_versions() -> None:
     """Each pin is an exact release version, not a range or wildcard."""
-    root = repo_root()
-    for tool, env_name, _subject in _TOOL_PIN_SITES:
-        for site, value in _read_pin_sites(root, tool, env_name).items():
-            assert VERSION_RE.fullmatch(value), (
-                f"{site} pins {tool} as {value!r}, which is not an exact "
-                "dotted release version"
-            )
+    for tool, site, value in _pinned_sites(repo_root()):
+        _assert_release_version(tool, site, value)
+
+
+def _read_canonical_only_sites(root: pth.Path, tool: str) -> dict[str, str]:
+    """Read a tool's manifest declaration and lock entry."""
+    return {
+        "pyproject.toml": read_pyproject_pin(root, tool),
+        "uv.lock": read_lock_pin(root, tool),
+    }
+
+
+@pytest.mark.parametrize("tool", _CANONICAL_ONLY_TOOLS, ids=["Ruff"])
+def test_canonical_only_pins_match_the_lockfile(tool: str) -> None:
+    """A tool without derived literals still has its lock entry verified."""
+    _assert_pins_agree(_read_canonical_only_sites(repo_root(), tool), tool)
 
 
 def _env_scopes(job: dict[str, object]) -> list[tuple[str, object]]:
@@ -296,7 +338,7 @@ def test_no_job_or_step_env_redefines_a_tool_pin() -> None:
     workflow = _ci_workflow(repo_root())
     jobs = workflow.get("jobs")
     assert isinstance(jobs, dict), "ci.yml must declare a jobs mapping"
-    pinned = {env_name for _, env_name, _ in _TOOL_PIN_SITES}
+    pinned = {env_name for _, env_name, _ in _TOOL_PIN_SITES} | {"RUFF_VERSION"}
 
     offenders: list[str] = []
     for job_name, job in jobs.items():
@@ -412,7 +454,7 @@ def test_make_lint_and_typecheck_use_the_pinned_tool_commands() -> None:
     """The dry-run recipes invoke Ruff and ty through their synchronized pins."""
     root = repo_root()
     recipes = _expanded_make_recipes(root)
-    ruff_pin = read_makefile_pin(root, "RUFF_VERSION")
+    ruff_pin = read_pyproject_pin(root, "ruff")
     ty_pin = read_makefile_pin(root, "TY_VERSION")
 
     assert f"uv tool run --from 'ruff=={ruff_pin}' ruff check" in recipes, (
@@ -469,7 +511,11 @@ def test_a_tool_pin_override_reaches_the_recipes(variable: str, tool: str) -> No
     not merely the variable that would have defaulted.
     """
     root = repo_root()
-    default = read_makefile_pin(root, variable)
+    default = (
+        read_pyproject_pin(root, tool)
+        if variable == "RUFF_VERSION"
+        else read_makefile_pin(root, variable)
+    )
     override = "9.9.9"
     assert override != default, (
         f"the override must differ from the {variable} default {default!r}"

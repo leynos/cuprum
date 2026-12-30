@@ -249,7 +249,7 @@ async def _release_pipes(
 async def _releasing_output_transports(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
-) -> cabc.AsyncIterator[None]:
+) -> cabc.AsyncGenerator[None, None]:
     """Release the child's output transports however the block ends.
 
     Yields

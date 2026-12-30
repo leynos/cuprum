@@ -89,7 +89,7 @@ def _merged_lineage(previous: cabc.Sequence[int], newest: int) -> tuple[int, ...
 
 
 @contextlib.contextmanager
-def _metadata_lock(fd: int) -> cabc.Iterator[bool]:
+def _metadata_lock(fd: int) -> cabc.Generator[bool, None, None]:
     """Serialize record access, reporting whether the lock was acquired."""
     if os.name == "nt":
         yield True

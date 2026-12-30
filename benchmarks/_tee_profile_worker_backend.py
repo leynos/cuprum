@@ -260,7 +260,7 @@ class _EnvBackendSelector:
         return self._metrics
 
     @contextlib.contextmanager
-    def __call__(self, backend: BackendName) -> cabc.Iterator[None]:
+    def __call__(self, backend: BackendName) -> cabc.Generator[None, None, None]:
         """Select the stream backend for parent-side pipeline pumping."""
         lock_start = self._clock()
         with _BACKEND_LOCK:

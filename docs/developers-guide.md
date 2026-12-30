@@ -120,6 +120,33 @@ that, such a line truncated the section silently, and the contract failed as a
 at the extractor. A section whose extracted length looks wrong is worth
 checking against that helper first.
 
+### CmdMox-backed documentation examples
+
+The Plumbum CmdMox recipe under `### Migrate from Plumbum` in
+`docs/users-guide.md` runs real Cuprum commands through CmdMox's `PATH` shims.
+See [Published documentation examples](#published-documentation-examples) for
+the example marker contract. The recipe's `cmd-mox==0.3.0b1` dependency is
+declared only in `[dependency-groups] dev` in `pyproject.toml`; it is not a
+Cuprum runtime dependency and has no transitive Cuprum pin. Run the
+CmdMox-backed examples with the uv-managed development interpreter on `PATH` (as
+`uv run` does), for example
+`uv run pytest tests/behaviour/test_documentation_examples_behaviour.py -k plumbum`.
+
+On CPython 3.12, CmdMox's symlinked POSIX shim puts its `cmd_mox` directory on
+`sys.path` before its bootstrap runs, so a standard-library import can resolve
+`platform` to `cmd_mox/platform.py`. The recipe passes `PYTHONSAFEPATH=1` in
+`ExecutionContext.env` as a temporary mitigation for
+[`leynos/cmd-mox#425`](https://github.com/leynos/cmd-mox/issues/425); remove it
+once the upstream fix is released and the example passes under CPython 3.12
+without the variable. CmdMox's `Invocation` does not record `cwd`, so the
+recipe proves configured `cwd` through a public `ExecEvent` `plan` event and
+actual `cwd` through a separate real-child passthrough witness; the limitation
+is tracked as
+[`leynos/cmd-mox#544`](https://github.com/leynos/cmd-mox/issues/544). After
+beta4 is published, move the `cuprum` and `cmd-mox` pins in the tested PEP 723
+script and any CmdMox dependency pin to released artefacts, then rerun and
+requalify the examples.
+
 ## Scope manager lifecycle
 
 `scoped()` validates and stores its configuration when constructed. Each `with`
@@ -1264,8 +1291,8 @@ because Cranelift has no `-C instrument-coverage`.
 
 The lint job installs Nixie and Whitaker through the pinned
 `leynos/shared-actions` installers. Nixie's installer also provisions Merman;
-the bootstrap uses Rust `1.95.0` because Merman CLI `0.7.0` requires that
-compiler. The job then restores Rust `1.88.0`, the project's supported
+the action installs a prebuilt Merman CLI, under a Rust `1.95.0` toolchain kept
+for that step. The job then restores Rust `1.88.0`, the project's supported
 toolchain, before installing Whitaker and running the project gates. On Linux,
 standard debug Rust build, test, Rustdoc, and Clippy commands select
 `nightly-2026-08-23` with the explicit `tools/dev-fast/config.toml` fragment.
@@ -1443,18 +1470,20 @@ entry in `pyproject.toml` (`ruff==X.Y.Z`, and so on) is that declaration and
 the only one a contributor edits by hand. Several executable inputs cannot read
 it — the Makefile defaults, the workflow-level `env` selectors, and the
 composite action's `maturin-version` default are plain Make or YAML text — so
-each of them repeats the literal:
+each of them that needs a literal repeats it:
 
-- `Makefile`: the `RUFF_VERSION` and `TY_VERSION` defaults.
-- `.github/workflows/ci.yml`: the `RUFF_VERSION` and `TY_VERSION` `env`
-  selectors.
+- `Makefile`: the `RUFF_VERSION` default is resolved from the manifest at
+  runtime (see below), and the `TY_VERSION` default is a literal.
+- `.github/workflows/ci.yml`: the `TY_VERSION` `env` selector. Ruff has no
+  workflow literal.
 - `.github/workflows/build-wheels.yml`: `MATURIN_VERSION`.
 - `.github/actions/build-wheels/action.yml`: the `maturin-version` input
   default.
 
 Dependabot cannot rewrite any of those literals; it updates the manifest and
-the lock. Two Make targets keep them in step, and `scripts/tool_pins.py` owns
-the site table and the structural rules:
+the lock. Two Make targets keep them in step; `scripts/tool_pins.py` exposes
+the canonical pin readers and validation, while `scripts/tool_pin_sites.py`
+owns the site table and the structural rules:
 
 - `make check-tool-pins` reads every site, writes nothing, and exits non-zero
   with the file and value named for each drifted site. Continuous Integration
@@ -5085,18 +5114,32 @@ step fails.
   rollback is ownership-checked and best-effort, and a destination whose
   ownership changed or whose restore fails is reported as unresolved rather
   than claimed restored.
-- An existing destination is hard-linked (or copied where hard links are
-  unsupported) into a backup beside itself through the destination parent's
-  verified descriptor, so a directory replaced after preflight cannot redirect
-  the backup. Backup allocation excludes every planned destination in that
-  directory. Preparation checks the original file's identity and metadata. A
-  copied backup can still contain different bytes if a writer changes the
-  source in place while preserving the checked metadata. A hard-linked backup
-  shares the original inode and remains subject to in-place writes, as tracked
-  in issue #855. The leaf type is rechecked immediately before each backup, and
-  backup reads use non-blocking, no-follow opens that require a regular file,
-  because the preflight and the backup are separate system calls and linking or
+- An existing destination is copied into an independent snapshot beside itself
+  through the destination parent's verified descriptor, so a directory replaced
+  after preflight cannot redirect the snapshot. Snapshot allocation excludes
+  every planned destination in that directory. Preparation checks the original
+  file's identity, metadata, and byte length, streams exactly that many bytes
+  in chunks of at most 64 KiB, probes for trailing bytes, and compares the
+  opened source's identity, size, mtime, mode, and ctime before and after the
+  copy. The copy is not point-in-time atomic: a writer that changes bytes
+  during the copy while preserving every checked field can still produce a
+  mixed snapshot. The leaf type is rechecked immediately before each snapshot,
+  and snapshot reads use non-blocking, no-follow opens that require a regular
+  file, because the preflight and the backup are separate system calls and
   reading a FIFO swapped in between would block.
+- Snapshot storage is bounded by the extraction's `ArchiveLimits`: each
+  snapshot's logical size is charged against `max_member_bytes` and the running
+  total against `max_total_bytes` before the snapshot is created. At the
+  default ceilings (64 MiB per member and 256 MiB aggregate), backups can add
+  at most 256 MiB of logical bytes plus one restore temporary of up to 64 MiB,
+  on top of staged payloads. Limits bound logical bytes per attempt and do not
+  bound filesystem overhead or leftovers from earlier attempts. An oversized
+  pre-existing destination aborts preparation before any destination is
+  replaced. This extra copy I/O and disk use is the trade-off for snapshots
+  that are independent of the destination inode: unlike a hard link, a writer
+  holding a descriptor opened before publication cannot mutate the saved bytes
+  after the snapshot completes, and its later in-place writes reach only the
+  replaced destination inode.
 - `backup/manifest.json` is written once every backup exists, before the first
   rename, through a descriptor pinned to the staging directory. It maps each
   backup to its output-relative destination and lives in the staging directory,
@@ -5130,16 +5173,23 @@ step fails.
   `benchmarks/_archive_disposal.py`. This is the strongest durability the
   platform file API offers: directory syncing is skipped on Windows, and macOS
   `fsync` does not flush the drive cache, so it is not an absolute power-loss
-  guarantee. A hard-link backup shares its inode with the destination, so a
-  writer holding a descriptor opened before publication can mutate the backup
-  in place and those bytes would be restored; closing that needs an independent
-  snapshot, tracked in [#855](https://github.com/leynos/cuprum/issues/855). The
-  copy fallback has a separate limit: its validation compares size,
-  modification time, and mode, not file contents. An in-place writer that
-  changes bytes during the copy but preserves those recorded metadata values
-  can pass validation, and rollback can later restore the altered copy. A
-  restored destination keeps its backup until the restore's directory sync
-  succeeds, so an incomplete restore still has a separate recovery copy.
+  guarantee. Each completed snapshot records its byte length, SHA-256 digest,
+  mode, atime, and mtime in transaction state. Restore copies the snapshot into
+  the restore temporary while hashing the exact bytes written, then requires
+  the copied length and digest to match the recorded evidence, the snapshot
+  entry's signature and metadata to be unchanged, and the source to be
+  unchanged across the copy before installing the temporary. The restored
+  temporary receives the snapshot's recorded mode, access time, and
+  modification time rather than whatever metadata the retained snapshot holds
+  at restore time, so a later read of the snapshot cannot change the restored
+  timestamp. A snapshot that is missing, unreadable, not a regular file, or
+  mismatched is never installed: the destination is left untouched and recorded
+  as both failed and unknown so it appears in `RollbackIncompleteError` and the
+  unresolved manifest, while other owned destinations still roll back and the
+  restore temporary is removed. A restored destination keeps its backup until
+  the restore's directory sync succeeds, so an incomplete restore still has a
+  separate recovery copy. Retained manifests remain diagnostic records for
+  manual inspection; Cuprum provides no recovery command that consumes them.
 
 The [repository layout](repository-layout.md) is the module-responsibility
 inventory. Transaction APIs follow the staging and publication sequence.
@@ -5224,7 +5274,10 @@ The transaction's generated properties live in
 `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
 they cover ownership classification, backup inspection outcomes,
 single-component validation, and commit/rollback invariants under generated
-failure points.
+failure points. The snapshot-specific regressions live in
+`cuprum/unittests/test_fetch_main_benchmark_snapshot_backups.py`, covering
+writes through a pre-publication descriptor, corrupted and missing snapshots,
+and snapshot storage limits.
 
 Leading-underscore helpers may be shared among modules inside this one archive
 component when their owner module and command/query boundary are respected.
@@ -8463,6 +8516,19 @@ present in the environment. CI's `extension-tests` and
 the extension identically. The Makefile keeps only a pointer to this section
 rather than repeating the reasoning.
 
+Maturin warns that `build-backend` in `pyproject.toml` is not set to `maturin`
+during `make develop`. The warning is expected: `pyproject.toml` declares
+`uv_build` for the pure Python source distribution and wheel route, while the
+pinned Maturin CLI builds the native extension directly. Maturin reads the root
+`pyproject.toml` while resolving `rust/cuprum-rust/Cargo.toml`; the warning
+describes what a packaging frontend such as pip would select, not a failure of
+the direct command, so it can be disregarded when `make develop` succeeds and
+the extension imports. The suppression under
+[Building distributable wheels](#building-distributable-wheels) is scoped to
+native-wheel builds (issue
+[#430](https://github.com/leynos/cuprum/issues/430)), leaving this test-setup
+diagnostic visible.
+
 The Windows job provisions Python 3.13, `uv`, Rust 1.88.0, and GNU Make before
 it runs those targets in Git Bash. To reproduce it from a Windows checkout,
 make those tools available in Git Bash, let `setup-uv` (or an equivalent
@@ -9251,12 +9317,13 @@ bump of the workflows needs no edit there. The shared predicate is
 `uses_shared_action(uses, name)` in `tests/helpers/ci_shared_actions.py`; the
 action constants (`SETUP_RUST`, `GENERATE_COVERAGE`, `INSTALL_ACTION`) are bare
 action names, and `cuprum/unittests/test_uses_shared_action.py` holds its
-accept and reject cases and property tests. The coverage action is the
-exception to the shape-only rule: its pin must also appear in
-`GENERATE_COVERAGE_GUARDED_REVISIONS`, because a revision before the guard can
-publish a pull request's baseline. Append each reviewed bump to that list. It
-also refuses any other route that fetches or builds makeutil, and any job-level
-copy of a pin.
+accept and reject cases and property tests. The coverage action is covered by
+the same shape-only rule: the guarantee that a pull request never publishes a
+baseline, including under `publish-baseline: always`, is owned and tested in
+`leynos/shared-actions` where the save decision lives, and
+`tests/test_ci_ratchet_publication.py` keeps only the caller-side contract. The
+makeutil contract also refuses any other route that fetches or builds makeutil,
+and any job-level copy of a pin.
 
 For local test runs, put `makeutil` on `PATH` before running `make test`:
 download `makeutil-x86_64-unknown-linux-musl` (or the `aarch64` build) from the
@@ -9308,15 +9375,24 @@ Ruff and ty are invoked through pinned `uv tool run` commands rather than
 floating host tools. `RUFF` expands to
 `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run`, followed by
 `--from 'ruff==$(RUFF_VERSION)' ruff`; `TY` expands to
-`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`. The
-Makefile defaults are `RUFF_VERSION ?= 0.16.4` and `TY_VERSION ?= 0.0.74`; the
-workflow-level `RUFF_VERSION: '0.16.4'` and `TY_VERSION: '0.0.74'` environment
-values in `.github/workflows/ci.yml` override those defaults, and the
-pin-parity contract test keeps all three sites aligned with the
-`pyproject.toml` dev dependencies. The `typecheck` recipe passes
-`--python .venv` so the tool-run ty process checks the project environment.
-`interrogate` runs through `$(GUARDED_UV) run` in the `lint` recipe, as `RUFF`
-and `TY` do.
+`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`.
+`RUFF_VERSION` is a lazy `?=` default resolved through the host interpreter
+already selected for the environment guard (`scripts/read_tool_pin.py`,
+standard library only), which reads the exact `ruff==` requirement from the
+`pyproject.toml` dev group. That host interpreter must be Python 3.11 or later
+because the reader uses `tomllib`; an older interpreter fails with a diagnostic
+naming the required version and the `UV_GUARD_PYTHON` override rather than a
+bare import error. No uv invocation or environment sync happens during Make
+expansion, a target that does not expand `$(RUFF)` never performs the lookup,
+and a command-line `RUFF_VERSION` override bypasses it. If the manifest
+declaration is missing or malformed, Make fails with the reader's diagnostic
+before invoking Ruff. `TY_VERSION` remains a Makefile default of `0.0.74`; the
+workflow-level `TY_VERSION: '0.0.74'` environment value in
+`.github/workflows/ci.yml` overrides that default, and the pin-parity contract
+test keeps the literal sites, the canonical manifest pins, and `uv.lock`
+aligned. The `typecheck` recipe passes `--python .venv` so the tool-run ty
+process checks the project environment. `interrogate` runs through
+`$(GUARDED_UV) run` in the `lint` recipe, as `RUFF` and `TY` do.
 
 Because `interrogate` requires a docstring on every documentable node,
 documenting a large module can take it over the project's 400-line ceiling
@@ -9345,7 +9421,7 @@ Table: Lint-related Makefile variables and their defaults.
 | Variable                | Default                                                                                | Purpose                                                                                                                                                   |
 | ----------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VENV_TOOLS`            | `pytest ruff`                                                                          | Tools checked in the project virtualenv; Ruff uses its pinned command.                                                                                    |
-| `RUFF_VERSION`          | `0.16.4`                                                                               | Ruff release supplied to `uv tool run --from`.                                                                                                            |
+| `RUFF_VERSION`          | Resolved from `pyproject.toml`                                                         | Exact Ruff release read at recipe expansion; override on the command line for diagnosis.                                                                  |
 | `RUFF_ENV`              | `RAYON_NUM_THREADS=1`                                                                  | Keeps Ruff parallelism deterministic for the lint and format gates.                                                                                       |
 | `RUFF`                  | `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ruff==$(RUFF_VERSION)' ruff` | Pinned Ruff command used by `fmt`, `check-fmt`, and `lint`.                                                                                               |
 | `TY_VERSION`            | `0.0.74`                                                                               | ty release supplied to `uv tool run --from`.                                                                                                              |
@@ -9370,7 +9446,7 @@ Table: Lint-related Makefile variables and their defaults.
 | `DF12_PYLINT_MESSAGES`  | All pinned-commit message IDs, incl. `R9112`                                           | Explicit allowlist for the df12 Pylint pass.                                                                                                              |
 | `DF12_PYLINT`           | Derived command                                                                        | CPython 3.14 Pylint command loading `df12_python_lints`.                                                                                                  |
 | `AMBRLEAKS`             | Derived command                                                                        | Lock-backed snapshot-scanner command used by `make lint`.                                                                                                 |
-| `DF12_GATES_SHA`        | `56ad71721c3f1f2164ec84b69150582488f1a927`                                             | Pinned df12-python-lints commit providing the Skylos and duplication gates.                                                                               |
+| `DF12_GATES_SHA`        | `53468d808fb322146f084bc282a83d934c62ebc5`                                             | Pinned df12-python-lints commit providing the Skylos and duplication gates.                                                                               |
 | `SKYLOS`                | Derived command                                                                        | `df12-skylos` under Python 3.14; the package's `skylos` extra carries the one Skylos pin.                                                                 |
 | `DUPLICATION`           | Derived command                                                                        | `df12-duplication`; `[tool.nose] version` is the only detector pin.                                                                                       |
 | `LOCAL_TOOL_ENV`        | POSIX: derived `PATH`; Windows: empty                                                  | On POSIX, adds local binary directories before invoking tools; on `Windows_NT`, preserves the PATH `setup-uv` configured.                                 |
@@ -9451,22 +9527,31 @@ The canonical lint configuration lives in `pyproject.toml`:
 - `[dependency-groups] dev` pins `ruff==0.16.4`. The pin exists so that Ruff's
   version — and therefore its rule set and preview-rule behaviour — is
   reproducible between developer machines and CI; an unpinned Ruff could
-  silently gain or lose findings when a new release ships. The same version is
-  pinned as `RUFF_VERSION` in the Makefile and in `.github/workflows/ci.yml`;
-  the pin-parity contract test in `cuprum/unittests/test_toolchain_pins.py`
-  keeps the three sites aligned (alongside the matching `ty` pins) without
-  asserting any specific version.
+  silently gain or lose findings when a new release ships. The Makefile resolves
+  `RUFF_VERSION` from this declaration at recipe expansion, so there is no
+  second Ruff version literal to update; the pin-parity contract test in
+  `cuprum/unittests/test_toolchain_pins.py` keeps the manifest pin and
+  `uv.lock` aligned (alongside the literal `ty` pins) without asserting any
+  specific version.
 - `[tool.ruff]` sets line length, preview mode, and target Python version.
 - `[tool.ruff.lint]` selects the active Ruff rule families; the selection
   mirrors the `episodic` repository's configuration, including `TD` (require
-  authors and issue links on TODO comments).
+  authors and issue links on TODO comments). Individual rules that Ruff 0.17
+  renamed (`PLR0202`, `PLR0203`, `PLR6301`, and the `per-file-ignores` entries
+  for `PLR0913`, `PLR0917`, `FBT001`, and `ASYNC240`) are selected or ignored
+  by stable rule code so the same configuration lints cleanly under both
+  `ruff==0.16.4` and the 0.17.7 Dependabot candidate. `extend-ignore` also
+  silences 0.17's `RUF101` (renamed rule in a suppression comment) and `RUF201`
+  (rule code used as a selector) style diagnostics while the manifest pin
+  remains on 0.16; suppression comments keep the rule names 0.16 understands,
+  which 0.17 still accepts as redirects.
 - `[tool.ruff.lint.per-file-ignores]` records test-specific exceptions,
   including:
-  - `boolean-type-hint-positional-argument` is ignored for `**/test_*.py`
-    because parameters bound by `@pytest.mark.parametrize` or Hypothesis
-    `@given` are data rows, not API flags, and pytest's signature-based
-    binding rules out keyword-only parameters.
-  - `scripts/tests/conftest.py` carries `assert` and `no-self-use`
+  - `FBT001` (`boolean-type-hint-positional-argument`) is ignored for
+    `**/test_*.py` because parameters bound by `@pytest.mark.parametrize` or
+    Hypothesis `@given` are data rows, not API flags, and pytest's
+    signature-based binding rules out keyword-only parameters.
+  - `scripts/tests/conftest.py` carries `assert` and `PLR6301` (`no-self-use`)
     exemptions because it is test-support code outside the test globs,
     whose stub opener must keep the `OpenerDirector` instance-method
     shape.
@@ -9534,6 +9619,23 @@ family:
 
 When changing either suppression, keep the `pyproject.toml` comments and this
 section in step.
+
+### Ruff 0.17 compatibility
+
+Ruff 0.17 renames several rule names (for example
+`docstring-extraneous-exception` to `extraneous-docstring-exception`,
+`no-self-use` to `unused-self`, and `blocking-path-method-in-async-function` to
+`blocking-path-call-in-async-function`) and adds `UP052`
+(`context-manager-iterator`) and `ASYNC401` (`pytest-raises-exception-group`).
+To keep one configuration linting cleanly under both the manifest pin
+`ruff==0.16.4` and the Dependabot 0.17.7 update: generator-based context
+managers annotate their return type with `cabc.Generator[T, None, None]` or
+`cabc.AsyncGenerator[T, None]`; tests that assert on exception groups match
+them with `pytest.RaisesGroup(...)`; and `pyproject.toml` uses stable rule
+codes in `select`, `extend-ignore`, and `per-file-ignores` with `RUF101` and
+`RUF201` ignored as described above. Once the manifest pin moves to 0.17,
+remove those two ignores and rename the suppression comments and selectors to
+the 0.17 spellings.
 
 ### Docstring consistency gate
 
@@ -10247,14 +10349,19 @@ manual chore.
 Contract tests may still verify the *shape* of a reusable-workflow caller. Each
 call into `leynos/shared-actions` must use an immutable, lowercase 40-character
 commit SHA. Tests must not prescribe a particular SHA value: Dependabot owns
-revision updates. The same shape rule covers third-party actions pinned in
-workflow steps, such as `actions/upload-artifact`: a contract test asserts the
+revision updates. A behaviour that a caller relies on from a shared action is
+guaranteed and tested in `leynos/shared-actions`, where the code lives; Cuprum
+keeps no revision allowlist. For example, the coverage action's save decision
+excludes pull-request events, and the regression tests for that live upstream.
+The same shape rule covers third-party actions pinned in workflow steps, such as
+`actions/upload-artifact`: a contract test asserts the
 `actions/<name>@<40 lowercase hex>` form rather than a literal revision, so a
 Dependabot bump does not fail the suite. Calls do not have to share one
 revision; a workflow may pin an action to the commit that provides the
-behaviour and compatibility that workflow needs. For example, the coverage
-workflow can retain a newer `generate-coverage` pin for baseline compatibility
-while its other shared actions use a different validated commit.
+behaviour and compatibility that workflow needs. One exception is enforced
+outside Cuprum: the CV-005 contract requires the coverage publisher's
+`generate-coverage` generator and `upload-codescene-coverage` uploader to share
+one commit pin, so those two must be bumped together.
 
 - Do assert the workflow references the correct reusable workflow path.
 - Do assert that every shared-action call uses a full, lowercase 40-character
@@ -10338,6 +10445,12 @@ without any accompanying test edit (see
 [Workflow pins and Dependabot](#workflow-pins-and-dependabot) above for the
 shape-only rationale).
 
+When a scheduled run fails, the `report-failure` job opens an issue that links
+to the run. Later scheduled failures add a comment to that issue while it stays
+open; once it is closed, the next failure opens a new one. Manual runs do not
+report. Survivors do not fail the run, so an issue means that the run itself
+broke, for example in the unmutated baseline.
+
 ### Workflow contract tests
 
 Because the caller is configuration rather than code,
@@ -10365,14 +10478,17 @@ A full mutmut pass runs it as well, through the same `also_copy` entry that puts
 - the `with:` block carries exactly the flat-layout configuration, the pinned
   mutmut release, the two prerequisite installs (`install-makeutil: true` and
   `prepare-environment: true`), and `preflight: true`;
-- the caller declares no second job, because the shared revision publishes its
-  preflight and failure diagnostics itself;
 - job permissions are least-privilege (`contents: read`, `id-token: write`)
   and the workflow-level default token scope is empty;
 - `concurrency` serializes runs per ref without cancelling one in progress;
-  and
 - the triggers keep the daily 08:20 UTC schedule and a plain
-  `workflow_dispatch` with no inputs.
+  `workflow_dispatch` with no inputs; and
+- the `report-failure` job is the only other job, needs only `mutation-python`,
+  runs only for a failed scheduled run, has exactly `issues: write`, uses the
+  non-cancelling `report-failure-mutation-testing` concurrency group, and pins
+  the shared `report-scheduled-failure` action to a full commit SHA. Its
+  runner, timeout, action inputs, step-level conditions and live issue creation
+  are intentionally unasserted; the shared action owns the reporting behaviour.
 
 ## Compile-time contracts
 

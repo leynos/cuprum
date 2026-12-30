@@ -151,6 +151,9 @@ def test_a_parser_failure_is_not_cached_for_a_later_read(tmp_path: Path) -> None
     source = workflow.read_text(encoding="utf-8")
     calls = 0
     parse = ci_workflows.parse_document
+    # mutmut runs the suite more than once in one process, so an earlier run
+    # may already have cached this text.
+    ci_workflows._parsed_workflow.cache_clear()
 
     def fail_once(text: str, name: str) -> dict[object, object]:
         """Raise on the first call, then delegate to the real parser."""

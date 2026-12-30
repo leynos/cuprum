@@ -13,6 +13,7 @@ import os
 import pathlib as pth
 import re
 import shlex
+import signal
 import sys
 
 import pytest
@@ -313,6 +314,33 @@ def test_exit_status_and_streams_reach_the_caller(tmp_path: pth.Path) -> None:
     assert completed.returncode == 7, "the guarded status must propagate"
     assert completed.stdout == "out", "standard output must propagate"
     assert completed.stderr == "err", "standard error must propagate"
+
+
+@posix_only
+def test_a_guarded_command_dies_of_sigpipe_by_default(tmp_path: pth.Path) -> None:
+    """A real command gets the default action, not Python's ignored signal."""
+    root = make_guard_worktree(tmp_path)
+    completed = run_guard(root, ["sh", "-c", "kill -PIPE $$; printf survived"])
+    assert completed.returncode == -signal.SIGPIPE, (
+        f"SIGPIPE must end the command: {completed.returncode} {completed.stdout}"
+    )
+
+
+@posix_only
+def test_a_failed_launch_is_not_killed_by_a_closed_pipe(tmp_path: pth.Path) -> None:
+    """The launcher outlives its own report when nobody reads it."""
+    root = make_guard_worktree(tmp_path)
+    missing = str(tmp_path / "missing")
+    reported = run_guard(root, [missing])
+    assert reported.returncode == 127, f"wrong status: {reported.stderr}"
+    assert "could not start" in reported.stderr, reported.stderr
+
+    launcher = spawn_guard(root, [missing])
+    with owned_process(launcher, kill_group=False):
+        assert launcher.stderr is not None, "the launcher must have a stderr pipe"
+        launcher.stderr.close()
+        status = launcher.wait(timeout=60)
+    assert status != -signal.SIGPIPE, "the unread report must not kill the launcher"
 
 
 @posix_only

@@ -33,7 +33,7 @@ def _served_baseline_download(
     tmp_path: pth.Path,
     *,
     archive_bytes: bytes,
-) -> cabc.Iterator[tuple[_HttpsBaselineServer, str, list[float], str]]:
+) -> cabc.Generator[tuple[_HttpsBaselineServer, str, list[float], str], None, None]:
     """Serve *archive_bytes* over local HTTPS and resolve its download URL.
 
     Yields

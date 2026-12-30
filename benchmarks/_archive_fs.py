@@ -96,7 +96,7 @@ def open_file_descriptor(descriptor: int, *, mode: str) -> typ.IO[bytes]:
 
 
 @contextmanager
-def closing_descriptor(descriptor: int) -> cabc.Iterator[int]:
+def closing_descriptor(descriptor: int) -> cabc.Generator[int, None, None]:
     """Close *descriptor* when the context exits, however it exits.
 
     A close failure while another error is active is attached to that error

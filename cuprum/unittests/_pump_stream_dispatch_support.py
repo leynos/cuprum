@@ -62,7 +62,7 @@ class _ClosingRustPumpDescriptors(typ.TypedDict, total=False):
 
 
 @contextlib.contextmanager
-def _nonblocking_pipe_pair() -> cabc.Iterator[tuple[int, int, int, int]]:
+def _nonblocking_pipe_pair() -> cabc.Generator[tuple[int, int, int, int], None, None]:
     """Yield two pipes with active ends configured for non-blocking I/O."""
     with contextlib.ExitStack() as stack:
         # Register each descriptor as soon as it exists: a failure part-way

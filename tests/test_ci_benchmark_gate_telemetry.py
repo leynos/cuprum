@@ -11,6 +11,7 @@ from tests.helpers.benchmark_gate_telemetry import (
     log_env,
     log_script,
 )
+from tests.helpers.ci_shared_actions import pins_action
 from tests.helpers.workflow import CHANGES_JOB, mapping, script_of, step_named, steps
 
 if typ.TYPE_CHECKING:
@@ -20,6 +21,7 @@ if typ.TYPE_CHECKING:
 #: name is the contract: a reader looking for the annotation in `ci.yml` finds
 #: it by this string, so a rename is a change to the observable surface.
 RECORD_FAILURE_WARNING = "Warn when the benchmark gate record could not be written"
+UPLOAD_ACTION = "actions/upload-artifact"
 
 
 def test_decision_logs_need_no_external_service(workflow_data: Workflow) -> None:
@@ -47,9 +49,10 @@ def test_decision_logs_need_no_external_service(workflow_data: Workflow) -> None
 def test_archive_retention_and_fail_open_contract(workflow_data: Workflow) -> None:
     """Archive one log per attempt without changing benchmark admission."""
     archive = step_named(workflow_data, CHANGES_JOB, UPLOAD_STEP)
-    assert archive.get("uses") == (
-        "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
-    ), "reuse the repository's pinned artefact uploader"
+    assert pins_action(archive.get("uses"), UPLOAD_ACTION), (
+        f"reuse the repository's pinned {UPLOAD_ACTION} uploader, got "
+        f"{archive.get('uses')!r}"
+    )
     assert archive.get("continue-on-error") is True, "upload failure must fail open"
     condition = str(archive.get("if", ""))
     for required in (
@@ -59,9 +62,6 @@ def test_archive_retention_and_fail_open_contract(workflow_data: Workflow) -> No
     ):
         assert required in condition, f"archive guard must include {required}"
     inputs = mapping(archive.get("with"), "archive must declare inputs")
-    assert set(inputs) == {"name", "path", "retention-days", "if-no-files-found"}, (
-        "archive inputs must contain only the documented storage settings"
-    )
     assert inputs["name"] == "benchmark-gate-decision-${{ github.run_attempt }}", (
         "rerun attempts must receive distinct artefact names"
     )

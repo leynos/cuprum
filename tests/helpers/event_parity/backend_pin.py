@@ -25,7 +25,7 @@ __all__ = ["pinned_backend"]
 
 
 @contextlib.contextmanager
-def pinned_backend() -> cabc.Iterator[None]:
+def pinned_backend() -> cabc.Generator[None, None, None]:
     """Pin the pure-Python stream backend for one cell, then restore the prior one.
 
     The seam is the parser that reads the variable, not ``os.environ``: it is
