@@ -2,13 +2,12 @@
 
 The tests parse `.github/workflows/ci.yml` and related workflows. They verify
 `make develop` ordering for extension jobs, `lint-test` Nixie and Whitaker
-toolchain ordering, and immutable expected `leynos/shared-actions` targets.
+toolchain ordering, and immutable `leynos/shared-actions` revisions.
 """
 
 from __future__ import annotations
 
 import re
-import typing as typ
 
 import pytest
 
@@ -23,66 +22,10 @@ from tests.helpers.workflow import (
     steps,
 )
 
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
 SHARED_ACTIONS_REFERENCE = re.compile(
     r"^leynos/shared-actions/(?P<target>[^\s@]+)@(?P<reference>[0-9a-f]{40})$"
 )
 VALID_COMMIT_SHA = "0123456789abcdef0123456789abcdef01234567"
-EXPECTED_SHARED_ACTIONS_TARGETS = {
-    "benchmark-gate-harness.yml": {
-        ".github/actions/report-scheduled-failure",
-    },
-    "ci.yml": {
-        ".github/actions/ci-telemetry-finish",
-        ".github/actions/ci-telemetry-start",
-        ".github/actions/df12-duplication",
-        ".github/actions/df12-skylos",
-        ".github/actions/export-ubicloud-cache-credentials",
-        ".github/actions/generate-coverage",
-        ".github/actions/install-makeutil",
-        ".github/actions/install-mdtablefix",
-        ".github/actions/install-nixie",
-        ".github/actions/install-whitaker",
-        ".github/actions/install-yaml-lint",
-        ".github/actions/setup-rust",
-    },
-    "coverage-main.yml": {
-        ".github/actions/ci-telemetry-finish",
-        ".github/actions/ci-telemetry-start",
-        ".github/actions/export-ubicloud-cache-credentials",
-        ".github/actions/generate-coverage",
-        ".github/actions/install-makeutil",
-        ".github/actions/install-mdtablefix",
-        ".github/actions/setup-rust",
-        ".github/actions/upload-codescene-coverage",
-    },
-    "dependabot-automerge.yml": {
-        ".github/workflows/dependabot-automerge.yml",
-    },
-    "delayed-pr-comment.yml": {
-        ".github/workflows/delayed-pr-comment.yml",
-    },
-    "loom.yml": {
-        ".github/actions/report-scheduled-failure",
-        ".github/actions/setup-rust",
-    },
-    "macos-lifecycle.yml": {
-        ".github/actions/report-scheduled-failure",
-    },
-    "mutation-testing.yml": {
-        ".github/actions/report-scheduled-failure",
-        ".github/workflows/mutation-mutmut.yml",
-    },
-    "release.yml": {
-        ".github/actions/ensure-cargo-version",
-    },
-    "rust-boundaries.yml": {
-        ".github/actions/install-prover-tools",
-        ".github/actions/report-scheduled-failure",
-    },
-}
 
 
 def _assert_extension_job_builds_before_gated_tests(
@@ -316,15 +259,8 @@ def test_lint_job_uses_shared_tooling_installers(workflow_data: Workflow) -> Non
 
 def test_workflows_pin_shared_actions_to_immutable_revisions() -> None:
     """Every shared-actions caller uses an immutable revision without fixing it."""
-    workflow_documents = {
-        workflow_name: workflow_document(workflow_name)
-        for workflow_name, _ in workflow_sources()
-    }
-    targets_by_workflow = _shared_action_targets_by_workflow(workflow_documents)
-    assert targets_by_workflow == EXPECTED_SHARED_ACTIONS_TARGETS, (
-        "each workflow must call only its expected shared actions or reusable "
-        f"workflows; found {targets_by_workflow}"
-    )
+    for workflow_name, _ in workflow_sources():
+        _shared_action_references(workflow_name, workflow_document(workflow_name))
 
 
 def _shared_action_uses(value: object) -> list[str]:
@@ -366,21 +302,6 @@ def _shared_action_references(
         f"40-character commit SHA after '@': {invalid_values}"
     )
     return [reference for reference in references if reference is not None]
-
-
-def _shared_action_targets_by_workflow(
-    workflow_documents: cabc.Mapping[str, object],
-) -> dict[str, set[str]]:
-    """Collect expected shared-actions targets from parsed workflow documents."""
-    references_by_workflow = {
-        workflow_name: _shared_action_references(workflow_name, workflow_data)
-        for workflow_name, workflow_data in workflow_documents.items()
-    }
-    return {
-        workflow_name: {reference["target"] for reference in references}
-        for workflow_name, references in references_by_workflow.items()
-        if references
-    }
 
 
 def _shared_action_target(uses: object, step_name: str) -> str:

@@ -354,12 +354,6 @@ jobs:
       - name: Run lint, including Skylos dead-code detection
         run: /usr/bin/make lint
 
-      - name: Dead-code gate
-        uses: leynos/shared-actions/.github/actions/df12-skylos@e4193921e37f79a246609f55f0c8eff17a81c23f
-
-      - name: Duplication gate
-        uses: leynos/shared-actions/.github/actions/df12-duplication@e4193921e37f79a246609f55f0c8eff17a81c23f
-
       # The Windows wheel build compiles this arm but without `-D warnings`,
       # so it catches a Windows arm that fails to build and nothing else. This
       # step is what holds the `#[cfg(windows)]` and `#[cfg(unix)]` branches to

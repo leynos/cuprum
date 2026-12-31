@@ -16,6 +16,8 @@ scan scope (`top = 0`), and the exception contract stand; `[tool.nose] version`
 is now the only detector pin, and the implementation notes below describe the
 earlier vendored form.
 
+Amended by ADR-0040 (2026-12-31): see [Amendments](#amendments).
+
 ## Date
 
 2026-09-27.
@@ -431,3 +433,14 @@ dependency pins live in one file, so bumping them is a single edit, and a
 sibling cannot silently declare a different floor. The original sentence
 implied five declarations instead of one, which would suggest a sibling could
 drift.
+
+## Amendments
+
+### 2026-12-31: CI route
+
+Amended by [ADR-0040](adr-0040-gates-run-through-make-lint.md).
+
+CI no longer calls the shared-actions `df12-duplication` action. The job
+already runs `make lint`, which runs the gate, so the separate step only
+repeated it. This replaces the CI route named in the 2026-11-13 update; the
+rest of that update stands.

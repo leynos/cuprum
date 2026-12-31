@@ -220,6 +220,8 @@ and the content boundary.
 - [ADR-039: Isolate structured idle observation][adr-039] - proposed design
   for context-local structured heartbeat events and failure-isolated metrics
   and tracing adapters.
+- [ADR-040: Gates run through `make lint`][adr-040] - accepted; CI runs the df12
+  gates once
 
 ## Requests for comments
 
@@ -343,6 +345,7 @@ and the content boundary.
 [adr-037]: adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md
 [adr-038]: adrs/adr-0038-containment-and-workload-lifetime-boundaries.md
 [adr-039]: adrs/adr-0039-isolate-structured-idle-observation.md
+[adr-040]: adrs/adr-0040-gates-run-through-make-lint.md
 [execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [execplan-855]: execplans/issue-855-snapshot-hard-linked-backups-against-in-place-writes.md
 [execplan-890]: execplans/issue-890-add-tested-plumbum-to-cuprum-migration-recipes-using-native-cuprum-patterns.md
