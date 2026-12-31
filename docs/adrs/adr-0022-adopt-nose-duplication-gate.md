@@ -16,7 +16,7 @@ scan scope (`top = 0`), and the exception contract stand; `[tool.nose] version`
 is now the only detector pin, and the implementation notes below describe the
 earlier vendored form.
 
-Amended on 2026-12-31: see [Amendments](#amendments).
+Amended by ADR-0040 (2026-12-31): see [Amendments](#amendments).
 
 ## Date
 
@@ -437,6 +437,8 @@ drift.
 ## Amendments
 
 ### 2026-12-31: CI route
+
+Amended by [ADR-0040](adr-0040-gates-run-through-make-lint.md).
 
 CI no longer calls the shared-actions `df12-duplication` action. The job
 already runs `make lint`, which runs the gate, so the separate step only
