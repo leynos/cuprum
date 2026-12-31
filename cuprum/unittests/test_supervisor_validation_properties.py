@@ -15,6 +15,7 @@ measurements. The default example budget is used.
 from __future__ import annotations
 
 import math
+import time
 
 import pytest
 from hypothesis import given
@@ -155,6 +156,8 @@ def test_a_negative_spawn_grace_decodes_to_zero(grace: float) -> None:
         env=None,
         cwd=None,
         grace=grace,
+        clock=time.monotonic,
+        inherited_environment={},
     )
 
     request = decode_spawn_request(

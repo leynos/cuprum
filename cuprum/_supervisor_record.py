@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
-import time
 import typing as typ
 
 from cuprum._cleanup_windows import _observation_clock
 from cuprum._rusage import ChildResourceUsage
-from cuprum._supervised_cleanup_report import report_supervised_final
+from cuprum._supervised_cleanup_report import (
+    deliver_supervised_reports,
+    report_supervised_final,
+)
 from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics
 from cuprum._supervisor_errors import (
     _SUPERVISED_CLEANUP_ALLOWANCE_S,
@@ -43,6 +45,27 @@ class _ExitReport:
     record: _Record
     error: BaseException | None
     read_at: float
+
+    def exit_status(self, pid: int) -> int:
+        """Return the reported status without publishing command or cleanup state.
+
+        Returns
+        -------
+        int
+            The exit status supplied by the supervisor.
+
+        Raises
+        ------
+        _SupervisedStatusMissingError
+            If the supervisor supplied no command exit status.
+        """
+        if (
+            isinstance(self.record, (_Final, _Exited))
+            and self.record.exit_code is not None
+        ):
+            return self.record.exit_code
+        msg = f"the supervisor did not record the exit status of command {pid}"
+        raise _SupervisedStatusMissingError(msg) from self.error
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -73,11 +96,12 @@ class _SupervisorRecord:
         *,
         pid: int,
         reader: _AsyncFrameReader,
+        clock: cabc.Callable[[], float],
     ) -> None:
         """Start with no record read and no cleanup observed."""
         self.pid = pid
         self.observation: _StageObservation | None = None
-        self.clock: cabc.Callable[[], float] = time.monotonic
+        self.clock = clock
         self.cleanup_task: asyncio.Task[None] | None = None
         self.cleanup_allowance = _SUPERVISED_CLEANUP_ALLOWANCE_S
         # Once the allowance has expired the supervisor was force-killed, so a
@@ -100,11 +124,9 @@ class _SupervisorRecord:
         The observation also supplies the monotonic clock, so the exit stamp is
         measured on the same clock the run's deadline is.
         """
-        clock = (
-            time.monotonic if observation is None else _observation_clock(observation)
-        )
         self.observation = observation
-        self.clock = clock
+        if observation is not None:
+            self.clock = _observation_clock(observation)
 
     def set_cleanup_grace(self, grace: float) -> None:
         """Bound cleanup settlement by the run's grace plus the allowance."""
@@ -151,20 +173,15 @@ class _SupervisorRecord:
         ------
         _SupervisedStatusMissingError
             If the supervisor did not record the command's exit status.
-        """
+        """  # ruff: ignore[docstring-extraneous-exception] - exit_status propagates the documented missing-status error.
         self.exit_report = report
         self.final_error = report.error
         record = report.record
         if isinstance(record, (_Final, _Exited)):
             self._publish_exit(record)
         if self.returncode is None:
-            msg = f"the supervisor did not record the exit status of command {self.pid}"
-            raise _SupervisedStatusMissingError(msg) from report.error
+            return report.exit_status(self.pid)
         return self.returncode
-
-    async def read_and_publish_exit(self) -> int:
-        """Read the exit channel and publish its status and resource usage."""
-        return self.publish_exit_report(await self.read_exit_report())
 
     def _publish_exit(self, record: _Exited | _Final) -> None:
         """Record the command fields both exit and final records carry."""
@@ -302,11 +319,11 @@ class _CleanupSettlement:
     @staticmethod
     def report_cleanup(outcome: _CleanupOutcome) -> None:
         """Publish a settled outcome, reporting only what was found."""
-        report_supervised_final(
+        deliver_supervised_reports(
             outcome.observation,
-            outcome.command_pid,
-            outcome.final,
-            outcome.supervisor_status,
+            report_supervised_final(
+                outcome.command_pid, outcome.final, outcome.supervisor_status
+            ),
         )
 
 

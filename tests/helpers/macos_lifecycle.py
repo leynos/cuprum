@@ -5,8 +5,7 @@ that exists only for POSIX hosts *without* procfs is never executed on the
 platform it was written for. That gap hid the ``ps`` route of the zombie-aware
 exit probe (``tests/helpers/process_exit.py``) from the platform which depends
 on it, and it left the session and process-group promises unexecuted on macOS.
-This manifest selects modules, records justified deselections and names
-the cases that must pass.
+The manifest records modules, justified deselections and required cases.
 
 The run is guarded by ``tests.helpers.required_outcomes``, which fails on a
 skip, an xfail, an empty selection, or any other outcome that would let the leg
@@ -84,6 +83,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_supervisor_spawn_contracts.py",
     "cuprum/unittests/test_supervisor_descriptor_contracts.py",
     "cuprum/unittests/test_supervisor_process_contracts.py",
+    "cuprum/unittests/test_supervisor_reporting_delivery.py",
     "cuprum/unittests/test_supervisor_pipe_settlement.py",
     "cuprum/unittests/test_supervisor_spawn_semantics.py",
     "cuprum/unittests/test_supervised_tree_capability.py",

@@ -5,10 +5,14 @@
 ACTIVE. PR #794 on branch
 `issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group` passed all
 six local gates, ten required checks and CodeScene at
-`895aa5f87892d2df64e9742fee485cbf046f14a0`. The macOS lifecycle leg passed 444
-cases and the installed wheels passed all six probes. Both assessments found
-that a missing terminal record could block the event loop during attachment
-recovery. The revised candidate needs fresh assessment and formal review.
+`7ee95e0ea844985738f034361eca3e661668a924`. The macOS lifecycle leg passed 444
+cases and the installed wheels passed all six probes. The silent attachment
+watchdog failed on both error and cancellation modes before the non-blocking
+fix, and both modes now pass. The partial-attachment public regression also
+passes with asyncio debug enabled in both error and cancellation modes. The
+subsequent formal review requested changes to exit publication, dependency
+injection, reporting and test boundaries. Validation of the revisions and fresh
+review remain open.
 
 The [synchronous timeout fix](https://github.com/leynos/cuprum/pull/882) now
 sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
@@ -271,8 +275,18 @@ differs; injected-double tests assert the double was actually called.
 - [x] M4 teardown and diagnostics.
 - [x] M5 lifecycle tests.
 - [x] M6 documentation: ADR-0040, users' guide, design, contents, changelog.
-- [x] M7 opened PR #794 and passed local and hosted gates at
-  `462bf6fd6b803485ecaafd643601bb740ed0bfcc`.
+- [x] M7 opened PR #794 and passed all six local gates, ten required checks,
+  CodeScene, 444 macOS lifecycle cases, and six installed-wheel probes at
+  `7ee95e0ea844985738f034361eca3e661668a924`.
+- [x] Recovered partial pipe attachment and kept attachment recovery reads
+  non-blocking before supervisor spawn; the independent-watchdog regression
+  passes in both error and cancellation modes.
+- [x] Verified known final records with asyncio debug enabled.
+- [x] Separate read-only exit queries from publication and reporting values
+  from delivery. Supply clocks and inherited environment at the spawn edge.
+  Keep per-run state outside the frozen direct spawn configuration.
+- [x] Verify that warning handlers preserve startup failure identity and that
+  post-exit cancellation and abandonment remain observable at public seams.
 - [ ] M7 complete formal review and merge the validated stack.
 
 ## Surprises & discoveries
@@ -1674,6 +1688,19 @@ references name the same helper module. Its supervised internals section names
 dated addendum. The design and guide describe the startup failure reporting and
 callback-notification deadlines implemented through these ten commits.
 
+### Attachment recovery follow-up on 29 December 2026
+
+| Resulting head | Repair                                                                                                           | Direct test evidence                                                                                                                                                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `b1e793181`    | Recover supervisor cleanup after partial pipe attachment.                                                        | `test_partial_attachment_releases_retained_stdout_and_reports_incomplete` checks the public error and cancellation paths; `test_raw_settlement_recovers_final_record_within_shared_budget` retains a known final record when the peer stays open. |
+| `7ee95e0ea`    | Set the control socket non-blocking before spawning, so attachment recovery cannot block on a silent supervisor. | `test_silent_attachment_cleanup_returns_under_an_independent_watchdog` passes for both error and cancellation. `test_partial_attachment_releases_retained_stdout_and_reports_incomplete` passes with asyncio debug enabled in both modes.         |
+
+At `7ee95e0ea844985738f034361eca3e661668a924`, all six local gates, ten
+required hosted checks and CodeScene passed. The macOS lifecycle leg passed 444
+cases and the installed wheels passed all six probes. The independent watchdog
+failed in both modes before the non-blocking fix and passes in both modes on
+this head.
+
 ### Review 6522772233 on 27 December 2026
 
 Count a decoded line throughout observer backpressure and hook settlement.
@@ -1705,9 +1732,14 @@ hosted wheel probes and both assessments before merge.
 
 ### Missing terminal record on 28 December 2026
 
-Commit `895aa5f87` closed the partially attached pipes, recovered known
-incomplete records and preserved cancellation across deferred delivery. The
-retained-writer regression covered a final record that was already available.
-Move non-blocking mode selection ahead of spawning so that even a silent
-supervisor cannot defeat the deadline. Check the public run with an independent
-watchdog and exercise known final records in asyncio debug mode.
+Commit `b1e793181` closed partially attached pipes, recovered known incomplete
+records and preserved cancellation across deferred delivery. Commit `7ee95e0ea`
+sets non-blocking mode at `cuprum/_supervisor_spawn.py:165` before the
+supervisor spawn, so a silent supervisor cannot defeat the deadline. The public
+regression
+`test_silent_attachment_cleanup_returns_under_an_independent_watchdog` passes
+under its independent watchdog for both error and cancellation.
+`test_partial_attachment_releases_retained_stdout_and_reports_incomplete` also
+passes with asyncio debug enabled in both modes. The separate
+`test_raw_settlement_recovers_final_record_within_shared_budget` verifies that
+a known final record survives a retained peer.

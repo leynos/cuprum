@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import signal
 import sys
+import time
 import typing as typ
 
 import pytest
@@ -213,6 +214,8 @@ def _spawn_config() -> _SupervisedSpawnConfig:
         env=None,
         cwd=None,
         grace=0.1,
+        clock=time.monotonic,
+        inherited_environment={},
     )
 
 

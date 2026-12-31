@@ -987,8 +987,9 @@ members = [
     "cuprum/line_stream_events.py::LineStreamEvent",
     "cuprum/_stream_drain_loop.py::_DrainState",
     "cuprum/_pipeline_types.py::_EventDetails",
+    "cuprum/_supervisor_spawn_request.py::_SupervisedSpawnConfig",
 ]
-reason = "Four distinct event schemas. Widened from three after the live drain state joined the family: it shares the same identifier-and-state record shape, but its fields are the drain's own and none is interchangeable with an event's. The overlap is the shape every event record shares — an identifier, a phase, an optional payload — not one schema written three times. No field is interchangeable between them."
+reason = "Only annotated field declarations coincide. ExecEvent describes command lifecycle, LineStreamEvent describes observer delivery, _DrainState holds active sinks, _EventDetails carries optional telemetry, and _SupervisedSpawnConfig supplies command inputs and the inherited environment. Combining the records would couple spawn inputs to telemetry and drain resources to public events."
 
 [[tool.duplication_gate.allow]]
 members = [

@@ -110,7 +110,6 @@ def _attachment_config(
     monkeypatch: pytest.MonkeyPatch,
     supervisor: _StallingSupervisor,
     control_fd: int,
-    observation: _StageObservation,
 ) -> DirectProcessConfig:
     """Install the raw supervisor double and describe its attachment request."""
     monkeypatch.setattr(_wait4_spawn, "_spawn_popen", lambda _config: None)
@@ -123,7 +122,6 @@ def _attachment_config(
         env=None,
         cwd=None,
         cleanup_control_fd=control_fd,
-        observation=observation,
     )
 
 
@@ -145,8 +143,12 @@ def test_attachment_cleanup_reports_before_propagating_the_primary_failure(
         """Start the cleanup, cancel it mid-settlement, and report the fake."""
         supervisor = _StallingSupervisor(stalls_after_kill=stalls_after_kill)
 
-        config = _attachment_config(monkeypatch, supervisor, write_fd, observation)
-        task = asyncio.ensure_future(_wait4_spawn.spawn_wait4_process(config))
+        config = _attachment_config(monkeypatch, supervisor, write_fd)
+        task = asyncio.ensure_future(
+            _wait4_spawn.spawn_wait4_process(
+                config, state=_wait4_spawn.DirectProcessState(observation=observation)
+            )
+        )
         try:
             await asyncio.wait_for(supervisor.waiting.wait(), 1.0)
             if caller_cancels:

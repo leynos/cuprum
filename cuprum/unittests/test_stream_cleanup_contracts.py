@@ -8,12 +8,14 @@ allowance expiry keeps the command's result.
 from __future__ import annotations
 
 import asyncio
+import time
 import types
 import typing as typ
 
 import pytest
 
 from cuprum._subprocess_stream_wait import _apply_drain_transition
+from cuprum._supervisor_record import _SupervisorRecord
 
 if typ.TYPE_CHECKING:
     import socket
@@ -45,7 +47,7 @@ from cuprum.unittests._supervisor_review_support import (
 )
 
 
-def test_wait_for_exit_publishes_before_cleanup_settles(
+def test_explicit_exit_publication_precedes_cleanup_settlement(
     socket_pair: tuple[socket.socket, socket.socket],
 ) -> None:
     """The exit record settles the command before the final record arrives."""
@@ -57,15 +59,18 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
         process = _SupervisedProcess(
             typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
             parent,
-            typ.cast("_AsyncFrameReader", _HeldFinalReader(release)),
-            _COMMAND_PID,
+            _SupervisorRecord(
+                pid=_COMMAND_PID,
+                reader=typ.cast("_AsyncFrameReader", _HeldFinalReader(release)),
+                clock=time.monotonic,
+            ),
         )
         # Observe the exit wait as a retained task under a bound rather than
         # awaiting it directly. If this ever regressed to waiting for cleanup,
         # the await would park on the final record that *this* case is holding
         # and the test would hang instead of failing; `asyncio.wait` reports
         # that as a local assertion without waiting for the parked task.
-        exit_wait = asyncio.ensure_future(process.wait_for_exit())
+        exit_wait = asyncio.ensure_future(_await_process_exit(process))
         try:
             done, _ = await asyncio.wait({exit_wait}, timeout=5.0)
             assert exit_wait in done, (
@@ -82,7 +87,7 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
         finally:
             release.set()
             await asyncio.gather(exit_wait, return_exceptions=True)
-        await settle_cleanup(process)
+        await settle_cleanup(process, clock=time.monotonic)
         assert process.cleanup_task is not None, (
             "requesting settlement must start the cleanup task"
         )
@@ -108,8 +113,11 @@ def test_reading_the_exit_does_not_start_cleanup_until_settlement(
         process = _SupervisedProcess(
             typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
             parent,
-            typ.cast("_AsyncFrameReader", _SplitReader()),
-            _COMMAND_PID,
+            _SupervisorRecord(
+                pid=_COMMAND_PID,
+                reader=typ.cast("_AsyncFrameReader", _SplitReader()),
+                clock=time.monotonic,
+            ),
         )
         exit_code = await _await_process_exit(process)
         assert exit_code == 3, "the exit record must publish the command's status"
@@ -119,7 +127,7 @@ def test_reading_the_exit_does_not_start_cleanup_until_settlement(
         assert not process.cleanup_incomplete, (
             "the query path must not record cleanup diagnostics"
         )
-        await settle_cleanup(process)
+        await settle_cleanup(process, clock=time.monotonic)
         return process
 
     process = asyncio.run(run_case())
@@ -151,8 +159,11 @@ def test_a_raising_report_still_records_unproven_cleanup(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", _NoFinalReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _NoFinalReader()),
+            clock=time.monotonic,
+        ),
     )
     boom = RuntimeError("logging handler failed")
 
@@ -182,8 +193,11 @@ def test_a_final_with_survivors_marks_cleanup_incomplete(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", _IncompleteReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _IncompleteReader()),
+            clock=time.monotonic,
+        ),
     )
 
     assert asyncio.run(process.wait()) == 3, "the command's status must settle"
@@ -200,8 +214,11 @@ def test_a_missing_final_record_bounds_the_drain(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", _NoFinalReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _NoFinalReader()),
+            clock=time.monotonic,
+        ),
     )
 
     assert asyncio.run(process.wait()) == 3, "the command's status must settle"
@@ -246,15 +263,18 @@ def test_an_allowance_expiry_marks_cleanup_unproven(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", _SplitReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _SplitReader()),
+            clock=time.monotonic,
+        ),
     )
 
     async def run_case() -> None:
         """Settle a cleanup task that never ends, under a tiny allowance."""
         process._record.cleanup_task = asyncio.ensure_future(asyncio.sleep(3600))
         process._record.cleanup_allowance = 0.01
-        await settle_cleanup(process)
+        await settle_cleanup(process, clock=time.monotonic)
 
     monkeypatch.setattr(
         "cuprum._supervisor_teardown._FORCED_EXIT_WAIT_S",
@@ -282,8 +302,11 @@ def test_the_wrapper_is_recognized_as_a_supervised_view(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", None),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", None),
+            clock=time.monotonic,
+        ),
     )
 
     assert supervised_view(process) is process, (

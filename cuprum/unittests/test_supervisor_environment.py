@@ -25,6 +25,11 @@ for policy in (ProcessGroupPolicy.INHERIT, ProcessGroupPolicy.SUPERVISE_DESCENDA
     entries = result.stdout.split(b"\0")
     assert b"LC_CTYPE=C" in entries, "command locale changed"
     assert b"CUPRUM_OPAQUE=\xff" in entries, "opaque value changed"
+    explicit = make("-0").run_bytes_sync(
+        context=ExecutionContext(process_group=policy, env={"CUPRUM_EXPLICIT": "only"}),
+        timeout=10, output=RunOutputOptions(capture=True))
+    entries = explicit.stdout.split(b"\0")
+    assert b"CUPRUM_EXPLICIT=only" in entries, "explicit environment lost"
 """
 
 

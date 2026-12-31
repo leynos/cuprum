@@ -21,6 +21,7 @@ if typ.TYPE_CHECKING:
 from cuprum._shielded_cleanup import _shielded_cleanup
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
+    deliver_supervised_reports,
     report_supervised_cleanup,
 )
 from cuprum._supervisor_errors import (
@@ -120,7 +121,9 @@ def supervised_view(process: asyncio.subprocess.Process) -> _SupervisedView | No
     return None
 
 
-async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
+async def settle_cleanup(
+    process: asyncio.subprocess.Process, *, clock: cabc.Callable[[], float]
+) -> None:
     """Await cleanup outside the run's deadline, bounded by its allowance.
 
     Once the allowance has expired the supervisor was force-killed, so a later
@@ -136,7 +139,7 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
     supervised = supervised_view(process)
     if supervised is None:
         return
-    await _settle_cleanup(supervised, clock=asyncio.get_running_loop().time)
+    await _settle_cleanup(supervised, clock=clock)
 
 
 def _escalation_wait(
@@ -209,11 +212,13 @@ async def _settle_cleanup(
                     _escalation_wait(teardown_deadline, clock=clock),
                 )
             supervised.mark_cleanup(allowance_expired=True)
-            report_supervised_cleanup(
+            deliver_supervised_reports(
                 supervised.observation,
-                SupervisedCleanupReport.allowance_expired(
-                    supervised.pid,
-                    allowance_s=full_allowance,
+                report_supervised_cleanup(
+                    SupervisedCleanupReport.allowance_expired(
+                        supervised.pid,
+                        allowance_s=full_allowance,
+                    )
                 ),
             )
 
@@ -221,6 +226,8 @@ async def _settle_cleanup(
 async def terminate_supervised_process(
     process: _SupervisedView,
     grace_period: float,
+    *,
+    clock: cabc.Callable[[], float],
 ) -> bool:
     """Clean up a supervised run within its documented allowance.
 
@@ -231,6 +238,8 @@ async def terminate_supervised_process(
     grace_period:
         The run's ``cancel_grace``, which the supervisor applies to its own
         graceful phase.
+    clock:
+        Monotonic clock shared by the graceful and forced waits.
 
     Returns
     -------
@@ -242,45 +251,23 @@ async def terminate_supervised_process(
         return True
     process.terminate()
     allowance = max(0.0, grace_period) + _SUPERVISED_CLEANUP_ALLOWANCE_S
-    loop = asyncio.get_running_loop()
-    clock = loop.time
     deadline = clock() + allowance
     # The documented bound covers the graceful allowance plus the forced wait
     # and the hard-kill wait; every escalation draws on this one deadline so a
     # late status error cannot add fresh waits past it.
     teardown_deadline = deadline + 2 * _FORCED_EXIT_WAIT_S
     try:
-        await asyncio.wait_for(process.wait(), allowance)
-    except _SupervisedStatusMissingError:
-        # The status error can arrive late in this graceful wait, so the
-        # settlement draws on what the wait left. The whole teardown, not each
-        # phase, is what the documented bound covers.
-        await _settle_cleanup(
-            process,
-            remaining=max(0.0, deadline - clock()),
-            teardown_deadline=teardown_deadline,
-            clock=clock,
-        )
-        return False
-    except TimeoutError:
-        process.kill()
+        try:
+            await asyncio.wait_for(process.wait(), allowance)
+        except TimeoutError:
+            process.kill()
+        else:
+            return True
         try:
             await asyncio.wait_for(
                 process.wait(),
                 _escalation_wait(teardown_deadline, clock=clock),
             )
-        except _SupervisedStatusMissingError:
-            # The graceful wait already spent the allowance before this branch
-            # was reached, so the settlement must not start a second one; it
-            # draws on whatever is left, which is normally nothing and makes it
-            # escalate at once rather than wait out another full allowance.
-            await _settle_cleanup(
-                process,
-                remaining=max(0.0, deadline - clock()),
-                teardown_deadline=teardown_deadline,
-                clock=clock,
-            )
-            return False
         except TimeoutError:
             process.hard_kill()
             with contextlib.suppress(TimeoutError, _SupervisedStatusMissingError):
@@ -291,16 +278,25 @@ async def terminate_supervised_process(
             # The host has now spent this run's allowance, so a later
             # settlement in the same run must not start another one.
             process.mark_cleanup(incomplete=True, allowance_expired=True)
-            report_supervised_cleanup(
+            deliver_supervised_reports(
                 process.observation,
-                SupervisedCleanupReport.allowance_expired(
-                    process.pid,
-                    allowance_s=allowance,
+                report_supervised_cleanup(
+                    SupervisedCleanupReport.allowance_expired(
+                        process.pid,
+                        allowance_s=allowance,
+                    )
                 ),
             )
-            return False
-        return False
-    return True
+    except _SupervisedStatusMissingError:
+        # Either wait can lose the status. Both draw on the original grace
+        # deadline, even when escalation has already spent that allowance.
+        await _settle_cleanup(
+            process,
+            remaining=max(0.0, deadline - clock()),
+            teardown_deadline=teardown_deadline,
+            clock=clock,
+        )
+    return False
 
 
 __all__ = [
@@ -313,6 +309,8 @@ __all__ = [
 
 async def settle_supervised_cleanup(
     process: asyncio.subprocess.Process,
+    *,
+    clock: cabc.Callable[[], float],
 ) -> None:
     """Await a supervised wrapper's cleanup, shielded from cancellation."""
-    await _shielded_cleanup(settle_cleanup(process))
+    await _shielded_cleanup(settle_cleanup(process, clock=clock))

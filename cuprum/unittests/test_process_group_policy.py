@@ -110,45 +110,20 @@ def test_the_supervised_policy_is_rejected_off_linux(
 
 
 @_linux_only
-def test_the_supervised_policy_spawns_no_new_session(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The command keeps the supervisor's session; supervision is not isolation.
-
-    A new session would detach the command from the caller's controlling
-    terminal without contributing to descendant cleanup: the supervisor adopts
-    an orphaned descendant wherever it moved. The joined spawn call is
-    recorded directly: the supervisor's own spawn is what the policy alters or
-    leaves alone, and a plain ``_ownership_spawn_kwargs`` check would not prove
-    that the recorded config carries no new-session request.
-    """
-    import cuprum._supervisor_spawn as supervisor_spawn
-
-    recorded: list[_wait4_spawn.DirectProcessConfig] = []
-    real_spawn = supervisor_spawn.spawn_direct_process
-
-    async def recording_spawn(
-        config: _wait4_spawn.DirectProcessConfig,
-    ) -> asyncio.subprocess.Process:
-        """Record the supervisor's spawn config, then spawn for real."""
-        recorded.append(config)
-        return await real_spawn(config)
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(supervisor_spawn, "spawn_direct_process", recording_spawn)
-
-    async def run_case() -> None:
-        """Run one command under the supervised policy."""
-        await sh.make(ECHO)("-n", "supervised").run(
+def test_the_supervised_policy_spawns_no_new_session() -> None:
+    """Both the command and its supervisor retain the caller's session."""
+    command = python_command(
+        "-c", "import os; print(os.getsid(0), os.getsid(os.getppid()))"
+    )
+    result = asyncio.run(
+        command.run(
             output=RunOutputOptions(capture=True, echo=False),
             context=supervised_context(),
         )
-
-    asyncio.run(run_case())
-
-    assert recorded, "the supervised policy must spawn through the supervisor route"
-    assert not recorded[0].start_new_session, (
-        "SUPERVISE_DESCENDANTS must not alter how the supervisor is spawned"
+    )
+    session = os.getsid(0)
+    assert result.stdout == f"{session} {session}\n", (
+        f"expected command and supervisor in session {session}, got {result.stdout!r}"
     )
 
 

@@ -34,7 +34,7 @@ from cuprum._supervisor_pipes import (
     _close_output_transports,
     _communicate_pipes,
 )
-from cuprum._supervisor_record import _CleanupSettlement, _SupervisorRecord
+from cuprum._supervisor_record import _CleanupSettlement, _ExitReport, _SupervisorRecord
 from cuprum._supervisor_signal_routing import _route_supervisor_signal
 from cuprum._supervisor_teardown import (
     settle_cleanup,
@@ -48,7 +48,6 @@ if typ.TYPE_CHECKING:
 
     from cuprum._pipeline_types import _StageObservation
     from cuprum._rusage import ChildResourceUsage
-    from cuprum._supervisor_channel import _AsyncFrameReader
     from cuprum._supervisor_protocol import _Final
 
 
@@ -64,19 +63,15 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self,
         delegate: asyncio.subprocess.Process,
         control: socket.socket,
-        reader: _AsyncFrameReader,
-        command_pid: int,
+        record: _SupervisorRecord,
     ) -> None:
-        """Wrap a started supervisor and the command it reported."""
+        """Wrap a started supervisor with its explicit command-record owner."""
         self._delegate = delegate
         self._control = control
-        self._record = _SupervisorRecord(
-            pid=command_pid,
-            reader=reader,
-        )
-        self._settlement = _CleanupSettlement(self._record, control, delegate)
-        self._exit_task: asyncio.Task[int] | None = None
-        self.pid = command_pid
+        self._record = record
+        self._settlement = _CleanupSettlement(record, control, delegate)
+        self._exit_task: asyncio.Task[_ExitReport] | None = None
+        self.pid = record.pid
         self.stdin = delegate.stdin
         self.stdout = delegate.stdout
         self.stderr = delegate.stderr
@@ -180,27 +175,26 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """
         self._settlement.start(self._read_final)
 
-    async def read_and_publish_exit(self) -> int:
-        """Read the exit channel and publish status without starting cleanup.
-
-        Returns
-        -------
-        int
-            The command's recorded exit status.
-        """
+    async def _read_exit_report(self) -> _ExitReport:
+        """Read the shared exit report without publishing command facts."""
         if self._exit_task is None:
-            self._exit_task = asyncio.create_task(self._record.read_and_publish_exit())
+            self._exit_task = asyncio.create_task(self._record.read_exit_report())
         return await asyncio.shield(self._exit_task)
 
-    # wait_for_exit publishes the command's status and usage on this handle.
-    # Protocol callers share the same exit task and start cleanup separately.
-    wait_for_exit = read_and_publish_exit
+    async def wait_for_exit(self) -> int:
+        """Read the command exit status without publishing status or usage."""
+        report = await self._read_exit_report()
+        return report.exit_status(self.pid)
+
+    async def _read_and_publish_exit(self) -> int:
+        """Read the exit channel and explicitly publish the command facts."""
+        return self._record.publish_exit_report(await self._read_exit_report())
 
     @typ.override
     async def wait(self) -> int:
         """Await the command's exit and the supervisor's cleanup."""
-        exit_code = await self.read_and_publish_exit()
-        await settle_cleanup(self)
+        exit_code = await self._read_and_publish_exit()
+        await settle_cleanup(self, clock=self._record.clock)
         return exit_code
 
     @typ.override

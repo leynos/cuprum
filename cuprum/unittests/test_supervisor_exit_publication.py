@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 import typing as typ
 
 import pytest
 
+from cuprum._process_exit import _await_process_exit
 from cuprum._supervisor_process import _SupervisedProcess
 from cuprum._supervisor_protocol import _Exited, _ProtocolError
 from cuprum._supervisor_record import _SupervisorRecord
@@ -41,8 +43,9 @@ def test_read_exit_report_does_not_publish_command_or_cleanup_state() -> None:
     record = _SupervisorRecord(
         pid=_COMMAND_PID,
         reader=typ.cast("_AsyncFrameReader", _SplitReader()),
+        clock=lambda: 12.5,
     )
-    record.clock = lambda: 12.5
+    record.attach_observation(None)
 
     report = asyncio.run(record.read_exit_report())
 
@@ -73,40 +76,67 @@ def test_read_exit_report_does_not_publish_command_or_cleanup_state() -> None:
     )
 
 
-def test_explicit_process_exit_publication_and_generic_adapter_share_one_read(
+@pytest.mark.parametrize("publisher", ["explicit", "generic", "wait"])
+def test_exit_queries_leave_publication_to_the_owner(
     socket_pair: tuple[socket.socket, socket.socket],
+    publisher: str,
 ) -> None:
-    """The named command and compatibility adapter publish one shared result."""
+    """Repeated queries leave command facts untouched until a publishing command."""
+
+    class _UsageReader(_SplitReader):
+        """Supply non-empty usage so an accidental publication is observable."""
+
+        async def next_message(self) -> dict[str, object]:
+            """Attach measured command usage to the exit record."""
+            message = await super().next_message()
+            if message["type"] == "exited":
+                message["usage"] = {
+                    "max_rss_bytes": 4096,
+                    "user_cpu_seconds": 0.1,
+                    "system_cpu_seconds": 0.2,
+                }
+            return message
+
     parent, _child = socket_pair
-    reader = _SplitReader()
+    reader = _UsageReader()
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", reader),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", reader),
+            clock=time.monotonic,
+        ),
     )
 
-    async def read_both_names() -> tuple[int, int]:
-        """Read through both names after the first one publishes the report."""
-        explicit = await process.read_and_publish_exit()
-        compatible = await process.wait_for_exit()
-        return explicit, compatible
+    async def drive() -> None:
+        """Query the same report twice, then exercise the selected command."""
+        first, second = await asyncio.gather(
+            process.wait_for_exit(), process.wait_for_exit()
+        )
+        assert first == second == 3, "exit queries must share the command status"
+        assert process.returncode is None, "exit query must not publish status"
+        assert process.resource_usage is None, "exit query must not publish usage"
+        assert process.cleanup_task is None, "exit query must not start cleanup"
+        assert reader.reads == 1, "concurrent exit queries must share one read"
+        match publisher:
+            case "explicit":
+                result = await process._read_and_publish_exit()
+            case "generic":
+                result = await _await_process_exit(process)
+            case _:
+                result = await process.wait()
+        assert result == first, "publication must retain the queried exit status"
+        assert process.returncode == first, "the owner must publish command status"
+        assert process.resource_usage is not None, "the owner must publish usage"
+        assert (process.cleanup_task is not None) is (publisher == "wait"), (
+            "only the complete process wait must initiate cleanup"
+        )
+        assert reader.reads == (2 if publisher == "wait" else 1), (
+            "publication must reuse the exit report before any final cleanup read"
+        )
 
-    explicit, compatible = asyncio.run(read_both_names())
-
-    assert explicit == 3, f"the named command must return the exit code, got {explicit}"
-    assert compatible == explicit, (
-        "the compatibility adapter must return the same published exit code"
-    )
-    assert process.returncode == explicit, (
-        "the process handle must expose the published command exit code"
-    )
-    assert process.cleanup_task is None, (
-        "publishing an exit report must leave cleanup settlement explicit"
-    )
-    assert reader.reads == 1, (
-        f"both entry points must share one channel read, got {reader.reads!r}"
-    )
+    asyncio.run(drive())
 
 
 def test_channel_reader_returns_decode_errors_without_record_state() -> None:
@@ -158,10 +188,17 @@ def test_malformed_record_preserves_only_a_published_exit(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", reader),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", reader),
+            clock=time.monotonic,
+        ),
     )
     if malformed == "exited":
+        with pytest.raises(RuntimeError, match="did not record the exit status"):
+            asyncio.run(process.wait_for_exit())
+        assert process.returncode is None, "failed query must not invent status"
+        assert process.cleanup_task is None, "failed query must not start cleanup"
         with pytest.raises(RuntimeError, match="did not record the exit status") as exc:
             asyncio.run(process.wait())
         assert isinstance(exc.value.__cause__, _ProtocolError), (

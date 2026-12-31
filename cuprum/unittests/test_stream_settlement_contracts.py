@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses as dc
 import logging
+import time
 import types
 import typing as typ
 
@@ -18,6 +19,8 @@ import pytest
 from cuprum._subprocess_stream_wait import _apply_drain_transition
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair
 
@@ -64,7 +67,9 @@ def test_supervised_settlement_survives_cancellation(
         def hard_kill(self) -> None:
             """Accept the last-resort kill, which this case never needs."""
 
-    async def settle_parked(_process: object) -> None:
+    async def settle_parked(
+        _process: object, *, clock: cabc.Callable[[], float]
+    ) -> None:
         """Park the settlement, absorbing the cancellation the shield holds."""
         started.set()
         await release.wait()
@@ -74,7 +79,7 @@ def test_supervised_settlement_survives_cancellation(
         """Cancel the waiter while its settlement is in flight."""
         task = asyncio.create_task(
             settle_supervised_cleanup(
-                typ.cast("asyncio.subprocess.Process", _Process())
+                typ.cast("asyncio.subprocess.Process", _Process()), clock=time.monotonic
             )
         )
         await started.wait()

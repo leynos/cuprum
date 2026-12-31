@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import signal
+import time
 import typing as typ
+
+from cuprum._supervisor_record import _SupervisorRecord
 
 if typ.TYPE_CHECKING:
     import socket
@@ -140,8 +143,11 @@ def test_close_output_transports_releases_asyncio_streams(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", delegate),
         parent,
-        typ.cast("_AsyncFrameReader", None),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", None),
+            clock=time.monotonic,
+        ),
     )
 
     process.close_output_transports()
@@ -160,8 +166,7 @@ def test_a_missing_status_ends_the_teardown_without_success() -> None:
         """Run the teardown against a missing-status process."""
         typ.cast("typ.Any", process).cleanup_task = process.settled_task()
         return await terminate_supervised_process(
-            typ.cast("_SupervisedView", process),
-            0.0,
+            typ.cast("_SupervisedView", process), 0.0, clock=time.monotonic
         )
 
     assert not asyncio.run(run_case()), (
@@ -235,8 +240,7 @@ def test_an_outer_expiry_records_that_the_allowance_is_spent(
     async def run_case() -> bool:
         """Run the teardown against a supervisor that never exits."""
         return await terminate_supervised_process(
-            typ.cast("_SupervisedView", process),
-            0.0,
+            typ.cast("_SupervisedView", process), 0.0, clock=time.monotonic
         )
 
     assert not asyncio.run(run_case()), (

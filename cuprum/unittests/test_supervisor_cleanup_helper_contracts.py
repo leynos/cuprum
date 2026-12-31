@@ -312,7 +312,10 @@ def test_descriptor_failures_reach_the_host_without_replacing_the_result(
     from cuprum import _supervisor_runtime as runtime
     from cuprum import _supervisor_startup as startup
     from cuprum import _supervisor_supervision as supervision
-    from cuprum._supervised_cleanup_report import report_supervised_final
+    from cuprum._supervised_cleanup_report import (
+        deliver_supervised_reports,
+        report_supervised_final,
+    )
     from cuprum._supervisor_protocol import _Failure, _Final, decode_record
     from cuprum._supervisor_records import _SpawnRequest
 
@@ -356,7 +359,9 @@ def test_descriptor_failures_reach_the_host_without_replacing_the_result(
         assert status == 0, f"descriptor release displaced success: {status}"
         assert isinstance(record, _Final), f"expected a final record: {record!r}"
         assert record.exit_code == 0, f"command status changed: {record!r}"
-        report_supervised_final(None, command.pid, record, status)
+        deliver_supervised_reports(
+            None, report_supervised_final(command.pid, record, status)
+        )
         diagnostic = caplog.text
     assert f"close_errnos=({errno.EIO}, {errno.EINTR})" in diagnostic, (
         f"both stream and wake errors must reach the host: {diagnostic!r}"

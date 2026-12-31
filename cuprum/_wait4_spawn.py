@@ -103,11 +103,6 @@ class DirectProcessConfig:
     a direct spawn leaves both at their defaults, preserving the zero-grace
     spawn-failure route.
 
-    *startup_timer* belongs to supervised startup. A pipe attachment failure
-    disarms it before settlement so expiry during cleanup cannot replace that
-    earlier error; caller cancellation still propagates through the shield.
-    *observation* carries the run identity used to publish failed raw-supervisor
-    settlement before the attachment error or cancellation reaches the caller.
     """
 
     argv: tuple[str, ...]
@@ -125,10 +120,16 @@ class DirectProcessConfig:
     pass_fds: tuple[int, ...] = ()
     cleanup_control_fd: int | None = None
     failure_grace_s: float = 0.0
+    clock: cabc.Callable[[], float] = time.monotonic
+
+
+@dc.dataclass(slots=True)
+class DirectProcessState:
+    """Per-run startup timer, control reader and cleanup observation."""
+
     startup_timer: asyncio.Timeout | None = None
     observation: _StageObservation | None = None
     cleanup_reader: _AsyncFrameReader | None = None
-    clock: cabc.Callable[[], float] = time.monotonic
 
 
 def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
@@ -149,6 +150,8 @@ def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
 
 async def spawn_wait4_process(
     config: DirectProcessConfig,
+    *,
+    state: DirectProcessState | None = None,
 ) -> asyncio.subprocess.Process:
     """Spawn a direct POSIX child that owns its ``wait4`` resource usage.
 
@@ -171,12 +174,13 @@ async def spawn_wait4_process(
     asyncio.subprocess.Process
         The spawned child, with its pipes attached.
     """
+    runtime = state if state is not None else DirectProcessState()
     loop = asyncio.get_running_loop()
     process = _Wait4Process(_spawn_popen(config), loop, config.pipes)
     try:
-        await _attach_pipes(process, config.startup_timer)
+        await _attach_pipes(process, runtime.startup_timer)
     except BaseException:
-        await _shielded_cleanup(_settle_failed_attachment(process, config))
+        await _shielded_cleanup(_settle_failed_attachment(process, config, runtime))
         raise
     return process
 
@@ -184,6 +188,7 @@ async def spawn_wait4_process(
 async def _settle_failed_attachment(
     process: _Wait4Process,
     config: DirectProcessConfig,
+    runtime: DirectProcessState,
 ) -> None:
     """Settle the failed spawn and release every partially attached pipe."""
     try:
@@ -191,8 +196,8 @@ async def _settle_failed_attachment(
             _request_cleanup(config.cleanup_control_fd)
             await _settle_raw_supervisor(
                 process,
-                observation=config.observation,
-                reader=config.cleanup_reader,
+                observation=runtime.observation,
+                reader=runtime.cleanup_reader,
                 clock=config.clock,
             )
         else:
@@ -284,6 +289,8 @@ async def _settle_spawned_child(
 
 async def spawn_direct_process(
     config: DirectProcessConfig,
+    *,
+    state: DirectProcessState | None = None,
 ) -> asyncio.subprocess.Process:
     """Spawn a direct process using ``wait4`` where it can own the reap.
 
@@ -304,7 +311,7 @@ async def spawn_direct_process(
         can own its reap and by asyncio's own transport otherwise.
     """
     if wait4_resource_measurement_available():
-        return await spawn_wait4_process(config)
+        return await spawn_wait4_process(config, state=state)
     return await asyncio.create_subprocess_exec(
         *config.argv,
         stdin=config.stdin,

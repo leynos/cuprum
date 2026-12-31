@@ -37,15 +37,18 @@ from cuprum._supervisor_reclaim import (
     _reclaim_and_report,
     _ReclaimContext,
 )
+from cuprum._supervisor_record import _SupervisorRecord
 from cuprum._supervisor_spawn_request import (
     _spawn_request_payload,
     _SupervisedSpawnConfig,
 )
-from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
+from cuprum._wait4_spawn import (
+    DirectProcessConfig,
+    DirectProcessState,
+    spawn_direct_process,
+)
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     from cuprum._supervisor_process import _SupervisedProcess
 
 # The supervisor is a fresh interpreter that imports two small stdlib-only
@@ -142,7 +145,6 @@ async def _spawn_attached_supervisor(
     config: _SupervisedSpawnConfig,
     channel: tuple[int, socket.socket, int],
     *,
-    inherited_environment: cabc.Mapping[str, str],
     startup_timer: asyncio.Timeout | None = None,
 ) -> asyncio.subprocess.Process:
     """Write the request and spawn a supervisor attached to the channel.
@@ -165,7 +167,9 @@ async def _spawn_attached_supervisor(
         parent_sock.setblocking(_NON_BLOCKING)
         _write_all(
             descriptor_fd,
-            _spawn_request_payload(config, inherited_environment=inherited_environment),
+            _spawn_request_payload(
+                config, inherited_environment=config.inherited_environment
+            ),
         )
         os.lseek(descriptor_fd, 0, os.SEEK_SET)
         return await spawn_direct_process(
@@ -180,11 +184,13 @@ async def _spawn_attached_supervisor(
                 pass_fds=(descriptor_fd, child_fd),
                 cleanup_control_fd=parent_sock.fileno(),
                 failure_grace_s=_FAILURE_GRACE_S,
+                clock=config.clock,
+            ),
+            state=DirectProcessState(
                 startup_timer=startup_timer,
                 observation=config.observation,
                 cleanup_reader=_AsyncFrameReader(parent_sock),
-                clock=config.clock,
-            )
+            ),
         )
     except BaseException:
         parent_sock.close()
@@ -194,7 +200,6 @@ async def _spawn_attached_supervisor(
 async def _start_supervisor(
     config: _SupervisedSpawnConfig,
     *,
-    inherited_environment: cabc.Mapping[str, str],
     startup_timer: asyncio.Timeout | None = None,
 ) -> tuple[asyncio.subprocess.Process, socket.socket]:
     """Create the supervisor process and its control channel.
@@ -210,7 +215,6 @@ async def _start_supervisor(
         delegate = await _spawn_attached_supervisor(
             config,
             channel,
-            inherited_environment=inherited_environment,
             startup_timer=startup_timer,
         )
     finally:
@@ -221,8 +225,6 @@ async def _start_supervisor(
 
 async def _start_with_deadline(
     config: _SupervisedSpawnConfig,
-    *,
-    inherited_environment: cabc.Mapping[str, str],
 ) -> tuple[asyncio.subprocess.Process, socket.socket]:
     """Start a supervisor within the remaining run budget.
 
@@ -250,7 +252,6 @@ async def _start_with_deadline(
                 await asyncio.sleep(0)
             return await _start_supervisor(
                 config,
-                inherited_environment=inherited_environment,
                 startup_timer=startup_timer,
             )
     except TimeoutError as error:
@@ -302,6 +303,7 @@ async def _reclaim_unstarted_supervisor(failed: _FailedStartup) -> None:
             _reclaim_and_report(
                 failed.delegate,
                 failed.parent_sock,
+                clock=failed.config.clock,
                 context=_ReclaimContext(
                     observation=failed.config.observation,
                     reader=failed.reader,
@@ -339,12 +341,7 @@ async def spawn_supervised_process(
     """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
     from cuprum._supervisor_process import _SupervisedProcess
 
-    # Snapshot inherited values before the first suspension. An explicit
-    # environment already supplies the complete command input.
-    inherited = dict(os.environ) if config.env is None else {}
-    delegate, parent_sock = await _start_with_deadline(
-        config, inherited_environment=inherited
-    )
+    delegate, parent_sock = await _start_with_deadline(config)
     reader = _AsyncFrameReader(parent_sock)
     completed = False
     failed = _FailedStartup(delegate, parent_sock, reader, config)
@@ -366,8 +363,7 @@ async def spawn_supervised_process(
         process = _SupervisedProcess(
             delegate,
             parent_sock,
-            reader,
-            outcome.pid,
+            _SupervisorRecord(pid=outcome.pid, reader=reader, clock=config.clock),
         )
         process.configure(observation=config.observation, grace=config.grace)
         return process

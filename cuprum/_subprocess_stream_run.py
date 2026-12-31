@@ -233,7 +233,9 @@ async def _settle_cleanup_and_collect_with_timeout_reconciliation(
     try:
         # Settlement and reconciliation share one cancellation-safe scope: a
         # cancellation during settlement must still reconcile every task.
-        await settle_supervised_cleanup(ctx.process)
+        await settle_supervised_cleanup(
+            ctx.process, clock=execution.observation.monotonic_clock
+        )
         supervised = supervised_view(ctx.process)
         unproven = supervised is not None and supervised.cleanup_incomplete
         stdout_drain, stderr_drain = await _await_consumers_bounded(

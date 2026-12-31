@@ -149,11 +149,57 @@ def _log_args(report: SupervisedCleanupReport) -> tuple[object, ...]:
             return (report.pid,)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class SupervisedCleanupReports:
+    """Cleanup outcomes and descriptor warnings ready for explicit delivery."""
+
+    outcomes: tuple[SupervisedCleanupReport, ...] = ()
+    descriptor_warning: tuple[int | None, tuple[int, ...]] | None = None
+
+
 def report_supervised_cleanup(
-    observation: _StageObservation | None,
     report: SupervisedCleanupReport,
+) -> SupervisedCleanupReports:
+    """Describe one cleanup outcome without publishing or logging it.
+
+    Returns
+    -------
+    SupervisedCleanupReports
+        The outcome awaiting delivery.
+    """
+    return SupervisedCleanupReports((report,))
+
+
+def report_supervised_final(
+    command_pid: int | None,
+    final: _Final | None,
+    supervisor_status: int | None,
+) -> SupervisedCleanupReports:
+    """Describe final cleanup outcomes without publishing or logging them.
+
+    Returns
+    -------
+    SupervisedCleanupReports
+        Missing or incomplete cleanup and any descriptor-close warning.
+    """
+    if final is None:
+        return report_supervised_cleanup(
+            SupervisedCleanupReport.record_missing(
+                command_pid,
+                supervisor_status=supervisor_status,
+            )
+        )
+    outcomes = ()
+    if _has_cleanup_diagnostics(final):
+        outcomes = (SupervisedCleanupReport.cleanup_incomplete(command_pid, final),)
+    warning = (command_pid, final.close_errnos) if final.close_errnos else None
+    return SupervisedCleanupReports(outcomes, warning)
+
+
+def _publish_cleanup(
+    observation: _StageObservation | None, report: SupervisedCleanupReport
 ) -> None:
-    """Publish the cleanup outcome before a warning handler can interrupt it."""
+    """Publish one outcome through the existing teardown event adapter."""
     publish_group_outcome(
         observation,
         GroupOutcomeEvent(
@@ -164,51 +210,58 @@ def report_supervised_cleanup(
             settle_s=report.settle_s,
         ),
     )
-    _LOGGER.warning(_MESSAGES[report.outcome], *_log_args(report))
 
 
-def report_supervised_final(
-    observation: _StageObservation | None,
-    command_pid: int | None,
-    final: _Final | None,
-    supervisor_status: int | None,
-) -> None:
-    """Report a supervised run's final cleanup outcome, if it has one.
-
-    *command_pid* is the command's own identifier, or ``None`` when the
-    supervisor never reported a started command. A missing final record is
-    reported either way, because an absent record leaves cleanup unproven
-    whether or not the command was ever named.
-    """
-    if final is None:
-        report_supervised_cleanup(
-            observation,
-            SupervisedCleanupReport.record_missing(
-                command_pid,
-                supervisor_status=supervisor_status,
-            ),
-        )
-        return
-    if final.close_errnos:
+def _warn_cleanup(reports: SupervisedCleanupReports) -> None:
+    """Render descriptor and cleanup warnings through the teardown logger."""
+    if reports.descriptor_warning is not None:
         _emit_record(
             _LOGGER,
             logging.WARNING,
             (
                 "cuprum.supervised_descriptor_close_failed pid=%s close_errnos=%s",
-                (command_pid, final.close_errnos),
+                reports.descriptor_warning,
             ),
             extra={},
         )
-    if not _has_cleanup_diagnostics(final):
-        return
-    report_supervised_cleanup(
-        observation,
-        SupervisedCleanupReport.cleanup_incomplete(command_pid, final),
-    )
+    for report in reports.outcomes:
+        _LOGGER.warning(_MESSAGES[report.outcome], *_log_args(report))
+
+
+def deliver_supervised_reports(
+    observation: _StageObservation | None,
+    reports: SupervisedCleanupReports,
+    *,
+    publish: cabc.Callable[[_StageObservation | None, SupervisedCleanupReport], None]
+    | None = _publish_cleanup,
+    warn: cabc.Callable[[SupervisedCleanupReports], None] | None = _warn_cleanup,
+) -> None:
+    """Deliver reporting values through independently selectable adapters.
+
+    Events precede warnings so a broken warning handler cannot hide the event.
+
+    Parameters
+    ----------
+    observation : _StageObservation or None
+        The run to correlate with the event.
+    reports : SupervisedCleanupReports
+        Pure reporting values prepared by cleanup classification.
+    publish : callable or None
+        Event adapter; None disables event publication.
+    warn : callable or None
+        Warning adapter; None disables warning rendering.
+    """
+    if publish is not None:
+        for report in reports.outcomes:
+            publish(observation, report)
+    if warn is not None:
+        warn(reports)
 
 
 __all__ = [
     "SupervisedCleanupReport",
+    "SupervisedCleanupReports",
+    "deliver_supervised_reports",
     "report_supervised_cleanup",
     "report_supervised_final",
 ]

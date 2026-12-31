@@ -12,6 +12,7 @@ import pytest
 
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
+    deliver_supervised_reports,
     report_supervised_cleanup,
     report_supervised_final,
 )
@@ -141,7 +142,7 @@ def test_an_incomplete_cleanup_is_reported(
     )
 
     with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
-        report_supervised_final(None, 4_000_004, final, 0)
+        deliver_supervised_reports(None, report_supervised_final(4_000_004, final, 0))
 
     assert "cuprum._group_teardown" in {record.name for record in caplog.records}, (
         "the incomplete-cleanup record must use the documented teardown logger; "
@@ -177,7 +178,9 @@ def test_a_clean_final_record_produces_no_incomplete_report(
     observation = typ.cast("_StageObservation", recorder)
 
     with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
-        report_supervised_final(observation, 4_000_004, final, 0)
+        deliver_supervised_reports(
+            observation, report_supervised_final(4_000_004, final, 0)
+        )
 
     assert not caplog.records, (
         f"a clean cleanup must not log an incomplete record; got {caplog.messages!r}"
@@ -192,7 +195,9 @@ def test_a_missing_final_record_is_reported(
 ) -> None:
     """A supervisor that sends no final record is distinguished from a clean run."""
     with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
-        report_supervised_final(None, 4_000_005, None, -signal.SIGKILL)
+        deliver_supervised_reports(
+            None, report_supervised_final(4_000_005, None, -signal.SIGKILL)
+        )
 
     assert "cuprum.supervised_record_missing" in caplog.text, (
         f"the missing record must be reported; got {caplog.messages!r}"
@@ -228,9 +233,11 @@ def test_cleanup_event_survives_a_raising_warning_handler() -> None:
         mock.patch.object(logger, "warning", side_effect=RuntimeError("handler")),
         pytest.raises(RuntimeError, match="handler"),
     ):
-        report_supervised_cleanup(
+        deliver_supervised_reports(
             typ.cast("_StageObservation", recorder),
-            SupervisedCleanupReport.reclaim_failed(4_000_009),
+            report_supervised_cleanup(
+                SupervisedCleanupReport.reclaim_failed(4_000_009)
+            ),
         )
     events = [(phase, event.group_outcome) for phase, event in recorder.events]
     assert events == [
@@ -253,15 +260,21 @@ def test_supervised_cleanup_outcomes_are_published_as_events() -> None:
     recorder = _RecordingObservation()
     observation = typ.cast("_StageObservation", recorder)
 
-    report_supervised_final(observation, 4_000_006, final, 0)
-    report_supervised_final(observation, 4_000_007, None, -signal.SIGKILL)
-    report_supervised_cleanup(
-        observation,
-        SupervisedCleanupReport.allowance_expired(4_000_008, allowance_s=2.0),
+    deliver_supervised_reports(
+        observation, report_supervised_final(4_000_006, final, 0)
     )
-    report_supervised_cleanup(
+    deliver_supervised_reports(
+        observation, report_supervised_final(4_000_007, None, -signal.SIGKILL)
+    )
+    deliver_supervised_reports(
         observation,
-        SupervisedCleanupReport.reclaim_failed(4_000_009),
+        report_supervised_cleanup(
+            SupervisedCleanupReport.allowance_expired(4_000_008, allowance_s=2.0)
+        ),
+    )
+    deliver_supervised_reports(
+        observation,
+        report_supervised_cleanup(SupervisedCleanupReport.reclaim_failed(4_000_009)),
     )
 
     outcomes = [details.group_outcome for _, details in recorder.events]

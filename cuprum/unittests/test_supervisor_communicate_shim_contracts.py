@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import typing as typ
+
+from cuprum._supervisor_record import _SupervisorRecord
 
 if typ.TYPE_CHECKING:
     import socket
@@ -33,8 +36,11 @@ def test_communicate_settles_the_status_without_a_transport(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", _FinalReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _FinalReader()),
+            clock=time.monotonic,
+        ),
     )
 
     stdout, stderr = asyncio.run(process.communicate())
@@ -56,8 +62,11 @@ def test_communicate_closes_stdin_without_input(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
         parent,
-        typ.cast("_AsyncFrameReader", _FinalReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _FinalReader()),
+            clock=time.monotonic,
+        ),
     )
 
     asyncio.run(process.communicate())
@@ -74,8 +83,11 @@ def test_communicate_forwards_non_empty_input(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
         parent,
-        typ.cast("_AsyncFrameReader", _FinalReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _FinalReader()),
+            clock=time.monotonic,
+        ),
     )
 
     stdout, stderr = asyncio.run(process.communicate(b"payload"))
@@ -102,8 +114,11 @@ def test_communicate_settles_when_stdin_closes_early(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
         parent,
-        typ.cast("_AsyncFrameReader", _FinalReader()),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", _FinalReader()),
+            clock=time.monotonic,
+        ),
     )
 
     with caplog.at_level(

@@ -21,6 +21,7 @@ import typing as typ
 
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
+    deliver_supervised_reports,
     report_supervised_cleanup,
     report_supervised_final,
 )
@@ -130,9 +131,11 @@ def report_reclaim(result: _ReclaimResult) -> None:
     if result.status is not None:
         _report_reclaim(result.facts, result.records, result.status)
         return
-    report_supervised_cleanup(
+    deliver_supervised_reports(
         result.facts.observation,
-        SupervisedCleanupReport.reclaim_failed(result.supervisor_pid),
+        report_supervised_cleanup(
+            SupervisedCleanupReport.reclaim_failed(result.supervisor_pid)
+        ),
     )
 
 
@@ -141,6 +144,7 @@ async def _reclaim_and_report(
     control: socket.socket,
     *,
     context: _ReclaimContext,
+    clock: cabc.Callable[[], float],
 ) -> None:
     """Reclaim *delegate* and report the outcome as one shielded operation.
 
@@ -148,10 +152,9 @@ async def _reclaim_and_report(
     reclaim runs cannot skip it: the cleanup result exists either way, and the
     cancellation is re-raised once the report has been published.
     """
-    result = await _reclaim_supervisor(
-        delegate, control, context=context, clock=asyncio.get_running_loop().time
-    )
-    report_reclaim(result)
+    result = await _reclaim_supervisor(delegate, control, context=context, clock=clock)
+    with contextlib.suppress(Exception, asyncio.CancelledError):
+        report_reclaim(result)
 
 
 def _report_reclaim(
@@ -180,11 +183,9 @@ def _report_reclaim(
         return
     if _is_confirmed_pre_command_failure(facts, records):
         return
-    report_supervised_final(
+    deliver_supervised_reports(
         facts.observation,
-        records.command_pid,
-        records.final,
-        status,
+        report_supervised_final(records.command_pid, records.final, status),
     )
 
 

@@ -66,25 +66,20 @@ def test_await_process_exit_keeps_a_plain_process_on_its_own_wait() -> None:
     assert process.waited, "the plain process must use its own waiter"
 
 
-def test_settle_run_watchdogs_does_not_settle_a_plain_process(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A plain process is refused by the supervised narrowing before settlement.
+def test_settle_run_watchdogs_does_not_settle_a_plain_process() -> None:
+    """A plain process needs neither a cleanup clock reading nor a cleanup task."""
+    process = types.SimpleNamespace(pid=4_242, returncode=0)
 
-    ``_settle_run_watchdogs`` may call ``settle_cleanup`` on every policy's
-    exit path, so the case proves the supervised settlement itself is never
-    reached for a process without the supervised view.
-    """
-
-    async def forbidden(_process: object) -> None:
-        """Fail if a plain process is routed into supervised settlement."""
-        await asyncio.sleep(0)
+    def forbidden_clock() -> float:
+        """Fail if settlement attempts to start a cleanup window."""
         message = "a plain process must not enter supervised settlement"
         raise AssertionError(message)
 
-    monkeypatch.setattr(_supervisor_teardown, "_settle_cleanup", forbidden)
-    process = types.SimpleNamespace(pid=4_242, returncode=0)
-    execution = typ.cast("_SubprocessExecution", types.SimpleNamespace(idle=None))
+    observation = types.SimpleNamespace(monotonic_clock=forbidden_clock)
+    execution = typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(idle=None, observation=observation),
+    )
 
     async def run_case() -> None:
         """Run the watchdog settlement against a plain process."""

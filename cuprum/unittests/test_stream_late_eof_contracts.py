@@ -14,11 +14,10 @@ import types
 import typing as typ
 
 if typ.TYPE_CHECKING:
-    import pytest
-
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair
 
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._line_callbacks import _LineActivity
 from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S, _io_finished_late
 from cuprum._stream_writer_completion import _WriterCompletion
@@ -37,9 +36,7 @@ from cuprum.unittests._supervisor_review_support import _posix_only
 
 pytestmark = _posix_only
 
-_EOF_WINDOW_S = 0.05
 _LATE_EOF_CALLBACK_AT = 4.5
-_LATE_EOF_PIPE_RELEASED_AT = 4.6
 _ADVANCE_DEADLINE_S = 5.0
 _MAX_ADVANCE_STEPS = 1000
 
@@ -155,9 +152,7 @@ async def _drain_to_a_late_eof() -> _LateEofRun:
         await asyncio.gather(drain, return_exceptions=True)
 
 
-def test_late_eof_after_in_budget_work_reports_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_late_eof_after_in_budget_work_reports_success() -> None:
     """A pipe held past the EOF window preserves in-budget work.
 
     A survivor can hold the pipe open past the drain's short EOF window while
@@ -166,16 +161,13 @@ def test_late_eof_after_in_budget_work_reports_success(
     judge the *work*, not the EOF instant: judging work against the pipe window
     would turn a run whose callback finished in budget into a reported timeout.
 
-    The clock is controlled and the EOF window is shortened so an empty round
-    reaches the expiry check without waiting out the full window in real time.
+    Advance the command clock while the actual EOF wait remains bounded.
     """
-    import cuprum._subprocess_stream_deadline as deadline_mod
     from cuprum._stream_capture_finalize import (
         _finalize_captures_and_raise_if_io_finished_late,
         _LateIoFinalization,
     )
 
-    monkeypatch.setattr(deadline_mod, "_INCOMPLETE_CLEANUP_DRAIN_S", _EOF_WINDOW_S)
     run = asyncio.run(_drain_to_a_late_eof())
     execution = _worked_execution(run.started, run.completed)
 
@@ -188,7 +180,7 @@ def test_late_eof_after_in_budget_work_reports_success(
     )
     # Non-vacuity: the pipe really outlived the renewed EOF window, and the
     # work really was inside the work window.
-    assert run.eof_at - run.completed > _EOF_WINDOW_S, (
+    assert run.eof_at - run.completed > _INCOMPLETE_CLEANUP_DRAIN_S, (
         "the pipe must outlive the EOF window renewed from the callback; got "
         f"{run.eof_at - run.completed!r}s"
     )

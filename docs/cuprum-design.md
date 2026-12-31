@@ -3191,8 +3191,10 @@ the signal. Killing a child makes its children the supervisor's, so a worker
 that started its own session is reached one level after the parent that
 orphaned it. Process groups are never signalled, which is why the group-name
 reuse window ADR-021 records does not apply. Termination of the command itself,
-on timeout or cancellation, is a request on the supervisor's control channel;
-only a supervisor that exhausts its allowance is signalled directly.
+on timeout or cancellation, is a request on the supervisor's control channel.
+If that request cannot be written, the supervisor receives the same signal
+directly: `SIGTERM` for a graceful request, `SIGKILL` for a forced one. A
+supervisor that exhausts its allowance is also signalled directly.
 
 An ordinary command exit starts the same cleanup, so a managed run under this
 policy makes bounded attempts to stop and reap its descendants before

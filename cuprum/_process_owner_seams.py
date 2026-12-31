@@ -22,14 +22,18 @@ if typ.TYPE_CHECKING:
 
 @typ.runtime_checkable
 class _ExitWaiter(typ.Protocol):
-    """A process that publishes its exit through the handle's own waiter."""
+    """A process that provides a read-only command exit wait."""
 
     async def wait_for_exit(self) -> int:
-        """Await exit and publish the status on the handle before returning it.
+        """Await and return the exit status without publishing handle state."""
 
-        A supervised handle also publishes the command's resource usage.
-        The caller requests supervisor cleanup separately.
-        """
+
+@typ.runtime_checkable
+class _ExitPublisher(typ.Protocol):
+    """A process whose owner explicitly publishes command exit facts."""
+
+    async def _read_and_publish_exit(self) -> int:
+        """Read and publish the command exit report without starting cleanup."""
 
 
 @typ.runtime_checkable
@@ -50,6 +54,7 @@ class _OutputTransportOwner(typ.Protocol):
 
 
 __all__ = [
+    "_ExitPublisher",
     "_ExitWaiter",
     "_OutputTransportOwner",
     "_ResourceUsageOwner",

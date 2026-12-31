@@ -107,7 +107,7 @@ def test_the_supervisor_spawn_phase_uses_the_run_budget(
     )
 
     with pytest.raises(TimeoutExpired):
-        asyncio.run(_start_with_deadline(config, inherited_environment={}))
+        asyncio.run(_start_with_deadline(config))
 
 
 def test_the_handshake_cap_is_not_a_run_timeout(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+import time
 import typing as typ
 
 import pytest
@@ -79,8 +80,7 @@ def test_an_allowance_expiry_is_reported(
     async def run_case() -> bool:
         """Run the teardown against a process that never settles."""
         return await terminate_supervised_process(
-            typ.cast("_SupervisedView", process),
-            0.0,
+            typ.cast("_SupervisedView", process), 0.0, clock=time.monotonic
         )
 
     monkeypatch.setattr(_supervisor_teardown, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)

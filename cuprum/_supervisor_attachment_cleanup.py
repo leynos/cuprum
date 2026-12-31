@@ -7,10 +7,7 @@ import contextlib
 import dataclasses as dc
 import typing as typ
 
-from cuprum._supervised_cleanup_report import (
-    SupervisedCleanupReport,
-    report_supervised_cleanup,
-)
+from cuprum import _supervised_cleanup_report as reporting
 from cuprum._supervisor_reclaim import (
     _ReclaimContext,
     _ReclaimedRecords,
@@ -61,12 +58,14 @@ async def settle_attachment_supervisor(
     if allowance_expired:
         _report_settlement(
             context,
-            SupervisedCleanupReport.allowance_expired(
+            reporting.SupervisedCleanupReport.allowance_expired(
                 process.pid, allowance_s=context.allowance_s
             ),
         )
     if status is None:
-        _report_settlement(context, SupervisedCleanupReport.reclaim_failed(process.pid))
+        _report_settlement(
+            context, reporting.SupervisedCleanupReport.reclaim_failed(process.pid)
+        )
     elif context.reader is not None:
         records = _ReclaimedRecords()
         with contextlib.suppress(Exception):
@@ -92,8 +91,10 @@ async def settle_attachment_supervisor(
 
 def _report_settlement(
     context: _AttachmentSettlement,
-    report: SupervisedCleanupReport,
+    report: reporting.SupervisedCleanupReport,
 ) -> None:
     """Keep one warning failure from replacing primary failure or later reports."""
     with contextlib.suppress(Exception, asyncio.CancelledError):
-        report_supervised_cleanup(context.observation, report)
+        reporting.deliver_supervised_reports(
+            context.observation, reporting.report_supervised_cleanup(report)
+        )

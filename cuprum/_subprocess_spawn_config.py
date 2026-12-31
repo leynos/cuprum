@@ -10,6 +10,7 @@ owned target cannot be interpreted differently on the two routes.
 
 from __future__ import annotations
 
+import os
 import typing as typ
 
 from cuprum._context_policy import _merge_env
@@ -99,6 +100,11 @@ def direct_spawn_config(
     )
 
 
+def _inherited_environment() -> dict[str, str]:
+    """Snapshot the host environment at the supervised-spawn edge."""
+    return dict(os.environ)
+
+
 def supervised_spawn_config(
     execution: _SubprocessExecution,
     opened: cabc.Mapping[str, int],
@@ -136,6 +142,7 @@ def supervised_spawn_config(
     return _SupervisedSpawnConfig(
         **fields,
         grace=execution.ctx.cancel_grace,
+        inherited_environment=_inherited_environment() if fields["env"] is None else {},
         deadline=deadline,
         clock=execution.observation.monotonic_clock,
         configured_timeout=execution.timeout,

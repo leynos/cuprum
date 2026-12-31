@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import dataclasses as dc
 import json
-import time
 import typing as typ
 
 from cuprum._supervisor_protocol import _MAX_SPAWN_REQUEST_BYTES, _PROTOCOL_VERSION
@@ -33,8 +32,9 @@ class _SupervisedSpawnConfig:
     env: cabc.Mapping[str, str] | None
     cwd: str | None
     grace: float
+    inherited_environment: cabc.Mapping[str, str]
+    clock: cabc.Callable[[], float]
     deadline: float | None = None
-    clock: cabc.Callable[[], float] = time.monotonic
     configured_timeout: float | None = None
     observation: _StageObservation | None = None
 

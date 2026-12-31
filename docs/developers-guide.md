@@ -3252,17 +3252,25 @@ cannot leak into the command. If wake-up pipe or signal handler installation
 fails before command creation, the host logs `cuprum.supervisor_unavailable`
 with `stage=signals` and the error number when available.
 
-Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
-through the `cuprum._group_teardown` logger and delegates event publication to
-`_group_teardown.py`; the emitting module and the logger name differ, but the
-event is published before logging so a raising handler cannot prevent it. The
-supervised outcomes are `supervised_cleanup_incomplete`,
-`supervised_record_missing`, `supervised_allowance_expired`, and
-`supervised_reclaim_failed`; the metrics adapter counts them in
-`cuprum_group_teardowns_total{outcome=…}`, and the incomplete outcome carries
-the measured cleanup duration. `report_supervised_final` builds the outcome
-from the final record, and `_SupervisedProcess.attach_observation` supplies the
-execution the event correlates with.
+In `_subprocess_spawn_config.py`, `_inherited_environment` snapshots the host
+environment for an inheriting command. The request receives the mapping through
+`_SupervisedSpawnConfig.inherited_environment`. An explicit environment
+bypasses that read. Keep frozen `DirectProcessConfig` separate from per-run
+`DirectProcessState` holding the startup timer, cleanup reader and observation.
+
+In `_supervised_cleanup_report.py`, `report_supervised_cleanup` and
+`report_supervised_final` classify outcomes into `SupervisedCleanupReports`
+without side effects. `deliver_supervised_reports` selects the adapters. Pass
+`None` for either `publish` or `warn` to omit that effect. By default, events
+go to `_group_teardown.py` before warnings reach the `cuprum._group_teardown`
+logger. During startup recovery, a failing warning handler must preserve the
+startup exception or cancellation. The supervised outcomes are
+`supervised_cleanup_incomplete`, `supervised_record_missing`,
+`supervised_allowance_expired`, and `supervised_reclaim_failed`; the metrics
+adapter counts them in `cuprum_group_teardowns_total{outcome=…}`, and the
+incomplete outcome carries the measured cleanup duration.
+`report_supervised_final` builds the outcome from the final record, and
+`_SupervisedProcess.configure` supplies the execution the event correlates with.
 
 `_teardown_policy.py` owns the two ownership inputs a teardown reads: the
 per-spawn `_OwnershipFacts` record (whether the run owns its group and whether
@@ -3323,10 +3331,10 @@ rather than a group signal. Both take a `_SupervisedView`, a runtime-checkable
 protocol, so `supervised_view` is the single explicit test that narrows a
 process to one; no production call site casts a process it has not checked.
 `_SupervisedProcess` exposes `cleanup_task`, `cleanup_allowance`,
-`allowance_expired`, `cleanup_incomplete`, `attach_observation`, and
-`mark_cleanup`; the drain reads those, so a run's result is not published until
-its cleanup has been settled or abandoned. The wrapper takes its clock from the
-observation it is attached to, so tests can inject time instead of waiting on
+`allowance_expired`, `cleanup_incomplete`, `configure`, and `mark_cleanup`; the
+drain reads those, so a run's result is not published until its cleanup has
+been settled or abandoned. The wrapper takes its clock from the observation it
+is attached to, so tests can inject time instead of waiting on
 `time.monotonic`. The wrapper is the process handle; `_supervisor_record.py`
 owns what the supervisor's records mean — the command's status and usage, the
 cleanup bookkeeping, and the interpretation of the final record — and
@@ -3381,9 +3389,11 @@ implements `_close_and_unlink_spill` to close and unlink spill files.
 status, resource usage and cleanup state. Its `read_exit_report()` returns an
 immutable `_ExitReport` without publishing status or starting cleanup.
 `publish_exit_report()` records the observation before cleanup may consume
-another frame. The process handle shares one `read_and_publish_exit()` task
-across waiters. It exposes the same operation as `wait_for_exit` for the
-generic wait adapter.
+another frame. Waiters share a shielded task that only reads the report.
+`_ExitWaiter.wait_for_exit()` validates and returns the status while leaving
+the handle's return code, usage and cleanup state unchanged. The generic wait
+adapter selects `_ExitPublisher._read_and_publish_exit()` when available. The
+handle's `wait()` publishes those facts and then settles cleanup.
 
 The process handle also owns a separate `_CleanupSettlement` in
 `_supervisor_record.py`. Only this unit schedules the shared settlement task.
@@ -3394,7 +3404,8 @@ raises. When translating a stream timeout, pass the recorded exit time to
 `_handle_stream_timeout` via `_timeout_timestamp`. Supply the run's monotonic
 clock explicitly. Only a missing exit time causes a read. A supplied
 observation with a missing or non-callable clock raises `TypeError`. A
-supervisor configured without an observation uses its own monotonic clock.
+supervisor without an observation retains the clock supplied to the record
+constructor. Pass the clock into teardown and startup reclaim explicitly.
 
 During supervisor startup, translate only expiry of the run's deadline into
 `TimeoutExpired`. A `TimeoutError` raised by the startup operation itself
@@ -3450,6 +3461,30 @@ describes supervisor failures.
 tests build a synthetic `/proc`. `_SupervisedSpawnConfig.clock` injects the
 spawn deadline clock, and `_SupervisedSpawnConfig.deadline` carries what the
 run budget leaves for the handshake.
+
+Use the following fault injection points in lifecycle tests. Keep each
+replacement scoped to the test and exercise the real caller.
+
+- Observe a pending stdin writer through `_write_stdin_stream` by recording
+  its task and delegating the write. Observe the post-exit wait through
+  `asyncio.wait` on that task. For reader abandonment, use the production
+  settle interval and inspect structured warnings and teardown events.
+- For real commands whose descendants must keep pipes open after a lost
+  final record, `_SupervisedProcess._read_final` marks the point after command
+  exit and before cleanup completes. Killing the supervisor there avoids racing
+  command startup. Check the caller's result and reap survivors.
+- Where real waits use loop time alongside a controlled command clock,
+  scope changes to the consuming module's drain, reclaim or forced-exit
+  allowance. Establish that the writer, callback or reader is still pending
+  before measuring expiry. Use the observer ceiling to force saturation.
+- Inject descriptor, process creation and attachment failures at the
+  resource acquisition in the owning module. Verify descriptor closure, child
+  reaping and propagation of the original failure. Inject signal and settlement
+  errors at the respective send and wait boundaries to exercise fallback and
+  cancellation order.
+- Use the reporting adapters to observe delivery independently. Install a
+  raising logging handler when the contract covers actual logger failure.
+  `test_supervisor_reporting_delivery.py` covers both paths.
 
 The deterministic contracts live in `test_supervisor_cleanup_contracts.py`,
 `test_supervisor_cleanup_rounds.py`, `test_supervisor_cleanup_scan.py`,
@@ -12065,12 +12100,12 @@ cleanup rather than disappearing. The bounded close is what makes the run
 terminate on its deadline under both policies; the shield only shortens the
 path to that termination under `OWN_GROUP`.
 
-When the run deadline expires, `_settle_group_and_reconcile_consumers` settles
-the group — precisely what releases the pipes the descendant held — before
-`_handle_stream_timeout` raises the internal `_SubprocessTimeoutError`, which
-`_subprocess_execution.py` converts into the public `TimeoutExpired` just as it
-does for a deadline expiring during the exit wait. One failure contract covers
-both halves, and no expiry path leaves the group unsettled.
+Every expiry path attempts the applicable cleanup before propagating the
+timeout. After exit, `_settle_group_and_reconcile_consumers` attempts to
+release inherited pipes before `_handle_stream_timeout` raises the internal
+`_SubprocessTimeoutError`. The caller receives `TimeoutExpired` even if a group
+member survives the capped wait or supervised cleanup exhausts its allowance.
+Inspect the teardown outcome to distinguish those cases.
 
 The three post-exit awaits — stopping the idle monitor, awaiting the stdin
 writer, and the gather — sit inside **one** boundary, and the cleanup that

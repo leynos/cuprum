@@ -7,9 +7,12 @@ control protocol cannot carry, and closes whichever output transports exist.
 from __future__ import annotations
 
 import signal
+import time
 import typing as typ
 
 import pytest
+
+from cuprum._supervisor_record import _SupervisorRecord
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -38,8 +41,11 @@ def test_terminate_sends_the_graceful_request(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", None),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", None),
+            clock=time.monotonic,
+        ),
     )
 
     process.terminate()
@@ -60,8 +66,11 @@ def test_a_supervised_signal_other_than_term_or_kill_is_refused(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
         parent,
-        typ.cast("_AsyncFrameReader", None),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", None),
+            clock=time.monotonic,
+        ),
     )
 
     with pytest.raises(ValueError, match="can deliver only"):
@@ -80,8 +89,11 @@ def test_close_output_transports_handles_an_absent_stream(
     process = _SupervisedProcess(
         typ.cast("asyncio.subprocess.Process", delegate),
         parent,
-        typ.cast("_AsyncFrameReader", None),
-        _COMMAND_PID,
+        _SupervisorRecord(
+            pid=_COMMAND_PID,
+            reader=typ.cast("_AsyncFrameReader", None),
+            clock=time.monotonic,
+        ),
     )
 
     process.close_output_transports()

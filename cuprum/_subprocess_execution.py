@@ -127,7 +127,7 @@ async def _settle_run_watchdogs(
     await _stop_idle_monitor(execution.idle)
     # A process that is not a supervised wrapper owes no settlement, so the
     # explicit narrowing inside `settle_cleanup` is the only check needed.
-    await settle_cleanup(process)
+    await settle_cleanup(process, clock=execution.observation.monotonic_clock)
 
 
 type _StreamedRun = tuple[

@@ -79,9 +79,7 @@ def _patch_supervisor_start(
 ) -> None:
     """Make the production spawn path use *parent* and a reaped supervisor."""
 
-    async def start(
-        _config: object, *, inherited_environment: object
-    ) -> tuple[object, socket.socket]:
+    async def start(_config: object) -> tuple[object, socket.socket]:
         """Return a delegate whose supervisor has already been reaped."""
         await asyncio.sleep(0)
         parent.settimeout(0.0)

@@ -77,6 +77,7 @@ on:
       - 'cuprum/unittests/test_supervisor_spawn_contracts.py'
       - 'cuprum/unittests/test_supervisor_descriptor_contracts.py'
       - 'cuprum/unittests/test_supervisor_process_contracts.py'
+      - 'cuprum/unittests/test_supervisor_reporting_delivery.py'
       - 'cuprum/unittests/test_supervisor_pipe_settlement.py'
       - 'cuprum/unittests/test_supervisor_spawn_semantics.py'
       - 'cuprum/unittests/test_supervised_tree_capability.py'

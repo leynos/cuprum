@@ -229,7 +229,9 @@ async def _terminate_supervised(
         # The policy says supervised but the process carries no cleanup record:
         # an inconsistent bundle, reported as an undelivered stop.
         return _NO_STOP
-    settled = await terminate_supervised_process(supervised, policy.grace_period)
+    settled = await terminate_supervised_process(
+        supervised, policy.grace_period, clock=asyncio.get_running_loop().time
+    )
     # The supervisor reports whether its own cleanup compelled a descendant
     # with SIGKILL; the host-side `settled` says only whether the supervisor
     # itself stayed within the allowance. A command that ignored SIGTERM can

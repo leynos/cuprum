@@ -28,7 +28,7 @@ import asyncio
 import os
 from asyncio import sleep
 
-from cuprum._process_owner_seams import _ExitWaiter
+from cuprum._process_owner_seams import _ExitPublisher, _ExitWaiter
 
 _PROCESS_EXIT_INITIAL_POLL_INTERVAL = 0.01
 _PROCESS_EXIT_MAX_POLL_INTERVAL = 1.0
@@ -157,9 +157,12 @@ def _await_child_waitable(pid: int) -> bool:
 
 
 async def _await_process_exit(process: asyncio.subprocess.Process) -> int:
-    """Return an exit code from either the waiter or its published value."""
-    if isinstance(process, _ExitWaiter):
-        return await process.wait_for_exit()
+    """Publish an owning handle's exit report or await a generic process status."""
+    match process:
+        case _ExitPublisher():
+            return await process._read_and_publish_exit()
+        case _ExitWaiter():
+            return await process.wait_for_exit()
     if process.returncode is not None:
         return process.returncode
 

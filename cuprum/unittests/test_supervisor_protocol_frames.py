@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import struct
+import time
 from types import MappingProxyType
 
 import pytest
@@ -38,6 +39,8 @@ def _config() -> _SupervisedSpawnConfig:
         env={"CUPRUM_PROBE": "yes"},
         cwd="/cuprum/probe",
         grace=0.25,
+        clock=time.monotonic,
+        inherited_environment={},
     )
 
 
@@ -134,6 +137,8 @@ def test_the_spawn_request_preserves_an_inherited_environment(
         env=None,
         cwd=None,
         grace=0.0,
+        clock=time.monotonic,
+        inherited_environment={},
     )
 
     request = decode_spawn_request(

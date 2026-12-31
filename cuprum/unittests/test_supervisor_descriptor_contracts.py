@@ -11,6 +11,7 @@ import contextlib
 import errno
 import os
 import socket
+import time
 
 import pytest
 
@@ -66,6 +67,8 @@ def test_relocation_failure_releases_acquired_descriptors(
         env=None,
         cwd=None,
         grace=0.1,
+        clock=time.monotonic,
+        inherited_environment={},
     )
     # Create the loop before recording socketpairs. asyncio's selector loop
     # makes its own wake-up pair when the loop runs, and recording that pair
@@ -84,7 +87,7 @@ def test_relocation_failure_releases_acquired_descriptors(
     )
     try:
         with pytest.raises(OSError, match="too many open files"):
-            loop.run_until_complete(_start_supervisor(config, inherited_environment={}))
+            loop.run_until_complete(_start_supervisor(config))
     finally:
         loop.close()
 

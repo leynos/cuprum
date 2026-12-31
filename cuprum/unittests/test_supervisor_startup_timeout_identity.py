@@ -48,7 +48,7 @@ def test_startup_timeout_errors_keep_their_identity(
         clock=lambda: 100.0,
     )
     with pytest.raises(TimeoutError, match="startup failure") as caught:
-        asyncio.run(_start_with_deadline(config, inherited_environment={}))
+        asyncio.run(_start_with_deadline(config))
     assert caught.value is error, "startup must propagate the original exception object"
 
 
@@ -79,7 +79,7 @@ def test_startup_budget_expiry_keeps_its_timeout_and_cleans_up(
         clock=lambda: 100.0,
     )
     with pytest.raises(TimeoutExpired) as caught:
-        asyncio.run(_start_with_deadline(config, inherited_environment={}))
+        asyncio.run(_start_with_deadline(config))
     assert caught.value.timeout == pytest.approx(0.25), (
         "report the configured run budget"
     )
@@ -120,9 +120,7 @@ def test_caller_cancellation_is_not_translated_to_a_startup_timeout(
             configured_timeout=configured_timeout,
             clock=lambda: 100.0,
         )
-        task = asyncio.create_task(
-            _start_with_deadline(config, inherited_environment={})
-        )
+        task = asyncio.create_task(_start_with_deadline(config))
         try:
             await asyncio.wait_for(entered.wait(), 1.0)
             task.cancel()
@@ -203,9 +201,7 @@ def test_attachment_failure_precedes_cleanup_deadline_but_not_caller_cancellatio
             clock=lambda: 100.0,
             observation=typ.cast("_StageObservation", attachment),
         )
-        task = asyncio.create_task(
-            _start_with_deadline(config, inherited_environment={})
-        )
+        task = asyncio.create_task(_start_with_deadline(config))
         try:
             await asyncio.wait_for(attachment.settling.wait(), 1.0)
             if caller_cancels:

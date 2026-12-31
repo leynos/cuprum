@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import types
 import typing as typ
 from unittest import mock
@@ -18,6 +19,8 @@ from cuprum._subprocess_wait_types import _CollectionContext
 from cuprum.unittests._stream_contract_support import _empty_tasks, _owned_tasks
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._stream_capture_finalize import _LateIoFinalization
     from cuprum._subprocess_execution import _SubprocessExecution
 
@@ -78,7 +81,11 @@ def test_collection_settles_cleanup_and_finalizes_both_paths(timed_out: bool) ->
         finalized = asyncio.Event()
         drains = (_CapturedDrain(), _CapturedDrain())
         execution = typ.cast(
-            "_SubprocessExecution", types.SimpleNamespace(supervises_descendants=True)
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                supervises_descendants=True,
+                observation=types.SimpleNamespace(monotonic_clock=time.monotonic),
+            ),
         )
         ctx = _CollectionContext(
             typ.cast("asyncio.subprocess.Process", object()),
@@ -87,8 +94,9 @@ def test_collection_settles_cleanup_and_finalizes_both_paths(timed_out: bool) ->
             4242,
         )
 
-        async def settle(_process: object) -> None:
+        async def settle(_process: object, *, clock: cabc.Callable[[], float]) -> None:
             """Complete cleanup before any output collection begins."""
+            assert clock is time.monotonic, "settlement must receive the run clock"
             await asyncio.sleep(0)
             settled.set()
 

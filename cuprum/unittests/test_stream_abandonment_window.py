@@ -13,7 +13,7 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
-import cuprum._stream_drain_bound as bound
+from cuprum._cleanup_windows import _READER_SETTLE_S
 from cuprum._stream_drain import _settle_consumers
 from cuprum._subprocess_wait_types import _DrainContext
 from cuprum.unittests._supervisor_review_support import _posix_only
@@ -29,9 +29,6 @@ if typ.TYPE_CHECKING:
 
 pytestmark = _posix_only
 
-# Short enough that a case which must wait it out stays quick, and long enough
-# that a reader parked on an event never finishes inside it by accident.
-_WINDOW_S = 0.05
 # Generous observation bound: with the production bound removed the case must
 # fail promptly instead of waiting on a reader that never settles.
 _OBSERVATION_S = 5.0
@@ -141,10 +138,9 @@ class _ObservationDouble:
 
 
 def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
-    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The drain returns inside its window, reporting the reader it abandoned."""
-    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
     reported: list[tuple[str, _EventDetails]] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
@@ -161,51 +157,13 @@ def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
 
     settled = asyncio.run(run_case())
 
+    _assert_drain_log(caplog, ("stdout",))
     assert [(phase, event.error_type) for phase, event in reported] == [
         ("teardown_error", "ConsumerAbandoned")
     ], f"expected one abandonment event, got {reported!r}"
     assert settled == [None], (
         "an abandoned reader must contribute its stream's empty slot rather "
         f"than its own result; got {settled!r}"
-    )
-
-
-def test_an_abandoned_reader_is_reported_on_the_drain_channel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An operator can see a teardown that had to give up on a reader."""
-    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
-    reports: list[tuple[tuple[str, str], ...]] = []
-
-    def record_failure(
-        _observation: object,
-        *,
-        pid: int | None,
-        failures: cabc.Sequence[tuple[str, str]],
-    ) -> None:
-        """Capture the failing streams the drain reports."""
-        assert pid == 4321, f"the report must name the run's child; got {pid!r}"
-        reports.append(tuple(failures))
-
-    monkeypatch.setattr(bound, "_report_teardown_drain_failure", record_failure)
-
-    async def run_case() -> None:
-        """Settle a reader that will not stop, releasing it afterwards."""
-        reader, release = await _parked_reader()
-        await _settle_within_observation(
-            _settle_consumers(
-                typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-                context=_context([]),
-            ),
-            (reader,),
-            (release,),
-        )
-
-    asyncio.run(run_case())
-
-    assert reports == [(("stdout", "ConsumerAbandoned"),)], (
-        "the abandoned reader must be reported against its own stream, so a "
-        f"teardown that gave up is visible; got {reports!r}"
     )
 
 
@@ -236,11 +194,8 @@ def test_a_settled_drain_reports_no_abandonment() -> None:
     assert not reports, f"a settled drain emitted unexpected events: {reports!r}"
 
 
-def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation() -> None:
     """Only a supervised context abandons a reader; the legacy gather waits."""
-    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
     reports: list[tuple[str, _EventDetails]] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
@@ -254,7 +209,7 @@ def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
             )
         )
         try:
-            await asyncio.sleep(_WINDOW_S * 3)
+            await asyncio.sleep(_READER_SETTLE_S * 1.5)
             assert not settle.done(), (
                 "a legacy drain must keep waiting for the reader, not abandon it"
             )
@@ -271,23 +226,9 @@ def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
 
 
 def test_pending_readers_are_reported_under_their_own_stream_names(
-    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A multi-reader drain reports each pending reader by its own stream."""
-    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
-    reports: list[tuple[tuple[str, str], ...]] = []
-
-    def record_failure(
-        _observation: object,
-        *,
-        pid: int | None,
-        failures: cabc.Sequence[tuple[str, str]],
-    ) -> None:
-        """Capture the reported failures after checking the run's pid."""
-        assert pid == 4321, f"the report must name the run's child; got {pid!r}"
-        reports.append(tuple(failures))
-
-    monkeypatch.setattr(bound, "_report_teardown_drain_failure", record_failure)
     stream_names = ("stderr", "stderr", "stdout")
 
     async def run_case() -> None:
@@ -310,13 +251,19 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
 
     asyncio.run(run_case())
 
-    assert reports == [
-        (
-            ("stderr", "ConsumerAbandoned"),
-            ("stderr", "ConsumerAbandoned"),
-            ("stdout", "ConsumerAbandoned"),
-        )
-    ], (
-        "each pending reader must be reported against its own stream, and a "
-        f"third reader must not index past the two-stream table; got {reports!r}"
+    _assert_drain_log(caplog, stream_names)
+
+
+def _assert_drain_log(
+    caplog: pytest.LogCaptureFixture, streams: tuple[str, ...]
+) -> None:
+    """Check the operator-visible record, including stream order and child identity."""
+    observed = [
+        (fields["cuprum_pid"], fields["cuprum_streams"], fields["cuprum_error_type"])
+        for record in caplog.records
+        if (fields := vars(record)).get("cuprum_teardown_outcome") == "drain_error"
+    ]
+    expected = (4321, ",".join(streams), ",".join(["ConsumerAbandoned"] * len(streams)))
+    assert observed == [expected], (
+        f"expected one drain report for {streams!r}, got {observed!r}"
     )

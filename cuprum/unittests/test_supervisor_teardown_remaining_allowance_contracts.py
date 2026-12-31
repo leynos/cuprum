@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import signal
+import time
 import typing as typ
 
 import pytest
@@ -12,7 +13,6 @@ import pytest
 from cuprum import _supervisor_teardown
 from cuprum._supervisor_errors import _SupervisedStatusMissingError
 from cuprum._supervisor_process import terminate_supervised_process
-from cuprum.events import GroupTeardownOutcome
 from cuprum.unittests._supervisor_cleanup_support import _RecordingAsyncio
 
 if typ.TYPE_CHECKING:
@@ -195,8 +195,7 @@ def test_a_lost_status_during_the_forced_wait_stays_within_the_teardown_bound(
         started = asyncio.get_running_loop().time()
         try:
             settled = await terminate_supervised_process(
-                typ.cast("_SupervisedView", process),
-                0.0,
+                typ.cast("_SupervisedView", process), 0.0, clock=time.monotonic
             )
             return settled, asyncio.get_running_loop().time() - started
         finally:
@@ -258,7 +257,9 @@ def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
 
     monkeypatch.setattr(_supervisor_teardown, "_settle_cleanup", record_remaining)
     settled = asyncio.run(
-        terminate_supervised_process(typ.cast("_SupervisedView", process), 0.0)
+        terminate_supervised_process(
+            typ.cast("_SupervisedView", process), 0.0, clock=time.monotonic
+        )
     )
 
     assert not settled, "a missing status is not a settled teardown"
@@ -305,7 +306,9 @@ def test_a_late_status_error_settles_on_the_remaining_allowance(
 
     monkeypatch.setattr(_supervisor_teardown, "_settle_cleanup", record_remaining)
     settled = asyncio.run(
-        terminate_supervised_process(typ.cast("_SupervisedView", process), 0.0)
+        terminate_supervised_process(
+            typ.cast("_SupervisedView", process), 0.0, clock=time.monotonic
+        )
     )
 
     assert not settled, "a missing status is not a settled teardown"
@@ -318,6 +321,7 @@ def test_a_late_status_error_settles_on_the_remaining_allowance(
 
 def test_the_expiry_event_reports_the_runs_allowance_not_the_remainder(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The reported allowance is the run's, not the narrowed wait.
 
@@ -331,13 +335,6 @@ def test_the_expiry_event_reports_the_runs_allowance_not_the_remainder(
         "cuprum._supervisor_teardown._SUPERVISED_CLEANUP_ALLOWANCE_S",
         0.01,
     )
-    published: list[typ.Any] = []
-
-    def capture(_observation: object, report: object) -> None:
-        """Record the allowance each cleanup report carries."""
-        published.append(report)
-
-    monkeypatch.setattr(_supervisor_teardown, "report_supervised_cleanup", capture)
     process = _UnsettleableProcess()
 
     async def settle() -> None:
@@ -357,17 +354,17 @@ def test_the_expiry_event_reports_the_runs_allowance_not_the_remainder(
     asyncio.run(settle())
 
     expired = [
-        report
-        for report in published
-        if report.outcome is GroupTeardownOutcome.SUPERVISED_ALLOWANCE_EXPIRED
+        record
+        for record in caplog.records
+        if str(record.msg).startswith("cuprum.supervised_cleanup_allowance_expired")
     ]
-    assert expired, (
-        f"the expiry must be reported; got {[r.outcome for r in published]!r}"
+    assert expired, f"the expiry must be reported; got {caplog.messages!r}"
+    arguments = expired[0].args
+    assert isinstance(arguments, tuple), "warning arguments must be positional"
+    assert len(arguments) == 2, (
+        "the expiry warning must carry the supervisor and allowance"
     )
-    reported = expired[0].allowance_s
-    assert reported is not None, (
-        "the expiry must carry an allowance figure; got no value"
-    )
+    reported = arguments[1]
     assert reported == process.cleanup_allowance, (
         "the expiry must report the run's declared allowance, not a patched "
         f"module constant or the narrowed remainder; got {reported!r}"
