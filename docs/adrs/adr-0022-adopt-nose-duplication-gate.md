@@ -16,8 +16,7 @@ scan scope (`top = 0`), and the exception contract stand; `[tool.nose] version`
 is now the only detector pin, and the implementation notes below describe the
 earlier vendored form.
 
-Amended on 2026-12-31: see
-[the CI route addendum](#addendum-ci-route-2026-12-31).
+Amended on 2026-12-31: see [Amendments](#amendments).
 
 ## Date
 
@@ -435,7 +434,9 @@ sibling cannot silently declare a different floor. The original sentence
 implied five declarations instead of one, which would suggest a sibling could
 drift.
 
-## Addendum: CI route (2026-12-31)
+## Amendments
+
+### 2026-12-31: CI route
 
 CI no longer calls the shared-actions `df12-duplication` action. The job
 already runs `make lint`, which runs the gate, so the separate step only
