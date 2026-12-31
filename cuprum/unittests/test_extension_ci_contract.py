@@ -11,6 +11,7 @@ import re
 
 import pytest
 
+from tests.helpers.ci_workflows import workflow_document, workflow_sources
 from tests.helpers.workflow import (
     Workflow,
     first_step_running,
@@ -254,6 +255,53 @@ def test_lint_job_uses_shared_tooling_installers(workflow_data: Workflow) -> Non
         "lint-test must install Whitaker through the shared action, not "
         f"manual commands: {legacy_whitaker_commands}"
     )
+
+
+def test_workflows_pin_shared_actions_to_immutable_revisions() -> None:
+    """Every shared-actions caller uses an immutable revision without fixing it."""
+    for workflow_name, _ in workflow_sources():
+        _shared_action_references(workflow_name, workflow_document(workflow_name))
+
+
+def _shared_action_uses(value: object) -> list[str]:
+    """Collect shared-actions ``uses`` values from parsed workflow data."""
+    if isinstance(value, dict):
+        uses = value.get("uses")
+        direct_uses = (
+            [uses]
+            if isinstance(uses, str) and uses.startswith("leynos/shared-actions/")
+            else []
+        )
+        return direct_uses + [
+            nested_uses
+            for nested_value in value.values()
+            for nested_uses in _shared_action_uses(nested_value)
+        ]
+    if isinstance(value, list):
+        return [
+            nested_uses
+            for nested_value in value
+            for nested_uses in _shared_action_uses(nested_value)
+        ]
+    return []
+
+
+def _shared_action_references(
+    workflow_name: str, workflow_data: object
+) -> list[re.Match[str]]:
+    """Return validated shared-actions references from parsed workflow data."""
+    uses_values = _shared_action_uses(workflow_data)
+    references = [SHARED_ACTIONS_REFERENCE.fullmatch(uses) for uses in uses_values]
+    invalid_values = [
+        uses
+        for uses, reference in zip(uses_values, references, strict=True)
+        if reference is None
+    ]
+    assert not invalid_values, (
+        f"{workflow_name}: shared-actions references must use a full lowercase "
+        f"40-character commit SHA after '@': {invalid_values}"
+    )
+    return [reference for reference in references if reference is not None]
 
 
 def _shared_action_target(uses: object, step_name: str) -> str:
