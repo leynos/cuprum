@@ -2,17 +2,11 @@
 
 ## Status
 
-ACTIVE. PR #794 on branch
-`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group` passed all
-six local gates, ten required checks and CodeScene at
-`7ee95e0ea844985738f034361eca3e661668a924`. The macOS lifecycle leg passed 444
-cases and the installed wheels passed all six probes. The silent attachment
-watchdog failed on both error and cancellation modes before the non-blocking
-fix, and both modes now pass. The partial-attachment public regression also
-passes with asyncio debug enabled in both error and cancellation modes. The
-subsequent formal review requested changes to exit publication, dependency
-injection, reporting and test boundaries. Validation of the revisions and fresh
-review remain open.
+ACTIVE. PR #794 passed all six local gates, ten required checks and CodeScene at
+`c8c0e261250a7eb553c1277c099cf4ab004d350e`. All 450 selected macOS cases and
+six installed-wheel probes passed. Both assessments then identified a logging
+failure after command exit. The four regression cases now pass locally. Full
+validation and fresh review of that repair remain pending.
 
 The [synchronous timeout fix](https://github.com/leynos/cuprum/pull/882) now
 sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
@@ -287,7 +281,20 @@ differs; injected-double tests assert the double was actually called.
   Keep per-run state outside the frozen direct spawn configuration.
 - [x] Verify that warning handlers preserve startup failure identity and that
   post-exit cancellation and abandonment remain observable at public seams.
+- [x] Reproduce and correct post-exit diagnostic failures on both logging
+  channels. Verify the known status, supervisor wait, incomplete outcome and
+  control socket closure.
 - [ ] M7 complete formal review and merge the validated stack.
+
+### Post-exit warning failures on 31 December 2026
+
+Commit `c8c0e2612` isolated exit publication, injected clocks and spawn inputs,
+and protected startup recovery. A later failure record still reached a warning
+handler before the supervisor wait. A second warning could interrupt delivery
+after settlement. In `test_supervisor_reporting_delivery.py`, all four
+combinations of logger and exception failed before routing the warnings through
+the existing fail-open adapter. Both `RuntimeError` and handler-raised
+`CancelledError` now leave the known command status and cleanup facts intact.
 
 ## Surprises & discoveries
 

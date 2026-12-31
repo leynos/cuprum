@@ -225,7 +225,12 @@ def _warn_cleanup(reports: SupervisedCleanupReports) -> None:
             extra={},
         )
     for report in reports.outcomes:
-        _LOGGER.warning(_MESSAGES[report.outcome], *_log_args(report))
+        _emit_record(
+            _LOGGER,
+            logging.WARNING,
+            (_MESSAGES[report.outcome], _log_args(report)),
+            extra={},
+        )
 
 
 def deliver_supervised_reports(

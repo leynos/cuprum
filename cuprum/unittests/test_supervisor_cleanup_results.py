@@ -225,19 +225,20 @@ class _RecordingObservation:
 
 def test_cleanup_event_survives_a_raising_warning_handler() -> None:
     """A broken warning handler must not prevent the cleanup metric."""
-    from unittest import mock
+
+    def fail_warning(_reports: object) -> None:
+        """Fail the injected warning adapter after event publication."""
+        message = "handler"
+        raise RuntimeError(message)
 
     recorder = _RecordingObservation()
-    logger = logging.getLogger("cuprum._group_teardown")
-    with (
-        mock.patch.object(logger, "warning", side_effect=RuntimeError("handler")),
-        pytest.raises(RuntimeError, match="handler"),
-    ):
+    with pytest.raises(RuntimeError, match="handler"):
         deliver_supervised_reports(
             typ.cast("_StageObservation", recorder),
             report_supervised_cleanup(
                 SupervisedCleanupReport.reclaim_failed(4_000_009)
             ),
+            warn=fail_warning,
         )
     events = [(phase, event.group_outcome) for phase, event in recorder.events]
     assert events == [

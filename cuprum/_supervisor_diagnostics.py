@@ -5,13 +5,15 @@ incomplete-cleanup fact. The report and its log/event channels live in
 ``cuprum._group_teardown``; this predicate stays stdlib-only so it can be read
 beside the record it classifies.
 
-Only the standard library is used.
+The host emits failure records through the shared fail-open logging adapter.
 """
 
 from __future__ import annotations
 
 import logging
 import typing as typ
+
+from cuprum._fail_open_logging import _emit_record
 
 _LOGGER = logging.getLogger("cuprum._supervisor_process")
 
@@ -39,11 +41,15 @@ def _log_supervisor_failed(
     message: str,
 ) -> None:
     """Report a supervisor failure record that ended the command unproven."""
-    _LOGGER.warning(
-        "cuprum.supervised_supervisor_failed pid=%s stage=%s errno=%r "
-        "message=%s; the supervisor ended without a final record",
-        pid,
-        stage,
-        errno,
-        message,
+    _emit_record(
+        _LOGGER,
+        logging.WARNING,
+        (
+            (
+                "cuprum.supervised_supervisor_failed pid=%s stage=%s errno=%r "
+                "message=%s; the supervisor ended without a final record"
+            ),
+            (pid, stage, errno, message),
+        ),
+        extra={},
     )

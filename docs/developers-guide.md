@@ -3264,13 +3264,16 @@ without side effects. `deliver_supervised_reports` selects the adapters. Pass
 `None` for either `publish` or `warn` to omit that effect. By default, events
 go to `_group_teardown.py` before warnings reach the `cuprum._group_teardown`
 logger. During startup recovery, a failing warning handler must preserve the
-startup exception or cancellation. The supervised outcomes are
-`supervised_cleanup_incomplete`, `supervised_record_missing`,
-`supervised_allowance_expired`, and `supervised_reclaim_failed`; the metrics
-adapter counts them in `cuprum_group_teardowns_total{outcome=…}`, and the
-incomplete outcome carries the measured cleanup duration.
-`report_supervised_final` builds the outcome from the final record, and
-`_SupervisedProcess.configure` supplies the execution the event correlates with.
+startup exception or cancellation. After command exit, both the supervisor
+failure diagnostic and the missing-record warning use `_emit_record`. A raising
+handler cannot replace the command status, prevent the supervisor wait or hide
+incomplete cleanup. The supervised outcomes are `supervised_cleanup_incomplete`,
+`supervised_record_missing`, `supervised_allowance_expired`, and
+`supervised_reclaim_failed`; the metrics adapter counts them in
+`cuprum_group_teardowns_total{outcome=…}`, and the incomplete outcome carries
+the measured cleanup duration. `report_supervised_final` builds the outcome
+from the final record, and `_SupervisedProcess.configure` supplies the
+execution the event correlates with.
 
 `_teardown_policy.py` owns the two ownership inputs a teardown reads: the
 per-spawn `_OwnershipFacts` record (whether the run owns its group and whether

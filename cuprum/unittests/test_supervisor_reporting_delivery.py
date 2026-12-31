@@ -63,9 +63,11 @@ class _BrokenWarning(logging.Handler):
         """Select the warning-handler failure."""
         super().__init__()
         self.failure = failure
+        self.called = False
 
     def emit(self, record: logging.LogRecord) -> None:
         """Raise during actual logging delivery."""
+        self.called = True
         message = "broken warning handler"
         raise self.failure(message)
 
@@ -98,6 +100,7 @@ def test_reclaim_warning_preserves_startup_failure(
     try:
         with pytest.raises(primary, match="startup failure") as caught:
             asyncio.run(run_case())
+        assert handler.called, "the startup warning must reach the broken handler"
         assert caught.value is original, (
             "reclaim reporting must preserve failure identity"
         )
@@ -106,3 +109,67 @@ def test_reclaim_warning_preserves_startup_failure(
         handler.close()
         parent.close()
         child.close()
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize(
+    "source", ["cuprum._supervisor_process", "cuprum._group_teardown"]
+)
+def test_failed_terminal_record_preserves_known_exit(
+    source: str, failure: type[BaseException]
+) -> None:
+    """A broken warning cannot interrupt reaping after a valid exit record."""
+    import time
+
+    from cuprum._supervisor_process import _SupervisedProcess
+    from cuprum._supervisor_record import _SupervisorRecord
+    from cuprum.unittests._supervisor_review_support import (
+        _COMMAND_PID,
+        _SettledDelegate,
+        _SplitReader,
+    )
+
+    class FailedTerminalReader(_SplitReader):
+        """Replace only the final message with a supervisor failure."""
+
+        async def next_message(self) -> dict[str, object]:
+            """Return the known command status before reporting failure."""
+            if not self.reads:
+                return await super().next_message()
+            return {"type": "error", "stage": "cleanup", "errno": 5, "message": "lost"}
+
+    class Delegate(_SettledDelegate):
+        """Record whether the supervisor itself was reaped."""
+
+        waited = False
+
+        async def wait(self) -> int:
+            """Reap the failed supervisor."""
+            self.waited = True
+            return 1
+
+    logger = logging.getLogger(source)
+    handler = _BrokenWarning(failure)
+    delegate = Delegate()
+    parent, child = socket.socketpair()
+    with parent, child:
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", delegate),
+            parent,
+            _SupervisorRecord(
+                pid=_COMMAND_PID,
+                reader=typ.cast("typ.Any", FailedTerminalReader()),
+                clock=time.monotonic,
+            ),
+        )
+        logger.addHandler(handler)
+        try:
+            status = asyncio.run(process.wait())
+        finally:
+            logger.removeHandler(handler)
+            handler.close()
+        assert handler.called, f"the failing handler on {source} must run"
+        assert status == 3, f"the command exit must survive reporting, got {status}"
+        assert delegate.waited, "the failed supervisor must still be reaped"
+        assert process.cleanup_incomplete, "the missing final record must be visible"
+        assert parent.fileno() == -1, "settlement must close the control socket"
