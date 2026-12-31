@@ -8977,9 +8977,8 @@ The short version is:
   unsuppressed. See "Code-duplication gate" below.
 
 Both commands' behaviour, tests and benchmarks live in df12-python-lints, and
-CI runs them through the shared-actions `df12-skylos` and `df12-duplication`
-actions. Bumping the package means editing `DF12_GATES_SHA` here and the action
-SHAs in `.github/workflows/ci.yml`.
+CI runs them through `make lint`. Bumping the package means editing
+`DF12_GATES_SHA` here.
 
 ### Markdown formatting
 
@@ -9080,11 +9079,11 @@ rule.
 drives the pinned nose detector with the `[tool.nose]` settings in
 `pyproject.toml` and fails while unsuppressed duplication families remain. The
 command's behaviour, tests and benchmarks live in df12-python-lints, and CI
-runs it through the shared-actions `df12-duplication` action. Findings name
-every member as a `path:start-end ~ path:start-end` family, with nose's unit
-name appended to each location it named, followed by the witness kind and
-refactoring value, so a finding can be pasted directly into a refactoring task
-or coding-agent prompt. The tool choice, settings, and exception policy follow
+runs it through `make lint`. Findings name every member as a
+`path:start-end ~ path:start-end` family, with nose's unit name appended to
+each location it named, followed by the witness kind and refactoring value, so
+a finding can be pasted directly into a refactoring task or coding-agent
+prompt. The tool choice, settings, and exception policy follow
 [ADR-022](adrs/adr-0022-adopt-nose-duplication-gate.md), which adopts the
 decision already recorded as ADR-021 in `leynos/episodic` at revision
 `d9e5ac0d254f375e2986f52d91a3b88c117c833b` rather than rerunning a detector
