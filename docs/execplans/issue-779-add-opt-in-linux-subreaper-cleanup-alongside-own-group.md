@@ -2,11 +2,11 @@
 
 ## Status
 
-ACTIVE. PR #794 passed all six local gates, ten required checks and CodeScene at
-`c8c0e261250a7eb553c1277c099cf4ab004d350e`. All 450 selected macOS cases and
-six installed-wheel probes passed. Both assessments then identified a logging
-failure after command exit. The four regression cases now pass locally. Full
-validation and fresh review of that repair remain pending.
+ACTIVE. Commit `b82063cd8` protected post-exit diagnostic delivery. All six
+local gates, CodeScene, ten required checks, 454 selected macOS cases and six
+installed-wheel probes passed. The separate Python 3.13 job failed in the
+live-byte shutdown scenario. Full validation of the fixture change, fresh
+assessments and formal review remain open.
 
 The [synchronous timeout fix](https://github.com/leynos/cuprum/pull/882) now
 sits below [PR #794](https://github.com/leynos/cuprum/pull/794) in stack number
@@ -285,6 +285,18 @@ differs; injected-double tests assert the double was actually called.
   channels. Verify the known status, supervisor wait, incomplete outcome and
   control socket closure.
 - [ ] M7 complete formal review and merge the validated stack.
+
+### Live-byte shutdown on 31 December 2026
+
+The hosted wait4 case escalated after its ten-second grace. The available log
+could not distinguish a pending signal from a blocked trailer write. The
+original scenario passed locally. The original trailer size also passed with
+pre-stop release disabled in the instrumented scenario. The larger trailer and
+independent stderr markers detect the missing release on both wait routes. Both
+negative controls ended with status `-9` and markers `RSF`. With release
+enabled, five Python 3.13 runs of both prefix orderings on both routes passed.
+The exact hosted cause remains unknown. The change preserves the production
+stop path and the existing deadlines.
 
 ### Post-exit warning failures on 31 December 2026
 

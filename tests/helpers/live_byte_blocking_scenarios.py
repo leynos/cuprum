@@ -53,6 +53,7 @@ __all__ = [
     "cancel_waiter_while_stdin_blocked",
     "repeated_cancellation_during_teardown",
     "stalled_then_resumed",
+    "terminate_before_prefix_flush",
     "terminate_releases_a_blocked_trailer",
 ]
 
@@ -240,40 +241,66 @@ def _wait_for_marker(marker: Path, timeout: float = 10.0) -> None:
 
 
 async def terminate_releases_a_blocked_trailer() -> None:
-    """Stop a child whose SIGTERM trailer cannot fit the pipe behind the queue."""
-    trailer = b"trailer" * 20_000
+    """Stop a child after the prefix flush with its live queue blocked."""
+    await _terminate_with_trailer("flushed")
+
+
+async def terminate_before_prefix_flush() -> None:
+    """Stop a child with the end of the prefix still buffered."""
+    await _terminate_with_trailer("buffered")
+
+
+async def _terminate_with_trailer(phase: typ.Literal["buffered", "flushed"]) -> None:
+    """Accept a masked SIGTERM synchronously, outside buffered stream operations."""
+    # The first block parks the live drain. Keep the final byte pending in one
+    # ordering and flush it in the other. Stderr signals readiness independently
+    # of the stream whose backpressure is under test.
+    # Exceed the pipe and asyncio reader buffers even on hosts where the
+    # original 140,000 bytes fit without a queue release.
+    repeats = 2**21 // len(b"trailer") + 1
     code = (
-        "import signal, sys, time\n"
-        "def handler(signum, frame):\n"
-        "    sys.stdout.buffer.write(b'trailer' * 20000)\n"
-        "    sys.stdout.buffer.flush()\n"
-        "    sys.exit(0)\n"
-        # Queue pressure can be visible before flush returns. Deliver a pending
-        # SIGTERM only when its handler can safely use the same buffered writer.
-        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
-        "signal.signal(signal.SIGTERM, handler)\n"
-        "sys.stdout.buffer.write(b'x' * 8192)\n"
-        "sys.stdout.buffer.flush()\n"
-        "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})\n"
-        "time.sleep(30)\n"
+        "import os, signal, sys\n"
+        "stop = {signal.SIGTERM}\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, stop)\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+        "out = open(1, 'wb', buffering=8192, closefd=False)\n"
+        "out.write(b'x' * 8191)\n"
+        "out.flush()\n"
+        "out.write(b'x')\n"
+        "if sys.argv[1] == 'flushed': out.flush()\n"
+        "os.write(2, b'R')\n"
+        "signal.sigwait(stop)\n"
+        "os.write(2, b'S')\n"
+        "out.flush()\n"
+        "os.write(2, b'F')\n"
+        f"out.write(b'trailer' * {repeats})\n"
+        "out.flush()\n"
+        "os.write(2, b'T')\n"
     )
-    handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=1024)
-    await _wait_until(
-        lambda: handle.stdout.capacity_waiting,
-        timeout=10.0,
-        description="the drain to park on the full live queue",
+    before = _open_fd_count()
+    handle = await _PYTHON("-c", code, phase).start_bytes(
+        max_buffered_bytes=_QUEUE_BOUND
     )
-    result = await handle.terminate(grace=10.0)
+    async with handle:
+        ready = await asyncio.wait_for(anext(handle.stderr), timeout=10.0)
+        _require(ready.data == b"R", f"expected {phase} readiness, got {ready.data!r}")
+        await _wait_until(
+            lambda: handle.stdout.capacity_waiting,
+            timeout=10.0,
+            description="the drain to park on the full live queue",
+        )
+        result = await handle.terminate(grace=10.0)
     _require(
-        result.exit_code == 0,
-        f"a released queue must let the trailer finish, got {result.exit_code}, "
-        f"stderr tail {(result.stderr or b'')[-1024:]!r}",
+        result.exit_code == 0 and result.stderr == b"RSFT",
+        f"{phase} prefix: expected exit 0 and ready/signal/flush/trailer markers, "
+        f"got {result.exit_code}, stderr tail {(result.stderr or b'')[-1024:]!r}",
     )
     captured = result.stdout or b""
     _require(
-        trailer in captured,
-        f"the shutdown trailer must reach capture, got {len(captured)} bytes",
+        captured == b"x" * 8192 + b"trailer" * repeats,
+        f"capture must retain the prefix and trailer, got {len(captured)} bytes",
     )
+    _require_clean_teardown(before)
 
 
 async def stalled_then_resumed() -> None:

@@ -4470,6 +4470,16 @@ The live-byte suite is split by responsibility: the supervised scenarios in
 tuples, reader helpers, and cleanup probes live in
 `cuprum/unittests/_live_byte_stream_support.py`.
 
+The POSIX trailer scenarios wait for a live stdout capacity wait before calling
+`terminate()`. The child blocks `SIGTERM` and consumes it with
+`signal.sigwait`, keeping buffered writes outside a signal handler. One case
+leaves the last prefix byte buffered and the other flushes it before readiness.
+Stderr records readiness (`R`), signal receipt (`S`), prefix flush completion
+(`F`) and trailer completion (`T`). The trailer exceeds two mebibytes so the
+pipe and asyncio reader cannot absorb it on the tested hosts while live
+delivery is blocked. Live delivery may truncate during settlement. Full capture
+must still contain the exact prefix and trailer.
+
 `tests/helpers/supervised_scenario.py` runs each scenario in a separate
 interpreter in a new POSIX session. At a hard deadline it kills the scenario's
 process group, and also reclaims a group the scenario published for an
