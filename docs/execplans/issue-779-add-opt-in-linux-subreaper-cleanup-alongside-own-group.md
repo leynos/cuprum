@@ -298,6 +298,14 @@ enabled, five Python 3.13 runs of both prefix orderings on both routes passed.
 The exact hosted cause remains unknown. The change preserves the production
 stop path and the existing deadlines.
 
+Commit `5a8ac1aa4` covered the buffered and flushed cases and passed all six
+local gates. Review identified a missing third ordering. A partial raw write
+now keeps the initial flush active until the masked signal is pending. Five
+Python 3.13 rounds of all three orderings on both wait routes passed. Disabling
+pre-stop release for the new case yielded `RPSF` and exit `-9` on both routes.
+The pending marker precedes return from the partial write, so this case cannot
+pass merely because the prefix is still buffered.
+
 ### Post-exit warning failures on 31 December 2026
 
 Commit `c8c0e2612` isolated exit publication, injected clocks and spawn inputs,

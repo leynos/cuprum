@@ -54,6 +54,7 @@ __all__ = [
     "repeated_cancellation_during_teardown",
     "stalled_then_resumed",
     "terminate_before_prefix_flush",
+    "terminate_during_prefix_flush",
     "terminate_releases_a_blocked_trailer",
 ]
 
@@ -250,35 +251,69 @@ async def terminate_before_prefix_flush() -> None:
     await _terminate_with_trailer("buffered")
 
 
-async def _terminate_with_trailer(phase: typ.Literal["buffered", "flushed"]) -> None:
+async def terminate_during_prefix_flush() -> None:
+    """Stop a child after a partial raw write inside the initial flush."""
+    await _terminate_with_trailer("flushing")
+
+
+_TRAILER_CHILD = """
+import io, os, signal, sys, time
+
+phase = sys.argv[1]
+stop = {signal.SIGTERM}
+signal.pthread_sigmask(signal.SIG_BLOCK, stop)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+class PrefixWriter(io.FileIO):
+    def write(self, data):
+        if phase != "flushing" or self.started:
+            return super().write(data)
+        self.started = True
+        written = super().write(data[:-1])
+        # Return a short write only after SIGTERM is pending. BufferedWriter
+        # must then finish the same flush before sigwait consumes the signal.
+        os.write(2, b"R")
+        deadline = time.monotonic() + 10
+        while signal.SIGTERM not in signal.sigpending():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("no SIGTERM during prefix flush")
+            time.sleep(0.001)
+        os.write(2, b"P")
+        return written
+
+raw = PrefixWriter(1, "wb", closefd=False)
+raw.started = False
+out = io.BufferedWriter(raw, buffer_size=16384)
+if phase == "flushing":
+    out.write(b"x" * 8192)
+    out.flush()
+else:
+    out.write(b"x" * 8191)
+    out.flush()
+    out.write(b"x")
+    if phase == "flushed":
+        out.flush()
+    os.write(2, b"R")
+signal.sigwait(stop)
+os.write(2, b"S")
+out.flush()
+os.write(2, b"F")
+out.write(b"trailer" * int(sys.argv[2]))
+out.flush()
+os.write(2, b"T")
+"""
+
+
+async def _terminate_with_trailer(
+    phase: typ.Literal["buffered", "flushing", "flushed"],
+) -> None:
     """Accept a masked SIGTERM synchronously, outside buffered stream operations."""
-    # The first block parks the live drain. Keep the final byte pending in one
-    # ordering and flush it in the other. Stderr signals readiness independently
-    # of the stream whose backpressure is under test.
     # Exceed the pipe and asyncio reader buffers even on hosts where the
     # original 140,000 bytes fit without a queue release.
     repeats = 2**21 // len(b"trailer") + 1
-    code = (
-        "import os, signal, sys\n"
-        "stop = {signal.SIGTERM}\n"
-        "signal.pthread_sigmask(signal.SIG_BLOCK, stop)\n"
-        "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
-        "out = open(1, 'wb', buffering=8192, closefd=False)\n"
-        "out.write(b'x' * 8191)\n"
-        "out.flush()\n"
-        "out.write(b'x')\n"
-        "if sys.argv[1] == 'flushed': out.flush()\n"
-        "os.write(2, b'R')\n"
-        "signal.sigwait(stop)\n"
-        "os.write(2, b'S')\n"
-        "out.flush()\n"
-        "os.write(2, b'F')\n"
-        f"out.write(b'trailer' * {repeats})\n"
-        "out.flush()\n"
-        "os.write(2, b'T')\n"
-    )
+    markers = b"RPSFT" if phase == "flushing" else b"RSFT"
     before = _open_fd_count()
-    handle = await _PYTHON("-c", code, phase).start_bytes(
+    handle = await _PYTHON("-c", _TRAILER_CHILD, phase, str(repeats)).start_bytes(
         max_buffered_bytes=_QUEUE_BOUND
     )
     async with handle:
@@ -291,8 +326,8 @@ async def _terminate_with_trailer(phase: typ.Literal["buffered", "flushed"]) -> 
         )
         result = await handle.terminate(grace=10.0)
     _require(
-        result.exit_code == 0 and result.stderr == b"RSFT",
-        f"{phase} prefix: expected exit 0 and ready/signal/flush/trailer markers, "
+        result.exit_code == 0 and result.stderr == markers,
+        f"{phase} prefix: expected exit 0 and markers {markers!r}, "
         f"got {result.exit_code}, stderr tail {(result.stderr or b'')[-1024:]!r}",
     )
     captured = result.stdout or b""

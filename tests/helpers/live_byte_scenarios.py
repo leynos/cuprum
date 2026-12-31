@@ -33,6 +33,7 @@ from tests.helpers.live_byte_blocking_scenarios import (
     repeated_cancellation_during_teardown,
     stalled_then_resumed,
     terminate_before_prefix_flush,
+    terminate_during_prefix_flush,
     terminate_releases_a_blocked_trailer,
 )
 from tests.helpers.live_byte_descendant_scenarios import (
@@ -346,6 +347,7 @@ _SCENARIOS = {
     "repeated_cancellation_during_teardown": repeated_cancellation_during_teardown,
     "stalled_then_resumed": stalled_then_resumed,
     "terminate_before_prefix_flush": terminate_before_prefix_flush,
+    "terminate_during_prefix_flush": terminate_during_prefix_flush,
     "terminate_releases_a_blocked_trailer": terminate_releases_a_blocked_trailer,
     "live_failure_stops_held_child": live_failure_stops_held_child,
     "stdin_failure_stops_held_child": stdin_failure_stops_held_child,

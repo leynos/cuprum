@@ -43,6 +43,7 @@ _POSIX_SCENARIOS = (
     # a live child as EOF; a plain asyncio probe shows the same. POSIX only.
     "independent_eof",
     "terminate_before_prefix_flush",
+    "terminate_during_prefix_flush",
     "terminate_releases_a_blocked_trailer",
     "descendant_own_group",
     "descendant_inherit",

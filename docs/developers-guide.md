@@ -4473,12 +4473,16 @@ tuples, reader helpers, and cleanup probes live in
 The POSIX trailer scenarios wait for a live stdout capacity wait before calling
 `terminate()`. The child blocks `SIGTERM` and consumes it with
 `signal.sigwait`, keeping buffered writes outside a signal handler. One case
-leaves the last prefix byte buffered and the other flushes it before readiness.
-Stderr records readiness (`R`), signal receipt (`S`), prefix flush completion
-(`F`) and trailer completion (`T`). The trailer exceeds two mebibytes so the
-pipe and asyncio reader cannot absorb it on the tested hosts while live
-delivery is blocked. Live delivery may truncate during settlement. Full capture
-must still contain the exact prefix and trailer.
+leaves the last prefix byte buffered and another flushes it before readiness.
+In a third, the child's raw writer emits readiness after a partial write inside
+the first flush. It records a pending signal (`P`) before returning the short
+count. Only after the flush completes does the child consume the signal. This
+distinguishes an active flush from buffered data alone. Stderr records readiness
+(`R`), signal receipt (`S`), prefix flush completion (`F`) and trailer
+completion (`T`). The trailer exceeds two mebibytes so the pipe and asyncio
+reader cannot absorb it on the tested hosts while live delivery is blocked.
+Live delivery may truncate during settlement. Full capture must still contain
+the exact prefix and trailer.
 
 `tests/helpers/supervised_scenario.py` runs each scenario in a separate
 interpreter in a new POSIX session. At a hard deadline it kills the scenario's
