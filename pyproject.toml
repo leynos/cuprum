@@ -38,7 +38,7 @@ dev = [
     # maturin versions. The Makefile resolves Ruff from this pin at runtime;
     # `make sync-tool-pins` derives the ty and maturin literals from it, and
     # `make check-tool-pins` fails when any declaration or lock entry drifts.
-    "ruff==0.16.4",
+    "ruff==0.17.8",
     "pyright",
     "pytest-timeout",
     "pytest-xdist",
