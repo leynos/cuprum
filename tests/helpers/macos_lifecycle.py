@@ -5,9 +5,7 @@ that exists only for POSIX hosts *without* procfs is never executed on the
 platform it was written for. That gap hid the ``ps`` route of the zombie-aware
 exit probe (``tests/helpers/process_exit.py``) from the platform which depends
 on it, and it left the session and process-group promises unexecuted on macOS.
-This module is the manifest the advisory leg runs: the modules it selects, the
-cases it deliberately removes with a reason, and the node IDs whose passing is
-the point of the exercise.
+The manifest records modules, justified deselections and required cases.
 
 The run is guarded by ``tests.helpers.required_outcomes``, which fails on a
 skip, an xfail, an empty selection, or any other outcome that would let the leg
@@ -55,7 +53,8 @@ class Deselection:
 #: The modules the advisory leg runs. The first two carry the acceptance
 #: criteria: the probe's ``ps`` route and the issue #720 descendant regression.
 #: The rest pin the POSIX promises around them — process-group ownership,
-#: cancellation, deadline teardown, and detached launch.
+#: cancellation, deadline teardown, detached launch, and the supervised-
+#: descendant contracts.
 TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_process_exit_probe.py",
     "cuprum/unittests/test_cancelled_run_descendant_tree.py",
@@ -77,6 +76,51 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_run_no_stream_post_exit_deadline.py",
     "cuprum/unittests/test_safe_cmd_lines_post_exit_deadline.py",
     "cuprum/unittests/test_safe_cmd_lines_paused_timeout.py",
+    "cuprum/unittests/test_supervisor_cleanup_contracts.py",
+    "cuprum/unittests/test_supervisor_cleanup_rounds.py",
+    "cuprum/unittests/test_supervisor_cleanup_scan.py",
+    "cuprum/unittests/test_supervisor_cleanup_results.py",
+    "cuprum/unittests/test_supervisor_spawn_contracts.py",
+    "cuprum/unittests/test_supervisor_descriptor_contracts.py",
+    "cuprum/unittests/test_supervisor_process_contracts.py",
+    "cuprum/unittests/test_supervisor_reporting_delivery.py",
+    "cuprum/unittests/test_supervisor_pipe_settlement.py",
+    "cuprum/unittests/test_supervisor_spawn_semantics.py",
+    "cuprum/unittests/test_supervised_tree_capability.py",
+    "cuprum/unittests/test_supervisor_raw_cleanup_contracts.py",
+    "cuprum/unittests/test_wait4_supervisor_settlement.py",
+    "cuprum/unittests/test_wait4_process_pipe_release.py",
+    "cuprum/unittests/test_supervisor_reclaim_report_contracts.py",
+    "cuprum/unittests/test_supervisor_protocol_frames.py",
+    "cuprum/unittests/test_supervisor_protocol_frames_properties.py",
+    "cuprum/unittests/test_supervisor_protocol_records.py",
+    "cuprum/unittests/test_stream_settlement_contracts.py",
+    "cuprum/unittests/test_stream_cleanup_contracts.py",
+    "cuprum/unittests/test_stream_cancellation_contracts.py",
+    "cuprum/unittests/test_stream_reconciliation_contracts.py",
+    "cuprum/unittests/test_stream_pipe_window_contracts.py",
+    "cuprum/unittests/test_stream_notification_expiry.py",
+    "cuprum/unittests/test_line_deferred_activity.py",
+    "cuprum/unittests/test_line_deferred_cancellation_identity.py",
+    "cuprum/unittests/test_stream_collection_steps.py",
+    "cuprum/unittests/test_stream_work_window_contracts.py",
+    "cuprum/unittests/test_stream_late_eof_contracts.py",
+    "cuprum/unittests/test_stream_abandonment_contracts.py",
+    "cuprum/unittests/test_stream_allowance_contracts.py",
+    "cuprum/unittests/test_stream_allowance_expiry_contracts.py",
+    "cuprum/unittests/test_stream_allowance_abandonment_contracts.py",
+    "cuprum/unittests/test_stream_allowance_capture_contracts.py",
+    "cuprum/unittests/test_stream_capture_abandonment_contracts.py",
+    "cuprum/unittests/test_stream_reconciliation_capture_contracts.py",
+    "cuprum/unittests/test_stream_preserving_expiry_failure.py",
+    "cuprum/unittests/test_stream_stdin_reclaim_contracts.py",
+    "cuprum/unittests/test_supervisor_communicate_shim_contracts.py",
+    "cuprum/unittests/test_supervisor_reclaim_channel_deadlines.py",
+    "cuprum/unittests/test_supervisor_explicit_clock_contracts.py",
+    "cuprum/unittests/test_supervisor_startup_reclaim_contracts.py",
+    "cuprum/unittests/test_supervisor_startup_timeout_identity.py",
+    "cuprum/unittests/test_supervisor_teardown_deadline_contracts.py",
+    "cuprum/unittests/test_supervisor_teardown_remaining_allowance_contracts.py",
 )
 
 _PROBE_MODULE = "cuprum/unittests/test_process_exit_probe.py"
@@ -84,6 +128,10 @@ _CANCELLED_MODULE = "cuprum/unittests/test_cancelled_run_descendant_tree.py"
 _DIRECT_START_MODULE = "cuprum/unittests/test_direct_start_ownership.py"
 _PIPELINE_DEADLINE_MODULE = "cuprum/unittests/test_pipeline_post_exit_deadline.py"
 _DETACHED_LIFECYCLE_MODULE = "cuprum/unittests/test_detached_launch_lifecycle.py"
+_POLICY_MODULE = "cuprum/unittests/test_process_group_policy.py"
+_DESCRIPTOR_MODULE = "cuprum/unittests/test_supervisor_descriptor_contracts.py"
+_RAW_CLEANUP_MODULE = "cuprum/unittests/test_supervisor_raw_cleanup_contracts.py"
+_SPAWN_MODULE = "cuprum/unittests/test_supervisor_startup_reclaim_contracts.py"
 
 _NO_PROCFS = (
     "Darwin has no Linux procfs, so this route parameter skips by "
@@ -99,6 +147,21 @@ _EXTENSION_ABSENT = (
 _DESCRIPTOR_COUNT = (
     "counts /proc/self/fd, which Darwin does not provide; the portable "
     "readiness helper that would replace it is tracked in issue #738."
+)
+_LINUX_SUPERVISION = (
+    "the supervised-descendant policy exists only on Linux, so this case "
+    "skips by construction on Darwin. The policy's refusal before spawn on "
+    "every other platform is asserted by the Linux-only policy suite."
+)
+
+#: ``(module, case)`` pairs whose supervised-descendant route is Linux-only.
+_SUPERVISION_CASES: typ.Final[tuple[tuple[str, str], ...]] = (
+    (_POLICY_MODULE, "test_a_host_setup_failure_prevents_the_command"),
+    (_POLICY_MODULE, "test_the_supervised_policy_spawns_no_new_session"),
+    (_RAW_CLEANUP_MODULE, "test_attachment_failure_sends_a_forced_terminate"),
+    (_DESCRIPTOR_MODULE, "test_relocation_failure_releases_acquired_descriptors"),
+    (_DESCRIPTOR_MODULE, "test_relocation_failure_closes_the_descriptor"),
+    (_SPAWN_MODULE, "test_a_post_start_failure_reclaims_the_running_command"),
 )
 
 #: ``(module, case, parameter)`` for every Rust-backend arm the leg removes.
@@ -210,10 +273,17 @@ def _extension_deselections() -> tuple[Deselection, ...]:
     )
 
 
+def _supervision_deselections() -> tuple[Deselection, ...]:
+    """Return one reasoned removal for every Linux-only supervision case."""
+    return tuple(
+        Deselection(_node(module, case), _LINUX_SUPERVISION)
+        for module, case in _SUPERVISION_CASES
+    )
+
+
 #: Cases removed before pytest starts. Every entry is passed to pytest twice:
 #: once as ``--deselect`` and once as ``--expected-deselect``, so the guard
-#: fails when a predicted removal no longer matches and when anything else
-#: removes a case.
+#: rejects both stale predictions and unexpected removals.
 DESELECTED: typ.Final[tuple[Deselection, ...]] = (
     Deselection(
         _node(_PROBE_MODULE, "test_a_live_process_is_reported_running[procfs]"),
@@ -237,12 +307,11 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
         ),
         _DESCRIPTOR_COUNT,
     ),
+    *_supervision_deselections(),
     *_extension_deselections(),
 )
 
-#: The node IDs the leg promises to execute and pass. Each is the case a
-#: macOS-specific defect in signal delivery, reaping, or pipe behaviour would
-#: change, so a skip here is a gap rather than a result.
+#: These macOS signal, reaping and pipe cases must run and pass.
 REQUIRED_PASSING: typ.Final[tuple[str, ...]] = (
     _node(_PROBE_MODULE, "test_a_live_process_is_reported_running[ps]"),
     _node(_PROBE_MODULE, "test_an_unreaped_zombie_is_reported_exited[ps]"),
@@ -284,8 +353,7 @@ def _pytest_arguments(extra: cabc.Sequence[str]) -> list[str]:
     arguments = [
         "-v",
         "-rA",
-        # The leg must be serial: the guard cannot observe another worker, and
-        # the process-lifecycle cases contend for the same process table.
+        # Run serially so the guard sees every case sharing the process table.
         "-p",
         "no:xdist",
         "-p",
@@ -317,8 +385,7 @@ def main(extra: cabc.Sequence[str] = ()) -> int:
         Pytest's exit status: zero only when every selected case passed and
         every required outcome was observed.
     """
-    # Fixed before pytest imports the repository conftest, which imports
-    # cuprum and resolves the stream backend at import time.
+    # Select the backend before conftest imports cuprum.
     os.environ["CUPRUM_STREAM_BACKEND"] = "python"
     os.environ.pop("CUPRUM_REQUIRE_RUST_EXTENSION", None)
 

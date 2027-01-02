@@ -63,6 +63,7 @@ from cuprum._subprocess_task_outcomes import (
 from cuprum._subprocess_task_outcomes import (
     _consumer_failure as _consumer_failure,
 )
+from cuprum._subprocess_task_outcomes import _published_writer_failure
 from cuprum._subprocess_task_outcomes import (
     _stdin_writer_failure as _stdin_writer_failure,
 )
@@ -79,8 +80,8 @@ def _writer_failure(
     log: _StdinWriterLog | None,
 ) -> BaseException | None:
     """Return the writer's published failure, else the one its task carries."""
-    if log is not None and log.error is not None:
-        return log.error
+    if (published := _published_writer_failure(log)) is not None:
+        return published
     return _stdin_writer_failure(stdin_task)
 
 
@@ -348,4 +349,5 @@ __all__ = [
     "_first_early_failure",
     "_is_early_failure",
     "_stdin_writer_failure",
+    "_writer_failure",
 ]

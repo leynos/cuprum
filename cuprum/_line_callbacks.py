@@ -1,27 +1,13 @@
-"""Composition of per-line callbacks for subprocess output streams.
+"""Compose command and pipeline line hooks with stream observation.
 
-Both the single-command path (``cuprum._subprocess_execution``) and the
-pipeline path (``cuprum._pipeline_stage_streams``) turn one decoded line into
-the same set of fan-outs: the observe-hook emission that already exists, and
-the caller's ``on_line`` callback with a stamped ``LineEvent``. Owning that
-composition here keeps the two paths from growing divergent closures and keeps
-the stamping seam — a reading of the run's monotonic clock relative to its start
-reference — in one place.
-
-When nothing observes lines (no observe hooks, no ``on_line``), composition
-returns ``None`` so the zero-callback drain path keeps its current cost.
-
-The composed callback returns whatever ``on_line`` returned, so a hook that
-answers with an awaitable holds the read loop: that is what lets the
-``lines()`` driver's bounded queue push back on a chatty child. Observe-hook
-work is bounded the same way: once the run retains
-:data:`cuprum._observe_task_retention._OBSERVE_TASK_CEILING` unfinished observer
-tasks, the next line's observation waits for one of them to finish, which holds
-the read loop and, through it, the child's pipe.
+Stamp each event once before deferred delivery. Awaitable hooks and the
+observer task ceiling apply backpressure to the reader. Without observers
+or a user hook, composition returns ``None``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -45,6 +31,73 @@ if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
 
 
+@dc.dataclass(slots=True)
+class _LineActivity:
+    """Mutable record of when caller-visible line work last ran.
+
+    The post-exit drain can see only that a consumer task is still pending; it
+    cannot tell a reader waiting for end-of-file from a callback still running.
+    One run shares this recorder between its streams so the collection can ask
+    whether line work is in flight and when the last line finished.
+    """
+
+    in_flight: int = 0
+    last_completed: float | None = None
+    cancelled: bool = False
+    _idle: asyncio.Event | None = None
+    _started: asyncio.Event | None = None
+
+    def begin(self) -> None:
+        """Record that one line callback is running."""
+        self.in_flight += 1
+        if self._idle is not None:
+            self._idle.clear()
+        if self._started is not None:
+            # A drain sleeping in the pipe window wakes on this and returns to
+            # its work budget, so a callback that starts late is judged there.
+            self._started.set()
+            self._started = None
+
+    def started_event(self) -> asyncio.Event:
+        """Return an event that fires when the next callback starts."""
+        if self._started is None:
+            self._started = asyncio.Event()
+            if self.in_flight > 0:
+                self._started.set()
+        return self._started
+
+    def idle_event(self) -> asyncio.Event:
+        """Return the event set when no callback is running."""
+        if self._idle is None:
+            self._idle = asyncio.Event()
+            if self.in_flight == 0:
+                self._idle.set()
+        return self._idle
+
+    def end(self, clock: cabc.Callable[[], float]) -> None:
+        """Record that the callback finished, and when."""
+        self.in_flight -= 1
+        self.last_completed = clock()
+        if self.in_flight == 0 and self._idle is not None:
+            self._idle.set()
+
+    def finish_hook(
+        self, outcome: _LineHookOutcome, clock: cabc.Callable[[], float]
+    ) -> _LineHookOutcome:
+        """End synchronous work now or track the awaitable through settlement."""
+        if outcome is None:
+            self.end(clock)
+            return None
+        return _record_line_outcome(outcome, self, clock)
+
+    def cancel(self) -> None:
+        """Record that a callback was cancelled rather than completing."""
+        self.in_flight -= 1
+        self.cancelled = True
+        if self.in_flight == 0 and self._idle is not None:
+            self._idle.set()
+
+
 @dc.dataclass(frozen=True, slots=True)
 class _LineEmissionContext:
     """Per-stream fan-out context shared by both consumption paths.
@@ -66,11 +119,7 @@ class _LineEmissionContext:
         Synchronous callback ownership captured when this stream is composed.
         None preserves ordinary asynchronous hook behaviour.
     monotonic_clock:
-        The clock the stamps are read from. It must be the same callable
-        ``started_at`` was sampled from, and the same one the post-exit
-        deadline subtracts it from, or the difference is not a duration.
-        Production paths pass the run's observation clock; the default keeps
-        the historical seam for constructions that supply none.
+        The observation clock shared by the start reference and post-exit deadline.
 
     """
 
@@ -80,31 +129,23 @@ class _LineEmissionContext:
     started_at: float
     cancelled: cabc.Callable[[], bool]
     monotonic_clock: cabc.Callable[[], float] = perf_counter
+    activity: _LineActivity | None = None
     callback_scope: _CallbackScope | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
 class _StageStreamCallbacks:
-    """The per-stream values a caller supplies; the clock is not one of them.
+    """Bind the hook, reader cancellation query and optional activity tracker.
 
-    Attributes
-    ----------
-    pid:
-        Subprocess identifier attached to observe events; ``None`` before
-        spawn.
-    on_line:
-        The caller's line callback, when one is registered.
-    started_at:
-        Monotonic reference the ``at`` stamps are measured from. It must be a
-        reading of the observation's own clock, which is why the composing
-        helper takes the observation rather than a clock alongside it.
-
+    The start time and the composing observation must share a clock so that
+    deferred delivery measures elapsed time from the correct origin.
     """
 
     pid: int | None
     on_line: _LineHookFn | None
     started_at: float
     cancelled: cabc.Callable[[], bool]
+    activity: _LineActivity | None = None
 
 
 def _stamp_line(line: str, *, context: _LineEmissionContext) -> LineEvent:
@@ -128,15 +169,8 @@ def _line_event_emitter(
         A prepared emitter, or ``None`` when no observe hook is installed, so
         a stream nobody observes pays nothing to prepare.
 
-    Notes
-    -----
-    The emitter holds ``observation._emit_event`` rather than a copy of its
-    body. That method catches ``_ExecEventEmissionError``, retains the
-    observation's pending-task list, and owns the tasks of hooks that already
-    ran when a later hook failed, so re-implementing the dispatch here — or
-    reaching past it to ``_emit_exec_event`` — would silently drop that
-    ownership. The private access is deliberate and confined to this factory.
-
+    The emitter retains the observation's dispatcher so task ownership and
+    failure handling stay at the execution boundary.
     """
     if not observation.hooks.observe_hooks:
         return None
@@ -166,18 +200,6 @@ def _compose_line_callbacks(
 ) -> cabc.Callable[[str], _LineHookOutcome] | None:
     """Compose the observe-hook emission and the user ``on_line`` per line.
 
-    Three shapes are possible. With nothing observing the stream the result is
-    ``None``. With observation capacity available the callback emits and calls
-    ``on_line`` inline, returning the hook's outcome unchanged so the caller
-    still owns the backpressure decision. At the retention ceiling it returns
-    a coroutine instead: that coroutine waits for a slot, emits, and then
-    calls ``on_line``, preserving the observation-before-callback order while
-    holding the read loop for as long as the wait lasts.
-
-    Only the last shape suspends. Keeping the other two synchronous means a
-    line whose observation fits costs exactly what it cost before, and the
-    caller's hook is never delayed behind an unrelated scheduling turn.
-
     Returns
     -------
     collections.abc.Callable[[str], _LineHookOutcome] | None
@@ -198,19 +220,31 @@ def _compose_line_callbacks(
         if emitter.admit_observation():
             emitter.emit_line(line)
             return _skip_or_invoke_line_hook(line, context=context)
-        # Stamp the line now, while it is still the line just decoded. The wait
-        # inside the coroutine can last as long as a slow observer takes, and
-        # ``LineEvent.at`` promises the decode moment, not the delivery one.
-        # The wall-clock ``ExecEvent.timestamp`` is deliberately not captured
-        # here: it records when the event is emitted.
+        # Preserve the decode timestamp through capacity waiting. The emitted
+        # ExecEvent's wall clock still records its actual delivery.
         stamped = (
             None if context.on_line is None else _stamp_line(line, context=context)
         )
-        return _emit_line_when_capacity(
-            emitter,
-            line,
-            context=context,
-            event=stamped,
+        if context.activity is None:
+            return _emit_line_when_capacity(
+                emitter, line, context=context, event=stamped
+            )
+        # The deferred task cannot query the original reader's cancellation.
+        # Keep its decision before crossing that task boundary.
+        reader_cancelled = context.cancelled()
+        return _track_deferred_line(
+            lambda: _emit_line_when_capacity(
+                emitter,
+                line,
+                context=dc.replace(
+                    context,
+                    activity=None,
+                    cancelled=lambda: reader_cancelled or context.cancelled(),
+                ),
+                event=stamped,
+            ),
+            context.activity,
+            context.monotonic_clock,
         )
 
     return emit_line
@@ -232,13 +266,7 @@ def _skip_or_invoke_line_hook(
     event: LineEvent | None = None,
     reporter: callback_observation._CallbackReporter | None = None,
 ) -> _LineHookOutcome:
-    """Report a skipped hook once or dispatch the next line to the caller.
-
-    Returns
-    -------
-    _LineHookOutcome
-        The callback result, or None when no hook may be invoked.
-    """
+    """Report a skipped hook once or dispatch the next line to the caller."""
     if _skip_line_hook(context):
         scope = context.callback_scope
         if scope is not None and scope.record_skip():
@@ -251,19 +279,65 @@ def _skip_or_invoke_line_hook(
 def _invoke_on_line(
     line: str, *, context: _LineEmissionContext, event: LineEvent | None = None
 ) -> _LineHookOutcome:
-    """Stamp a line, invoke its hook and retain asynchronous callback ownership.
-
-    Returns
-    -------
-    _LineHookOutcome
-        The caller's result, or None when no hook is installed.
-    """
+    """Invoke an eligible line hook and track its synchronous or deferred work."""
     if context.on_line is None:
         return None
-    outcome = context.on_line(
-        _stamp_line(line, context=context) if event is None else event
-    )
-    return _scope_line_callback(outcome, scope=context.callback_scope)
+    activity = context.activity
+    if activity is not None:
+        activity.begin()
+    try:
+        stamped = _stamp_line(line, context=context) if event is None else event
+        outcome = context.on_line(stamped)
+    except BaseException:
+        if activity is not None:
+            activity.end(context.monotonic_clock)
+        raise
+    outcome = _scope_line_callback(outcome, scope=context.callback_scope)
+    if activity is None:
+        return outcome
+    return activity.finish_hook(outcome, context.monotonic_clock)
+
+
+async def _record_line_outcome(
+    outcome: cabc.Awaitable[object],
+    activity: _LineActivity,
+    clock: cabc.Callable[[], float],
+) -> None:
+    """Await one asynchronous hook outcome, recording when it finished."""
+    try:
+        await outcome
+    except asyncio.CancelledError:
+        activity.cancel()
+        raise
+    except BaseException:
+        activity.end(clock)
+        raise
+    activity.end(clock)
+
+
+def _track_deferred_line(
+    deliver_line: cabc.Callable[[], cabc.Awaitable[None]],
+    activity: _LineActivity,
+    clock: cabc.Callable[[], float],
+) -> asyncio.Task[None]:
+    """Own one decoded line across capacity waiting and hook settlement."""
+    activity.begin()
+    started = False
+
+    async def deliver() -> None:
+        """Track the whole delivery once, including observer-only waits."""
+        nonlocal started
+        started = True
+        await _record_line_outcome(deliver_line(), activity, clock)
+
+    def release_unstarted(task: asyncio.Task[None]) -> None:
+        """Release activity if cancellation prevented the coroutine entering."""
+        if not started and task.cancelled():
+            activity.cancel()
+
+    task = asyncio.create_task(deliver())
+    task.add_done_callback(release_unstarted)
+    return task
 
 
 async def _emit_line_when_capacity(
@@ -281,8 +355,7 @@ async def _emit_line_when_capacity(
     The wait itself is cancelled without disturbing the observer tasks it was
     waiting on; they belong to the run and are settled by its final drain.
 
-    ``event`` carries the ``LineEvent`` stamped before the wait, so a deferred
-    line reports the moment it was decoded rather than the moment a slot freed.
+    ``event`` keeps the decode timestamp through deferred delivery.
     """
     await emitter.await_capacity()
     emitter.emit_line(line)
@@ -320,6 +393,7 @@ def _compose_observation_line_callback(
             on_line=context.on_line,
             started_at=context.started_at,
             monotonic_clock=observation.monotonic_clock,
+            activity=context.activity,
             callback_scope=callback_scope,
             cancelled=context.cancelled,
         ),

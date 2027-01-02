@@ -158,6 +158,7 @@ class _DeadlineExecution:
     timeout: float | None
     observation: _Observation = dc.field(default_factory=_RecordingObservation)
     owns_process_group: bool = False
+    supervises_descendants: bool = False
     started_at: float = 0.0
 
 

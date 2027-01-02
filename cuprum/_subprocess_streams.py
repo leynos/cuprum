@@ -106,6 +106,7 @@ def _create_stream_callback(
             on_line=execution.on_line,
             started_at=execution.started_at,
             cancelled=_reader_cancelled,
+            activity=execution.line_activity,
         ),
         callback_scope=execution.callback_scope,
     )

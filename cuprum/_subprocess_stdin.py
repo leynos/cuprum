@@ -128,13 +128,8 @@ async def _write_stdin(
 ) -> None:
     """Write caller-provided stdin bytes and close the pipe.
 
-    *stdin_data* is always real ``bytes``: the only caller is
-    :func:`_spawn_stdin_writer`, which starts no writer at all when the child
-    reads end-of-file or inherits, and routes a producer to the streaming
-    writer instead. Two plans reach this writer with an empty payload: an
-    explicit ``StdioTarget.pipe()`` with no source, and an explicitly supplied
-    empty ``StdinInput``. Both write nothing and close, which is the child-side
-    view each request describes.
+    Both an empty payload and an explicit pipe without a source reach this
+    writer as empty bytes. Closing the pipe gives the child end-of-file.
 
     A failure escaping the write — the observation is caller code — is
     published to *log* before the close begins, because that close can stay
@@ -168,7 +163,14 @@ async def _write_stdin(
         log.publish(exc)
         raise
     finally:
-        await _close_stdin(process, stdin, observation)
+        try:
+            await _close_stdin(process, stdin, observation)
+        finally:
+            # Recorded here, not from a done callback: the drain's late-work
+            # check must see when the writer finished, not when the loop ran
+            # the callback. The nested finally keeps that stamp even when the
+            # close is interrupted or raises.
+            log.record_completion(observation)
     _LOGGER.debug("stdin_writer_finished pid=%s", process.pid)
 
 
@@ -262,8 +264,7 @@ def _abort_stdin_transport(
     try:
         stdin.transport.abort()
     except (OSError, RuntimeError, AttributeError) as exc:
-        # AttributeError covers a writer whose transport exposes no ``abort``;
-        # an alternative implementation is not a reason to fail the close.
+        # AttributeError means the transport has no ``abort``; do not fail.
         _LOGGER.debug(
             "stdin_writer_close_abort_failed pid=%s error=%s",
             process.pid,
@@ -333,10 +334,8 @@ def _spawn_stdin_writer(
         The writer task, or ``None`` when the plan leaves the child a stream
         cuprum neither owns nor writes to.
     """
-    # The streaming writer imports this module back for the pipe primitives, so
-    # a module-level import of it would close a cycle at load time, when neither
-    # module is complete. Deferring the import also keeps the name looked up on
-    # the module, which is where the test suite's monkeypatch seams replace it.
+    # Deferred: the streaming writer imports this module back for the pipe
+    # primitives, and the test suite patches the name on this module.
     from cuprum._subprocess_stdin_stream import _write_stdin_stream
 
     match plan:

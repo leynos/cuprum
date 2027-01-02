@@ -321,10 +321,12 @@ class DirectCleanupWatch:
         self,
         execution: _SubprocessExecution,
         stdin_task: asyncio.Task[None],
+        *,
+        exited_at: float | None = None,
     ) -> None:
         """Hold the post-exit writer wait so a cancellation lands on it."""
         await self.writer_gate.hold()
-        await self._await_writer(execution, stdin_task)
+        await self._await_writer(execution, stdin_task, exited_at=exited_at)
 
     async def _held_cancel(self, stdin_task: asyncio.Task[None] | None) -> None:
         """Hold the writer's reclamation so a second cancellation lands there."""

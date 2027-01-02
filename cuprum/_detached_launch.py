@@ -40,6 +40,7 @@ from cuprum._subprocess_context import (
     _cwd_arg,
     _execution_cwd,
     _ownership_spawn_kwargs,
+    reject_unsupported_supervision,
 )
 from cuprum.program import (  # ruff: ignore[typing-only-first-party-import] - public annotations must resolve at runtime, where typing.get_type_hints reads them.
     Program,
@@ -129,8 +130,12 @@ def _launch_detached(
     # The guard is what refuses a platform without POSIX sessions, and the
     # keyword it returns is the same one the spawn is given, so the check and
     # the spawn cannot disagree about the isolation that was requested.
-    ownership = _ownership_spawn_kwargs(ProcessGroupPolicy.OWN_GROUP)
     ctx = context or ExecutionContext()
+    reject_unsupported_supervision(
+        ctx.resolved_process_group,
+        entry_point="SafeCmd.launch_detached() and launch_detached_sync()",
+    )
+    ownership = _ownership_spawn_kwargs(ProcessGroupPolicy.OWN_GROUP)
     resolved_path = _resolve_executable_for(cmd, cwd=_execution_cwd(ctx.cwd))
     executable = _bound_executable(cmd.program, resolved_path)
     process = _spawn_detached(
@@ -210,11 +215,13 @@ class _DetachedLaunchEntryPoints:
         ----------
         context : ExecutionContext | None, default=None
             Execution settings supplying the environment overlay, working
-            directory, and executable-binding base. Capture, echo, timeout, and
-            ``process_group`` have no effect: a detached launch never captures,
-            never streams, and never supervises the child's lifetime.
-            Registered ``before()``, ``after()``, and ``observe()`` hooks do not
-            fire and no ``ExecEvent`` is emitted.
+            directory, and executable-binding base. Capture, echo, and timeout
+            have no effect: a detached launch never captures and never streams.
+            ``process_group`` has no effect either, except that
+            ``ProcessGroupPolicy.SUPERVISE_DESCENDANTS`` is rejected because a
+            detached launch cannot supervise the child's lifetime. Registered
+            ``before()``, ``after()``, and ``observe()`` hooks do not fire and
+            no ``ExecEvent`` is emitted.
 
         Returns
         -------
@@ -226,7 +233,8 @@ class _DetachedLaunchEntryPoints:
         PermissionError
             If the command is not allowed by the active scope.
         ValueError
-            If the platform cannot provide POSIX session isolation.
+            If the platform cannot provide POSIX session isolation, or
+            ``process_group`` is ``ProcessGroupPolicy.SUPERVISE_DESCENDANTS``.
         OSError
             If the executable cannot be found or started.
         CancelledError
@@ -275,7 +283,8 @@ class _DetachedLaunchEntryPoints:
         PermissionError
             If the command is not allowed by the active scope.
         ValueError
-            If the platform cannot provide POSIX session isolation.
+            If the platform cannot provide POSIX session isolation, or
+            ``process_group`` is ``ProcessGroupPolicy.SUPERVISE_DESCENDANTS``.
         OSError
             If the executable cannot be found or started.
         """  # ruff: ignore[docstring-extraneous-exception] - exceptions propagate from the shared launch core

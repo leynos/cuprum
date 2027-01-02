@@ -6,7 +6,7 @@ collector receives from it. The projection is the only place the signal becomes
 a series, so an outcome that reached no counter would be a teardown an operator
 could not count — the failure this file exists to make visible.
 
-The two labels are the contract. ``outcome`` is the closed
+The counter and duration labels are separate contracts. ``outcome`` is the closed
 :class:`~cuprum.events.GroupTeardownOutcome` category, which keeps the series
 bounded; the settle duration is observed only where a wait was actually
 measured, because recording a zero for an outcome that never waited would drag
@@ -33,19 +33,18 @@ from cuprum.unittests._adapter_test_support import (
     _make_exec_event,
 )
 
-# The measured wait that rides along on exactly one outcome, and the two that
-# observed none. Kept as a module constant so the absence cases cannot drift
-# apart from the presence case.
+# Only an expired group wait and an incomplete supervised cleanup carry
+# measured durations. Generate the same pairings as the event producers.
 _MEASURED_SETTLE_S = 1.0
 
-# Each outcome with the settle duration a real producer pairs with it. The
-# producer is the authority here: ``GroupTeardownReport`` leaves ``settle_s``
-# at ``None`` and only ``settlement_timeout`` passes one, so a generator that
-# drew the two independently would assert against states no run emits.
 _OUTCOMES = (
     (GroupTeardownOutcome.SIGNAL_REFUSED, None),
     (GroupTeardownOutcome.UNSIGNALABLE, None),
     (GroupTeardownOutcome.SETTLEMENT_TIMEOUT, _MEASURED_SETTLE_S),
+    (GroupTeardownOutcome.SUPERVISED_CLEANUP_INCOMPLETE, _MEASURED_SETTLE_S),
+    (GroupTeardownOutcome.SUPERVISED_RECORD_MISSING, None),
+    (GroupTeardownOutcome.SUPERVISED_ALLOWANCE_EXPIRED, None),
+    (GroupTeardownOutcome.SUPERVISED_RECLAIM_FAILED, None),
 )
 
 
@@ -82,8 +81,13 @@ def test_every_outcome_increments_a_counter_labelled_by_its_category(
         )
     ]
     if settle_s is not None:
+        histogram = (
+            "cuprum_supervised_cleanup_seconds"
+            if outcome is GroupTeardownOutcome.SUPERVISED_CLEANUP_INCOMPLETE
+            else "cuprum_group_settle_seconds"
+        )
         expected.append((
-            "cuprum_group_settle_seconds",
+            histogram,
             settle_s,
             {"program": "cat", "project": "unknown"},
         ))
@@ -110,7 +114,7 @@ def test_an_outcome_that_measured_no_wait_observes_no_duration(
 
 
 def test_the_measured_settle_duration_is_observed_as_a_histogram() -> None:
-    """The one outcome that measured a wait publishes the figure it measured."""
+    """A group wait retains the original histogram with no extra labels."""
     operations = _group_teardown_operations(
         _teardown_event(
             GroupTeardownOutcome.SETTLEMENT_TIMEOUT,
@@ -124,7 +128,10 @@ def test_the_measured_settle_duration_is_observed_as_a_histogram() -> None:
             1.0,
             {"outcome": str(GroupTeardownOutcome.SETTLEMENT_TIMEOUT)},
         ),
-        _HistogramOp("cuprum_group_settle_seconds", _MEASURED_SETTLE_S),
+        _HistogramOp(
+            "cuprum_group_settle_seconds",
+            _MEASURED_SETTLE_S,
+        ),
     ), "the settle wait must be observed as a duration, not counted as one"
 
 

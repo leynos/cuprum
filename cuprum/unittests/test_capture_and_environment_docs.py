@@ -295,7 +295,7 @@ def test_session_section_states_the_coupling(
     session_section: str,
     term: str,
 ) -> None:
-    """Session leadership and reclamation are documented as one decision."""
+    """OWN_GROUP grants session leadership and process group ownership together."""
     assert_prose(session_section, term)
 
 
@@ -305,10 +305,16 @@ def test_decoding_section_keeps_the_callers_codec(decoding_section: str) -> None
     assert_documents(decoding_section, '`ExecutionContext(encoding="utf-8"')
 
 
-def test_session_section_offers_both_honest_options(session_section: str) -> None:
+def test_session_section_explains_each_launcher_option(session_section: str) -> None:
     """A launcher is told what each policy costs, not merely that one exists."""
     assert_prose(session_section, "keep `INHERIT`")
     assert_prose(session_section, "take `OWN_GROUP`")
+    assert_prose(session_section, "select `SUPERVISE_DESCENDANTS`")
+    assert_prose(session_section, "collected runs on Linux")
+    assert_prose(
+        session_section,
+        "Detached launch and routes other than collected runs refuse this policy",
+    )
 
 
 def test_session_section_separates_prompting_from_the_controlling_terminal(

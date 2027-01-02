@@ -1,25 +1,7 @@
 """The shared harness for observing a cancelled run that is streaming stdin.
 
-Two test modules measure what a cancelled streaming run leaves behind, and
-they measure the same things at different moments. One cancels against a child
-that is still running, on either a parked producer pull or a blocked
-``drain()``. The other cancels once the child has exited and the run has
-entered the settle window, so the cancellation lands on the settle rather than
-on the wait for exit. Both need the same reading — the run's process, the
-writer task cuprum created, whether cuprum finalized the caller's producer,
-whether the pipe closed, and which tasks survived — so the reading lives here
-once and the two modules differ only in *when* they cancel.
-
-Readiness is signalled rather than slept for. Each case parks the writer
-through a patched seam and waits on the fact that seam reports, so a
-cancellation lands on a writer that is genuinely mid-flight rather than at a
-moment the host happened to schedule. The patches record and delegate; every
-behaviour under test stays the real one.
-
-The harness deliberately does not own the assertions about *which* stances are
-reachable — that belongs to each test module's own docstring, because the two
-scenarios are not equally strong and the differences were measured rather than
-assumed.
+The same probe records a pending writer before or after child exit, so
+cancellation can be coordinated without guessing the scheduler's timing.
 """
 
 from __future__ import annotations
@@ -40,7 +22,6 @@ if typ.TYPE_CHECKING:
 
     import pytest
 
-    from cuprum._subprocess_spawn import _SubprocessExecution
     from cuprum._subprocess_stdin import _StdinWriterContext
     from cuprum.sh import CommandResult, SafeCmd
 
@@ -138,24 +119,7 @@ def _install_probe(
     *,
     block_drain: bool,
 ) -> _CancellationProbe:
-    """Patch the streaming writer so a test can see it and wait on it.
-
-    The streaming writer is patched rather than a payload writer, because the
-    producer's finalization is only reachable through the streaming path. The
-    patch records and delegates; every behaviour under test stays the real one.
-
-    Patching ``drain`` is process-wide on ``asyncio.StreamWriter``, so it is
-    installed for the blocked-write stance alone — the parked-producer stance
-    needs no writer-side signal, and a patched ``drain`` there would be an
-    unrelated change to the thing being measured.
-
-    Returns
-    -------
-    _CancellationProbe
-        The events, records, and handles the patched writer fills in.
-    """
-    # Imported lazily: the module is interior, and this file has no business
-    # depending on where the streaming writer lives until it patches it.
+    """Track the real streaming writer and optionally signal blocked drains."""
     import cuprum._subprocess_stdin_stream as stream_module
 
     probe = _new_probe()
@@ -177,15 +141,11 @@ def _install_probe(
     return probe
 
 
-# How many scheduler turns the settle wrapper gives the writer before it
-# reports the window occupied. Only a bound: a writer that has reached its
-# blocking write stays there, so further turns cost nothing, and one that is
-# already finished ends the loop early. A handful would do; the margin is for a
-# loaded host, not because the count is a measurement.
+# Bound the turns available for the writer to park before measuring it.
 _SETTLE_PUMPS = 100
 
 
-async def _let_writer_reach_its_park(stdin_task: asyncio.Task[None] | None) -> None:
+async def _let_writer_reach_its_park(stdin_task: asyncio.Task[object] | None) -> None:
     """Give the writer the scheduler turns it needs to reach its blocking write."""
     if stdin_task is None:
         return
@@ -196,97 +156,40 @@ async def _let_writer_reach_its_park(stdin_task: asyncio.Task[None] | None) -> N
 
 
 def _report_window_opened(
-    probe: _CancellationProbe, stdin_task: asyncio.Task[None] | None
+    probe: _CancellationProbe, stdin_task: asyncio.Task[object] | None
 ) -> None:
-    """Record whether the window opened on a live writer, then announce it.
-
-    The reading is taken here rather than left for the test to inspect,
-    because once the real wait returns the writer is done either way; only a
-    reading taken as the window opens can tell a window that was occupied from
-    one that opened on nothing.
-    """
+    """Sample the writer before the real wait can finish it."""
     probe.writer_pending_at_settle = stdin_task is not None and not stdin_task.done()
     probe.settling.set()
 
 
+class _WaitOptions(typ.TypedDict, total=False):
+    """Keyword arguments forwarded to asyncio.wait."""
+
+    timeout: float | None
+    return_when: str
+
+
 def _install_post_exit_probe(monkeypatch: pytest.MonkeyPatch) -> _CancellationProbe:
-    """Patch the seams that report a run has entered its post-exit wait.
+    """Observe the public asyncio wait for the pending writer after child exit."""
+    probe = _install_probe(monkeypatch, block_drain=False)
+    real_wait = asyncio.wait
 
-    Two routes reach a child that has already exited, and they do it through
-    different names, so one patch cannot cover both. The streamed path settles
-    its writer from ``cuprum._subprocess_stream_post_exit._await_stdin_writer``;
-    the direct path awaits it under the run's remaining deadline from
-    ``cuprum._subprocess_direct_run._await_writer_within_deadline``. The two
-    live in different modules because the direct run was split out of the
-    streamed one, so each name is patched where it is *resolved* — the module
-    that owns the call — rather than at a single shared definition.
+    async def observe_wait(
+        futures: cabc.Iterable[asyncio.Future[object]],
+        **options: typ.Unpack[_WaitOptions],
+    ) -> tuple[set[asyncio.Future[object]], set[asyncio.Future[object]]]:
+        """Signal only a wait on this run's writer after its child has exited."""
+        tasks = tuple(futures)
+        writer = probe.writer_task
+        if writer is None or tasks != (writer,):
+            return await real_wait(tasks, **options)
+        if probe.processes[0].returncode is not None and not probe.settling.is_set():
+            await _let_writer_reach_its_park(writer)
+            _report_window_opened(probe, writer)
+        return await real_wait(tasks, **options)
 
-    The signal is emitted in both cases from just before the real wait is
-    called. That ordering is what makes it usable: setting the event does not
-    suspend, so the run reaches its guarded wait in the same scheduler turn
-    and is already inside it by the time the waiter it just released runs. A
-    signal emitted any earlier would let a cancellation land before the guard
-    existed, which is a race the guard is not meant to cover.
-
-    The streamed path's settle is patched where the name is *resolved*:
-    ``_await_stdin_writer`` lives in ``_subprocess_stream_post_exit`` and calls
-    ``_settle_stdin_writer`` from that module's globals, so that is the binding
-    a probe has to replace. The run module no longer resolves it — the post-exit
-    phase settles the writer from the post-exit module — so patching the run
-    module would only add a name no call path reads.
-    ``_line_stream.drain`` resolves ``_settle_stdin_writer`` too, but only for
-    ``lines()``, which no caller here uses; patching it would add a binding no
-    exercised call path reads.
-
-    Returns
-    -------
-    _CancellationProbe
-        The events, records, and handles the patched seams fill in.
-    """
-    import cuprum._subprocess_direct_run as direct_run_module
-    import cuprum._subprocess_stdin_stream as stream_module
-    import cuprum._subprocess_stream_post_exit as post_exit_module
-    from cuprum._subprocess_stdin_reclaim import _settle_stdin_writer
-
-    probe = _new_probe()
-    real_write = stream_module._write_stdin_stream
-    monkeypatch.setattr(
-        stream_module,
-        "_write_stdin_stream",
-        _recording_writer(probe, real_write),
-    )
-
-    async def tracked_settle(stdin_task: asyncio.Task[None] | None) -> None:
-        """Report the window occupied, then settle for real."""
-        await _let_writer_reach_its_park(stdin_task)
-        _report_window_opened(probe, stdin_task)
-        await _settle_stdin_writer(stdin_task)
-
-    real_await_writer = direct_run_module._await_writer_within_deadline
-
-    async def tracked_await_writer(
-        execution: _SubprocessExecution,
-        stdin_task: asyncio.Task[None],
-    ) -> None:
-        """Report the window occupied, then await the writer for real.
-
-        The direct path's post-exit wait is a different shape from the
-        streamed settle — it is bounded by the run's own deadline rather than
-        by one fixed window — but the moment a cancellation interrupts is the
-        same moment, and it is reported the same way so the two arms of a
-        parametrized case can be read alike.
-        """
-        await _let_writer_reach_its_park(stdin_task)
-        _report_window_opened(probe, stdin_task)
-        await real_await_writer(execution, stdin_task)
-
-    # Both resolution sites. A run takes one path or the other, so only one of
-    # the two wrappers is ever entered per test; patching both is what makes
-    # the probe independent of which path the case exercises.
-    monkeypatch.setattr(post_exit_module, "_settle_stdin_writer", tracked_settle)
-    monkeypatch.setattr(
-        direct_run_module, "_await_writer_within_deadline", tracked_await_writer
-    )
+    monkeypatch.setattr(asyncio, "wait", observe_wait)
     return probe
 
 

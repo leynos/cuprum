@@ -4,8 +4,9 @@
 
 Amended by
 [ADR-036](adr-0036-session-leadership-inseparable-from-process-group-ownership.md)
-(2026-12-16). Addenda dated 2026-10-03, 2026-10-11, 2026-10-21, and 2026-10-22
-also amend this record in place (see [Amendments](#amendments)).
+(2026-12-16). Addenda dated 2026-10-03, 2026-10-11, 2026-10-21, 2026-10-22,
+2026-12-22, and 2026-12-25 also amend this record in place (see
+[Amendments](#amendments)).
 
 Accepted on 2026-10-02. Cuprum adds `ProcessGroupPolicy` to `ExecutionContext`:
 `INHERIT` (the unchanged default) tears down only the direct child, while
@@ -239,6 +240,9 @@ addendum governs:
   [ADR-036](adr-0036-session-leadership-inseparable-from-process-group-ownership.md):
   session leadership is inseparable from ownership in this release, and that
   is what it costs a caller that needs the terminal.
+- **2026-12-22** records that signal refusal reporting moved to
+  `_signal_reporting.py` and returns `SignalDelivery`.
+- **2026-12-25** records the signal helper rename.
 
 ## Addendum (2026-10-03): settlement for an owning run is the group, not the child
 
@@ -714,3 +718,19 @@ plainly that a caller needing both has to obtain the reclamation from a
 supervisor, a control group, or a container. A future change that separates the
 two is a change to this ADR, and a downstream should not infer from the
 option's name that the separation is merely unimplemented.
+
+## Addendum (2026-12-22): report signal refusal at the signal boundary
+
+The signal helper now lives in `cuprum/_signal_reporting.py` and returns a
+`SignalDelivery` value. `DELIVERED` records a successful signal call,
+`TARGET_GONE` records the tolerated `ProcessLookupError` race, and `REFUSED`
+records a wider `OSError`. The helper reports `REFUSED` through
+`report_group_teardown` in `cuprum/_group_teardown.py` before returning it.
+This clarifies the signal decision and reporting boundary without changing the
+accepted ownership decision above.
+
+## Addendum (2026-12-25): name the refusal publication
+
+The internal helper `signal_target_or_report` is now
+`signal_or_publish_refusal`. The new name makes the publication of a refused
+signal explicit. The ownership rules and delivery outcomes are unchanged.

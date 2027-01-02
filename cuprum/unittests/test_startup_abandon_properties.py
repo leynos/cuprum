@@ -17,23 +17,82 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import types
+import typing as typ
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from cuprum import _subprocess_startup_abandon as reclaim
 from cuprum.unittests._startup_abandon_case_support import (
     _CAPTURE,
     _STEP_NAMES,
     _abandon,
     _Case,
     _errors,
+    _execution,
     _expected_order,
     _expected_reports,
     _install_reporter,
     _install_steps,
     _Run,
 )
+
+if typ.TYPE_CHECKING:
+    from cuprum._teardown_policy import _TeardownPolicy
+
+
+@pytest.mark.parametrize("supervised", [True, False])
+def test_abandon_keeps_the_supervision_flag_in_the_teardown_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    supervised: bool,
+) -> None:
+    """The teardown policy reaching the kill must carry the run's flag.
+
+    ``_stop_child`` builds the policy through ``teardown_policy_for_execution``;
+    rebuilding it from the context and ownership alone would drop the
+    supervision flag and silently turn the supervisor into a plain child to
+    signal. Recording the policy at the kill boundary pins that hand-off.
+    """
+    seen: list[object] = []
+
+    async def record_teardown(
+        targets: object,
+        policy: object,
+        *,
+        observations: object = (),
+    ) -> None:
+        """Record the policy the reclaim handed to the kill."""
+        await asyncio.sleep(0)
+        seen.append(policy)
+
+    async def skip_discard(process: object) -> None:
+        """Stand in for the output discard on a stub with no pipes."""
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(reclaim, "_terminate_all_shielded", record_teardown)
+    monkeypatch.setattr(reclaim, "_discard_outputs", skip_discard)
+    process = typ.cast(
+        "asyncio.subprocess.Process",
+        types.SimpleNamespace(pid=4242, stdin=None, stdout=None, stderr=None),
+    )
+
+    async def run_case() -> None:
+        """Abandon a process whose execution carries the requested flag."""
+        await reclaim._abandon_started_process(
+            process,
+            _execution(supervises_descendants=supervised),
+        )
+
+    asyncio.run(run_case())
+
+    assert len(seen) == 1, f"the reclaim must kill once; got {seen!r}"
+    policy = typ.cast("_TeardownPolicy", seen[0])
+    assert policy.supervised is supervised, (
+        "the policy reaching teardown must carry the run's supervision flag; "
+        f"got supervised={policy.supervised!r}, expected {supervised!r}"
+    )
 
 
 @given(

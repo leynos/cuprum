@@ -52,6 +52,7 @@ is already someone's to remove.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import pathlib
 import typing as typ
 from tempfile import NamedTemporaryFile
@@ -64,6 +65,7 @@ if typ.TYPE_CHECKING:
 
 __all__ = [
     "_SpillIo",
+    "_close_and_unlink_spill",
     "_create_published_spill",
     "_create_spill",
     "_publish_spill",
@@ -284,3 +286,21 @@ async def _create_published_spill(
     # failed or was cancelled, and both have just raised. The cast states that
     # for the type checker rather than adding a branch no input can reach.
     return typ.cast("typ.IO[bytes]", step.value)
+
+
+async def _close_and_unlink_spill(
+    io: _SpillIo,
+    handle: typ.IO[bytes],
+) -> None:
+    """Close a spill file, unlink its name, tolerating either failing.
+
+    A transition that will not keep this file runs this on its way out, so a
+    descriptor or a name that is already gone is not a failure worth raising:
+    holding the caller up over either buys nothing. Both calls still go through
+    *io*, because closing on the loop is the same blocking call that took the
+    spill off it.
+    """
+    with contextlib.suppress(OSError):
+        await io.run(handle.close)
+    with contextlib.suppress(OSError):
+        await io.run(pathlib.Path(handle.name).unlink, missing_ok=True)

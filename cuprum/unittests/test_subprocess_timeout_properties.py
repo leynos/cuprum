@@ -154,6 +154,7 @@ class _Execution:
     observation: _NullObservation = dc.field(default_factory=_NullObservation)
     owns_process_group: bool = False
     started_at: float = 0.0
+    supervises_descendants: bool = False
 
 
 def _execution(configured: float | None, grace: float) -> _SubprocessExecution:

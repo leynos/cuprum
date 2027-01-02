@@ -33,6 +33,7 @@ from cuprum._wait4_process_errors import (
     _DeliveryRefusedError,
     _Wait4InvariantError,
 )
+from cuprum._wait4_process_pipe_release import release_failed_attachment_pipes
 
 if typ.TYPE_CHECKING:
     import subprocess
@@ -188,6 +189,12 @@ class _Wait4Process(asyncio.subprocess.Process):
         """
         for transport in self._output_transports:
             transport.close()
+
+    def close_failed_attachment_pipes(self) -> tuple[Exception, ...]:
+        """Release every attached and retained pipe after attachment fails."""
+        return release_failed_attachment_pipes(
+            self._output_transports, self.stdin, self._popen
+        )
 
     @typ.override
     async def wait(self) -> int:
