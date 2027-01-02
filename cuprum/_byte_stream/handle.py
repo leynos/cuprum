@@ -14,7 +14,11 @@ come from the shared base.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import typing as typ
+
+from cuprum._byte_stream.drain import drain_streams
 
 # The reader is a public return annotation, so it must remain a runtime name:
 # ``typing.get_type_hints`` resolves the property from this module's globals.
@@ -25,7 +29,17 @@ from cuprum._byte_stream.settlement import bytes_settlement_plan
 from cuprum._process_handle.base import _OwnedCommandHandle
 from cuprum._process_handle.settle import _settle_teardown_bounded
 from cuprum._process_handle.settlement import _Settlement
+from cuprum._process_handle_errors import LiveStreamError, StreamClaimedError
+from cuprum._stream_consumer_errors import ConsumerCancelledError
 from cuprum._teardown_supervisor import _TeardownBound
+
+# The closure pair and the consumer alias are public annotations, so they must
+# remain runtime names for the same reason.
+from cuprum.byte_streams import (
+    ByteConsumer,  # ruff: ignore[typing-only-first-party-import] - public annotation resolves at runtime
+    StreamClosures,  # ruff: ignore[typing-only-first-party-import] - public annotation resolves at runtime
+)
+from cuprum.echo_events import EchoStream
 
 # The result type is a public return annotation, so it must remain a runtime
 # name: ``typing.get_type_hints`` resolves ``wait`` from this module's globals.
@@ -40,6 +54,8 @@ if typ.TYPE_CHECKING:
     from cuprum._process_handle.tasks import _HandleRun
 
 __all__ = ["RunningBytesCommand"]
+
+_LOGGER = logging.getLogger("cuprum.stream")
 
 
 class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
@@ -114,6 +130,127 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
             The independent reader over the child's stderr bytes.
         """
         return self._streams.stderr
+
+    async def drain(
+        self,
+        *,
+        stdout: ByteConsumer | None = None,
+        stderr: ByteConsumer | None = None,
+    ) -> StreamClosures:
+        """Consume both live streams concurrently, then report how each ended.
+
+        Sequential reads can deadlock if the child blocks writing the unread
+        stream before it can close the other. The live queue applies
+        backpressure, but the transport and pipe can still buffer bytes.
+        This helper services both readers concurrently. It preserves
+        per-stream order and awaits each consumer before taking
+        the next chunk on its stream. There is no cross-stream order.
+
+        The helper does not settle the run: it does not call ``wait()``, close
+        stdin, signal the child, or release the live queues. A clean drain means
+        both streams reached their own end, not that the child has exited. Call
+        :meth:`wait` afterwards, and drain before it when complete live
+        delivery matters, since a ``wait()`` that starts first settles the run
+        and may truncate the drain.
+
+        An omitted consumer discards that stream's chunks without changing
+        capture, echo, or their policies. Exactly one consumer may own a reader
+        at a time: a drain refuses a reader another drain owns or a manual read
+        is awaiting, and acquires both readers or neither. A finished manual
+        loop releases its reader, so reading a stream by hand and then draining
+        is supported; an idle manual iterator is not identifiable and must not
+        be left open across a drain.
+
+        Parameters
+        ----------
+        stdout : ByteConsumer | None, default=None
+            An asynchronous callback awaited once per stdout chunk, in order.
+            ``None`` consumes and discards stdout.
+        stderr : ByteConsumer | None, default=None
+            The stderr counterpart of *stdout*.
+
+        Returns
+        -------
+        StreamClosures
+            Each reader reports its actual terminal closure. Require ``EOF``
+            for complete live delivery. Reject ``READER_CLOSED`` even if no
+            bytes were lost, and reject ``TRUNCATED_BY_SETTLEMENT``. Earlier
+            closures persist, so even ``EOF`` cannot establish that this call
+            delivered every historical byte.
+
+        Raises
+        ------
+        StreamClaimedError
+            If either reader is already owned by another consumer. Neither
+            reader is claimed when this is raised.
+        LiveStreamError
+            If a reader's drain or the supervisor failed. The original failure
+            is chained as ``__cause__``.
+        ConsumerCancelledError
+            If a consumer ended cancelled while the caller was not cancelled.
+        BaseException
+            Whatever a consumer raised, unchanged. Cancelling the calling task
+            propagates as ``asyncio.CancelledError`` once both helper tasks
+            have stopped. Delivered chunks cannot be replayed, so the caller
+            still owns continuing consumption or stopping the child.
+
+        Examples
+        --------
+        >>> closures = await handle.drain(stdout=collect, stderr=collect)
+        >>> assert closures.both_ended_cleanly()
+        """  # ruff: ignore[docstring-extraneous-exception] - failures propagate from a reader or a consumer
+        try:
+            return await drain_streams(self._streams, stdout=stdout, stderr=stderr)
+        except (LiveStreamError, ConsumerCancelledError, StreamClaimedError) as error:
+            self._report_drain_failure(error)
+            raise
+
+    def _report_drain_failure(
+        self, error: LiveStreamError | ConsumerCancelledError | StreamClaimedError
+    ) -> None:
+        """Report bounded metadata without letting logging replace the failure."""
+        # A callback may raise these public types with arbitrary metadata. Only
+        # known labels enter the record, including the exception category.
+        # This synchronous diagnostic runs while unwinding a drain failure.
+        # Even a handler raising SystemExit must leave that failure in charge.
+        with contextlib.suppress(BaseException):
+            value = error.stream
+            if type(value) is EchoStream:
+                value = value.value
+            stream = (
+                value
+                if type(value) is str and value in {"stdout", "stderr"}
+                else "unknown"
+            )
+            category = next(
+                kind.__name__
+                for kind in (
+                    LiveStreamError,
+                    ConsumerCancelledError,
+                    StreamClaimedError,
+                )
+                if isinstance(error, kind)
+            )
+            fields = {
+                "cuprum_exec_id": str(self._run.execution.observation.exec_id),
+                "cuprum_stream": stream,
+                "cuprum_error_type": category,
+            }
+            if isinstance(error, StreamClaimedError):
+                owner = error.owner
+                fields["cuprum_owner"] = (
+                    owner
+                    if type(owner) is str
+                    and owner in {"the drain helper", "another consumer"}
+                    else "unknown"
+                )
+            _LOGGER.warning(
+                "live_byte_drain_failed exec_id=%s stream=%s error=%s",
+                fields["cuprum_exec_id"],
+                stream,
+                category,
+                extra=fields,
+            )
 
     async def terminate(self, *, grace: float | None = None) -> BytesCommandResult:
         """Stop the command gracefully, escalating if it does not comply.

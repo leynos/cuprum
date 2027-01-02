@@ -82,6 +82,22 @@ _INVALID_CALLS: typ.Final[dict[str, tuple[str, tuple[str, ...]]]] = {
         ),
         ("invalid-assignment",),
     ),
+    "drain-rejects-a-synchronous-consumer": (
+        (
+            "async def f() -> None:\n"
+            "    handle = await b().start_bytes()\n"
+            "    await handle.drain(stdout=lambda chunk: None)"
+        ),
+        ("invalid-argument-type",),
+    ),
+    "drain-closures-are-not-bytes": (
+        (
+            "async def f() -> None:\n"
+            "    handle = await b().start_bytes()\n"
+            "    payload: bytes = (await handle.drain()).stdout"
+        ),
+        ("invalid-assignment",),
+    ),
     "live-chunk-data-is-bytes-not-text": (
         (
             "async def f() -> None:\n"

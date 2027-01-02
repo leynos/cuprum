@@ -9,17 +9,33 @@ the owned handle live in private modules because their implementations are
 free to change; a caller imports ``ByteChunk`` and ``StreamClosure`` from
 ``cuprum`` or ``cuprum.sh`` and reads the chunks it is given.
 
+:class:`StreamClosures` names both streams' terminal states together, which is
+what ``RunningBytesCommand.drain`` reports, and :data:`ByteConsumer` is the
+callback shape it accepts.
+
 Per-stream order is guaranteed. There is no total cross-stream order: the two
 streams are drained independently, and a chunk boundary is the parent's read
 boundary rather than the child's write boundary.
 """
 
+from __future__ import annotations
+
+import collections.abc as cabc
 import dataclasses as dc
 import enum
 
-from cuprum.echo_events import EchoStream
+# ``EchoStream`` is a public field annotation and is named by the class
+# docstring's example, so it must remain a runtime name: doctests and
+# ``typing.get_type_hints`` both resolve it from this module's globals.
+from cuprum.echo_events import (
+    EchoStream,  # ruff: ignore[typing-only-first-party-import] - public annotation and doctest resolve at runtime
+)
 
-__all__ = ["ByteChunk", "StreamClosure"]
+__all__ = ["ByteChunk", "ByteConsumer", "StreamClosure", "StreamClosures"]
+
+#: What ``RunningBytesCommand.drain`` accepts for one stream: an asynchronous
+#: callback, awaited once per chunk, in that stream's order.
+type ByteConsumer = cabc.Callable[[ByteChunk], cabc.Awaitable[None]]
 
 
 class StreamClosure(enum.StrEnum):
@@ -105,3 +121,60 @@ class ByteChunk:
         if self.sequence < 0:
             msg = "ByteChunk sequence must be non-negative"
             raise ValueError(msg)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class StreamClosures:
+    """How both live streams ended, as one immutable pair.
+
+    Reported by ``RunningBytesCommand.drain`` once both readers have stopped.
+    Each member is the closure that stream's own reader published, so a caller
+    can tell a clean end from a truncated or closed one without reaching back
+    into the handle. The pair is the *actual* terminal state; it is not proof
+    that this drain call delivered the whole historical stream, because a
+    reader that had already ended or been closed reports the closure it reached
+    before the call.
+
+    Attributes
+    ----------
+    stdout:
+        The terminal state the stdout reader published.
+    stderr:
+        The terminal state the stderr reader published.
+
+    Examples
+    --------
+    >>> closures = StreamClosures(StreamClosure.EOF, StreamClosure.READER_CLOSED)
+    >>> closures.stdout.value
+    'eof'
+    >>> closures.stderr.value
+    'reader_closed'
+    """
+
+    stdout: StreamClosure
+    stderr: StreamClosure
+
+    def both_ended_cleanly(self) -> bool:
+        """Report whether both streams reached a clean end.
+
+        A ``True`` answer means each stream reported
+        :attr:`StreamClosure.EOF`: every byte the child wrote reached that
+        reader and nothing was discarded before the end. It says nothing about
+        the run's capture, which is a separate policy that may have dropped or
+        spilled bytes.
+
+        Returns
+        -------
+        bool
+            ``True`` only when both streams ended with ``EOF``.
+
+        Examples
+        --------
+        >>> StreamClosures(StreamClosure.EOF, StreamClosure.EOF).both_ended_cleanly()
+        True
+        >>> StreamClosures(
+        ...     StreamClosure.EOF, StreamClosure.TRUNCATED_BY_SETTLEMENT
+        ... ).both_ended_cleanly()
+        False
+        """
+        return self.stdout is StreamClosure.EOF and self.stderr is StreamClosure.EOF

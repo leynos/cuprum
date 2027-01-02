@@ -13,6 +13,11 @@ lives beside the refusals rather than in the byte package because a caller
 imports it from ``cuprum.sh`` and the public facade must not have to import the
 byte package's internals to re-export it.
 
+``StreamClaimedError`` is the misuse counterpart: a caller asked two consumers
+to read one live stream at once. It is here for the same re-export reason, and
+the name deliberately says *claimed* rather than *busy*, because the reader is
+owned for a whole drain rather than for one read.
+
 They live in their own leaf module because ``cuprum.sh`` re-exports them: the
 package's public exceptions are importable from the facade even though their
 defining module is private, the same arrangement ``cuprum._line_iteration``
@@ -31,6 +36,7 @@ from cuprum.echo_events import EchoStream
 __all__ = [
     "LiveStreamError",
     "SignalAfterExitError",
+    "StreamClaimedError",
     "UnsupportedSignalError",
     "_arbitrary_signals_supported",
 ]
@@ -131,6 +137,53 @@ class LiveStreamError(RuntimeError):
         self.closure = StreamClosure.FAILED
         if cause is not None:
             self.__cause__ = cause
+
+
+class StreamClaimedError(RuntimeError):
+    """Raised when two consumers ask for one live byte stream at once.
+
+    A ``ByteStreamReader`` supports one consumer. Reaching a second consumer
+    into it does not raise a transport error: each consumer would receive half
+    the chunks and a plausible-looking subsequence of the child's output. The
+    reader therefore refuses the overlap instead.
+
+    The refusal is about *concurrent* ownership only: each manual read releases
+    its claim when it returns, so completing a manual read and then calling
+    ``drain()`` is supported. What is refused is a manual read racing a
+    ``drain()``, two overlapping ``drain()`` calls, or a second manual reader
+    starting before the first one's read has returned.
+
+    Sequential reads can deadlock if the child blocks writing the unread
+    stream before it can close the first. Service both live streams
+    concurrently with ``drain()`` or a task per stream.
+
+    Attributes
+    ----------
+    stream : EchoStream
+        The stream whose reader was already claimed.
+    owner : str
+        Who held the claim, in the words the caller will find useful: ``"the
+        drain helper"`` for a helper claim, ``"another consumer"`` for a
+        concurrent manual read.
+
+    Examples
+    --------
+    >>> from cuprum.echo_events import EchoStream
+    >>> error = StreamClaimedError(EchoStream.STDOUT)
+    >>> error.stream.value
+    'stdout'
+    >>> "already" in str(error)
+    True
+    """
+
+    def __init__(self, stream: EchoStream, *, owner: str | None = None) -> None:
+        """Record the claimed stream and, when known, who claimed it."""
+        holder = "another consumer" if owner is None else owner
+        super().__init__(
+            f"live {stream.value} stream is already being consumed by {holder}"
+        )
+        self.stream = stream
+        self.owner = holder
 
 
 class UnsupportedSignalError(RuntimeError):
