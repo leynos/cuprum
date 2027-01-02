@@ -1,8 +1,13 @@
-"""Close run-owned output workers and publish their loop-side diagnostics."""
+"""Close run-owned output workers and publish their loop-side diagnostics.
+
+The run closes its cuprum._bounded_delivery worker through cuprum._delivery_drain.
+Shielding from cuprum._process_lifecycle keeps cancellation from bypassing the
+loss snapshot. On the event loop we update _stream_drain_state diagnostics and
+publish categorical echo_events through echo_observation.
+"""
 
 from __future__ import annotations
 
-import functools
 import typing as typ
 
 from cuprum._bounded_delivery import (
@@ -10,7 +15,8 @@ from cuprum._bounded_delivery import (
     _DeliveryPayload,
     _DeliveryWorker,
 )
-from cuprum._daemon_thread import _await_daemon_thread
+from cuprum._delivery_drain import _drain_delivery
+from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum.echo_events import (
     EchoErrorCategory,
     EchoEvent,
@@ -20,6 +26,7 @@ from cuprum.echo_events import (
 from cuprum.echo_observation import _emit_echo_event
 
 if typ.TYPE_CHECKING:
+    from cuprum._delivery_payload import _DeliveryOffer
     from cuprum._stream_drain_state import _RelayDiagnostics
 
 
@@ -32,7 +39,14 @@ async def _close_delivery_worker(
     if worker is None:
         return ()
     grace = _DELIVERY_DRAIN_GRACE_S if drain_grace_s is None else drain_grace_s
-    await _await_daemon_thread(functools.partial(worker.close, grace))
+    return await _shielded_cleanup(_settle_delivery(worker, grace))
+
+
+async def _settle_delivery(
+    worker: _DeliveryWorker, grace: float
+) -> tuple[RelayFallback, ...]:
+    """Publish loss before propagating cancellation to the caller."""
+    await _drain_delivery(worker, grace)
     result = worker.take_close_result()
     if result is None:
         return ()
@@ -62,17 +76,26 @@ def _queue_idle_diagnostic(
     line: str,
 ) -> None:
     """Queue one generated idle line through the run's stderr FIFO."""
-    dropped_bytes = worker.enqueue(
+    offer = worker.admit_and_enqueue(
         EchoStream.STDERR,
         _DeliveryPayload(value=line, source_bytes=len(line.encode("ascii"))),
         flush=True,
         diagnostics=diagnostics,
     )
-    if dropped_bytes:
+    _report_refusal(EchoStream.STDERR, offer, diagnostics)
+
+
+def _report_refusal(
+    stream: EchoStream,
+    offer: _DeliveryOffer,
+    diagnostics: _RelayDiagnostics,
+) -> None:
+    """Record the refusal category and any bytes lost on a rejected offer."""
+    if offer.category is not None and offer.lost_bytes:
         _record_delivery_event(
-            EchoStream.STDERR,
-            EchoErrorCategory.DROPPED,
-            dropped_bytes=dropped_bytes,
+            stream,
+            offer.category,
+            dropped_bytes=offer.lost_bytes,
             diagnostics=diagnostics,
         )
 
@@ -87,7 +110,10 @@ def _record_delivery_event(
     """Record categorical delivery loss on the loop-owned diagnostics path."""
     fallback = RelayFallback(stream=stream, error_category=category)
     if diagnostics is not None:
-        diagnostics.fallbacks.append(fallback)
+        diagnostics.record(
+            fallback,
+            dropped_bytes=dropped_bytes or 0,
+        )
     _emit_echo_event(
         EchoEvent(
             stream=stream,

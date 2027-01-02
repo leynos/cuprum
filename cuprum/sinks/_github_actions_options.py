@@ -26,6 +26,7 @@ class _Annotation:
     """Carry the failure annotation title and the independent framing toggles."""
 
     label: str
+    bounded: bool = False
     emit_group: bool = True
     emit_annotation: bool = True
 

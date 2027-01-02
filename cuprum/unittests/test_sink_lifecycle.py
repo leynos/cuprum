@@ -9,6 +9,7 @@ outcomes that reach an adapter at the end of a real run.
 from __future__ import annotations
 
 import asyncio
+import io
 import typing as typ
 
 import pytest
@@ -221,7 +222,7 @@ def test_bracket_opens_once_and_closes_once() -> None:
     adapter = RecordingSink(session_factory=lambda: session)
     start = SessionStart(label="project: program", argv=("python", "-c"))
 
-    bracket = _SinkBracket.open(adapter, start)
+    bracket = _SinkBracket.open(adapter, start, stderr=io.StringIO())
 
     assert bracket.session is session, (
         f"the bracket must own the adapter's session; got {bracket.session!r}"
@@ -248,6 +249,7 @@ def test_bracket_ignores_a_later_close() -> None:
     bracket = _SinkBracket.open(
         RecordingSink(session_factory=lambda: session),
         SessionStart(label="project: program", argv=()),
+        stderr=io.StringIO(),
     )
 
     first = SessionOutcome(TerminalOutcome.EXIT_NONZERO, exit_code=3)
@@ -262,7 +264,9 @@ def test_bracket_ignores_a_later_close() -> None:
 
 def test_bracket_without_a_sink_is_empty_and_closes_silently() -> None:
     """A bracket opened over no sink owns nothing and closes nothing."""
-    bracket = _SinkBracket.open(None, SessionStart(label="project: program", argv=()))
+    bracket = _SinkBracket.open(
+        None, SessionStart(label="project: program", argv=()), stderr=io.StringIO()
+    )
 
     assert bracket.session is None, (
         f"a bracket over no sink must be empty; got {bracket.session!r}"
@@ -278,7 +282,9 @@ def test_bracket_over_a_declining_adapter_is_empty() -> None:
     """An adapter that declines activation leaves an empty bracket."""
     adapter = RecordingSink(decline=True)
 
-    bracket = _SinkBracket.open(adapter, SessionStart(label="l", argv=()))
+    bracket = _SinkBracket.open(
+        adapter, SessionStart(label="l", argv=()), stderr=io.StringIO()
+    )
 
     assert bracket.session is None, (
         f"a declining adapter must leave the bracket empty; got {bracket.session!r}"

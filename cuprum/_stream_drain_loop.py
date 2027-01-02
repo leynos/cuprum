@@ -22,13 +22,14 @@ from cuprum._echo_truncation import (
     _validate_bounded_echo_encoding,
 )
 from cuprum._stream_drain_state import _EchoGuard, _RelayDiagnostics
-from cuprum._stream_echo import _echo_chunk, _echo_decoder
+from cuprum._stream_echo import _echo_chunk, _echo_decoder, _text_fallback
 from cuprum.stream_observation import _record_stream_read
 
 if typ.TYPE_CHECKING:
     import codecs
 
     from cuprum._capture_types import CaptureSink
+    from cuprum._delivery_payload import _TextFallback
     from cuprum._stream_config import _StreamConfig
     from cuprum._stream_tap import _ChunkSink, _EofSink
     from cuprum.stream_observation import _StreamOperationMeasurement
@@ -69,6 +70,7 @@ class _DrainState:
     # a failed chunk delivery, or a preserving line-stream finalization: those
     # are not ends of the child's stream, and a live reader must not claim one.
     on_eof: _EofSink | None = None
+    text_fallback: _TextFallback | None = None
 
 
 def _build_drain_state(
@@ -103,6 +105,7 @@ def _build_drain_state(
             echo_output=config.echo_output,
             echo_max_line_bytes=config.echo_max_line_bytes,
         ),
+        text_fallback=_text_fallback(config),
         on_eof=None if config.tap is None else config.tap.on_eof,
     )
 

@@ -285,7 +285,15 @@ def test_start_hook_failure_reaps_every_started_stage() -> None:
 def test_spawn_pipeline_processes_records_times_before_stage_spawn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each stage samples both clocks before awaiting its subprocess spawn."""
+    """Stage one samples both clocks before presentation and spawn."""
+    from cuprum import _bounded_opening
+
+    async def record_opening(*_: object) -> None:
+        """Expose the boundary where a sink could delay spawn."""
+        events.append("open")
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(_bounded_opening, "_prepare_presentation", record_opening)
     events: list[str] = []
 
     def monotonic_clock() -> float:
@@ -304,7 +312,7 @@ def test_spawn_pipeline_processes_records_times_before_stage_spawn(
     ) -> _StubSpawnProcess:
         """Assert that both start-time samples precede stage spawning."""
         events.append("spawn")
-        assert events == ["monotonic", "wall", "spawn"], (
+        assert events == ["monotonic", "wall", "open", "spawn"], (
             "stage start clocks must be sampled before subprocess spawn"
         )
         await asyncio.sleep(0)

@@ -10,7 +10,10 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from cuprum._delivery_options import _default_delivery, _validate_delivery_options
+
 if typ.TYPE_CHECKING:
+    from cuprum._delivery_options import BoundedDelivery
     from cuprum.sh import CommandResult, ExecutionContext, RunOutputOptions
 
 
@@ -50,6 +53,10 @@ class ConcurrentConfig:
         stderr is never echoed. When None (default), inherits ``echo``.
         Keyword-only, so constructing this dataclass positionally keeps
         binding ``context`` and ``fail_fast`` as before.
+    delivery : BoundedDelivery | None
+        Keyword-only presentation policy for each command. Omission uses
+        the same bounded policy as ``RunOutputOptions``. Explicit ``None``
+        keeps writes inline with immediate error propagation.
     context:
         Shared execution context for all commands. When None, uses
         the current context from the execution environment.
@@ -67,9 +74,13 @@ class ConcurrentConfig:
     echo_stderr: bool | None = dc.field(default=None, kw_only=True)
     context: ExecutionContext | None = None
     fail_fast: bool = False
+    delivery: BoundedDelivery | None = dc.field(
+        default_factory=_default_delivery, kw_only=True
+    )
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
+        object.__setattr__(self, "delivery", _validate_delivery_options(self.delivery))
         if self.concurrency is not None:
             # ``type(...) is not int`` rejects ``bool`` (an ``int`` subclass)
             # so ``True``/``False`` are not treated as valid concurrency.

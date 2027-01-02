@@ -1,10 +1,10 @@
-"""Model generated delivery, sink-failure, and close interleavings."""
+"""Compare a stepped sink and real worker against a Hypothesis FIFO model."""
 
 from __future__ import annotations
 
 import io
 import threading
-import time
+import typing as typ
 
 from hypothesis import settings
 from hypothesis import strategies as st
@@ -16,9 +16,18 @@ from hypothesis.stateful import (
     rule,
 )
 
-from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum._bounded_delivery import (
+    _DeliveryPayload,
+    _DeliveryResources,
+    _DeliveryWorker,
+)
+from cuprum._delivery_admission import _WorkerPool
+from cuprum._delivery_writer import _DeliveryWriter
 from cuprum._stream_drain_state import _RelayDiagnostics
 from cuprum.echo_events import EchoStream
+
+if typ.TYPE_CHECKING:
+    from cuprum._delivery_payload import _DeliveryItem
 
 
 class _SteppedSink(io.StringIO):
@@ -131,22 +140,33 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
             st.integers(min_value=1, max_value=self._capacity),
         )
         self._sink = _SteppedSink()
+        ready = self._ready = threading.Event()
+
+        class ObservedWriter(_DeliveryWriter):
+            """Signal readiness for another item after processing each write."""
+
+            def take_next(self) -> _DeliveryItem | None:
+                """Expose the next dequeue attempt to the model."""
+                ready.set()
+                return super().take_next()
+
         self._worker = _DeliveryWorker(
             destinations={
                 EchoStream.STDOUT: self._sink,
                 EchoStream.STDERR: self._sink,
             },
             max_queued_bytes=self._capacity,
+            resources=_DeliveryResources(_WorkerPool(1), writer=ObservedWriter),
         )
         self._diagnostics = {stream: _RelayDiagnostics() for stream in EchoStream}
         seed = self._new_item(EchoStream.STDOUT, seed_bytes)
         assert (
-            self._worker.enqueue(
+            self._worker.admit_and_enqueue(
                 seed[0],
                 self._payload(seed),
                 flush=True,
                 diagnostics=self._diagnostics[seed[0]],
-            )
+            ).lost_bytes
             == 0
         ), "the first payload must enter an empty queue"
         self._active = seed
@@ -185,17 +205,6 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         """Group loss totals by the worker's stream diagnostics target."""
         stream, _value, source_bytes = item
         self._undelivered[stream] = self._undelivered.get(stream, 0) + source_bytes
-
-    def _wait_until_idle(self) -> None:
-        """Wait for the worker to clear its active slot after a write."""
-        worker = self._current_worker()
-        deadline = time.monotonic() + 1.0
-        with worker._condition:
-            while worker._active_item is not None and time.monotonic() < deadline:
-                worker._condition.wait(timeout=0.01)
-            assert worker._active_item is None, (
-                "a released final write must leave the worker idle"
-            )
 
     def _assert_accounting(self) -> None:
         """Check byte bounds, delivery order, failures, and grouped losses."""
@@ -236,12 +245,12 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         """Generate accepted, rejected, or post-failure output transitions."""
         worker = self._current_worker()
         item = self._new_item(stream, source_bytes)
-        dropped_bytes = worker.enqueue(
+        dropped_bytes = worker.admit_and_enqueue(
             stream,
             self._payload(item),
             flush=True,
             diagnostics=self._diagnostics[stream],
-        )
+        ).lost_bytes
         if self._failed:
             assert dropped_bytes == 0, (
                 "a disabled worker accounts later writes as undelivered"
@@ -279,6 +288,7 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         active = self._active
         assert active is not None, "the rule precondition requires an active item"
         index = self._active_index
+        self._ready.clear()
         self._current_sink().release(index)
         self._completed.append(active[1])
         if self._queued:
@@ -291,7 +301,7 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
             ), "the next sink write must match the modelled FIFO head"
             self._attempted.append(self._active[1])
         else:
-            self._wait_until_idle()
+            assert self._ready.wait(1), "the writer must return to the FIFO"
             self._active = None
             self._next_write_index = index + 1
         self._assert_accounting()
@@ -311,10 +321,7 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         assert active is not None, "the rule precondition requires an active item"
         self._current_sink().release(self._active_index, fail=True)
         worker = self._current_worker()
-        deadline = time.monotonic() + 1.0
-        with worker._condition:
-            while not worker._failures and time.monotonic() < deadline:
-                worker._condition.wait(timeout=0.01)
+        worker.require_thread().join(1.0)
         assert worker.failures, "the selected sink error must disable the worker"
         self._failures.append(active[0])
         for queued_item in self._queued:
@@ -378,8 +385,8 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         sink.release_all()
         if not self._closed:
             worker.close(grace=1.0)
-        worker._thread.join(timeout=1.0)
-        assert not worker._thread.is_alive(), (
+        worker.require_thread().join(timeout=1.0)
+        assert not worker.require_thread().is_alive(), (
             "state-machine cleanup must not leave a delivery thread running"
         )
 

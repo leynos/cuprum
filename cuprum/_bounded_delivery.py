@@ -1,395 +1,242 @@
-"""Run-owned, byte-bounded delivery for blocking output destinations.
+"""Keep run-owned, byte-bounded presentation off the event loop.
 
-The event loop enqueues prepared output without waiting for a destination.
-One daemon worker writes stdout and stderr through a shared FIFO, and the
-run collects only categorical failures and byte counts when it closes the
-worker.
+One daemon writes prepared stdout and stderr to blocking destinations in shared
+FIFO order. On close the run receives categorical failures and lost byte counts.
+
+_delivery_admission.py supplies interpreter-wide permits and admission rules.
+_delivery_payload.py owns chunks and _delivery_queue.py owns the FIFO.
+_delivery_report.py freezes diagnostics with saturating loss
+counters from _delivery_counters.py. _bounded_opening.py opens the sink.
+_delivery_lifecycle.py drives closure from the run side. Drain and close share
+the deadline in _delivery_settlement.py.
 """
 
 from __future__ import annotations
 
-import collections
 import dataclasses as dc
-import math
 import threading
 import typing as typ
 
-from cuprum._byte_bound import _validate_positive_byte_bound
-from cuprum.echo_events import EchoStream
+from cuprum._delivery_admission import (
+    _DELIVERY_POOL,
+    _DeliveryCapacityError,
+    _WorkerLease,
+)
+from cuprum._delivery_options import BoundedDelivery
+from cuprum._delivery_payload import (
+    _ACCEPTED,
+    _DeliveryItem,
+    _DeliveryOffer,
+    _DeliveryPayload,
+)
+from cuprum._delivery_queue import _DeliveryQueue
+from cuprum._delivery_report import (
+    _DeliveryCloseResult,
+    _DeliveryFailure,
+    _DeliveryReport,
+    _UndeliveredBytes,
+)
+from cuprum._delivery_settlement import _DeliverySettlement
+from cuprum._delivery_writer import _DeliveryWriter
+from cuprum.echo_events import EchoErrorCategory
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+    from concurrent import futures
+
+    from cuprum._delivery_admission import _WorkerPool
     from cuprum._stream_drain_state import _RelayDiagnostics
+    from cuprum.echo_events import EchoStream
+
+__all__ = ["BoundedDelivery", "_DeliveryPayload", "_DeliveryWorker"]
 
 _DELIVERY_DRAIN_GRACE_S = 0.25
 
 type _DeliveryDestination = typ.IO[str] | typ.BinaryIO
-type _DeliveryValue = str | bytes
 
 
 @dc.dataclass(frozen=True, slots=True)
-class BoundedDelivery:
-    """Select byte-bounded, off-loop delivery for echoed output.
+class _DeliveryResources:
+    """Share only admission capacity and create fresh run state per worker."""
 
-    Parameters
-    ----------
-    max_queued_bytes : int
-        Positive upper bound for payload bytes waiting in the run's shared
-        stdout/stderr delivery queue. A chunk that does not fit is dropped
-        from presentation and reported; capture remains complete. A chunk
-        larger than this bound is dropped even when the queue is empty, so
-        choose a bound at least as large as the largest chunk to deliver.
-    drain_grace_s : float | None, default=None
-        Maximum time spent draining the worker during shutdown. ``None`` uses
-        the library default. A blocked writer is abandoned as a daemon thread
-        after this grace; Python cannot forcibly stop a running thread.
-
-    Examples
-    --------
-    >>> delivery = BoundedDelivery(max_queued_bytes=256 * 1024)
-    >>> delivery.max_queued_bytes
-    262144
-    """
-
-    max_queued_bytes: int
-    drain_grace_s: float | None = None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryPayload:
-    """Prepared presentation data with its original byte accounting."""
-
-    value: _DeliveryValue
-    source_bytes: int
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryItem:
-    """One ordered sink operation waiting for the delivery worker."""
-
-    stream: EchoStream
-    payload: _DeliveryPayload
-    flush: bool
-    diagnostics: _RelayDiagnostics | None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryFailure:
-    """A destination failure without its exception or payload details."""
-
-    stream: EchoStream
-    diagnostics: _RelayDiagnostics | None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _UndeliveredBytes:
-    """Unconfirmed output grouped by the drain that queued it."""
-
-    stream: EchoStream
-    byte_count: int
-    diagnostics: _RelayDiagnostics | None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryCloseResult:
-    """Diagnostics collected when a run closes its delivery worker."""
-
-    failures: tuple[_DeliveryFailure, ...]
-    undelivered_bytes: tuple[_UndeliveredBytes, ...]
-
-
-def _validate_delivery_options(
-    delivery: object,
-) -> BoundedDelivery | None:
-    """Validate and normalize a bounded-delivery option object."""
-    if delivery is None:
-        return None
-    if not isinstance(delivery, BoundedDelivery):
-        msg = "RunOutputOptions delivery must be a BoundedDelivery or None"
-        raise TypeError(msg)
-    _validate_queue_capacity(delivery.max_queued_bytes)
-    drain_grace_s = _normalize_drain_grace(delivery.drain_grace_s)
-    if drain_grace_s is None:
-        return delivery
-    return BoundedDelivery(delivery.max_queued_bytes, drain_grace_s)
-
-
-def _validate_queue_capacity(max_queued_bytes: object) -> None:
-    """Require a strictly positive integer queue capacity."""
-    _validate_positive_byte_bound(
-        max_queued_bytes,
-        field="BoundedDelivery max_queued_bytes",
-    )
-
-
-def _normalize_drain_grace(drain_grace_s: object) -> float | None:
-    """Validate an optional finite drain grace and normalize it to float."""
-    if drain_grace_s is None:
-        return None
-    if isinstance(drain_grace_s, bool):
-        msg = "BoundedDelivery drain_grace_s must be a finite number or None"
-        raise TypeError(msg)
-    return _finite_drain_grace(drain_grace_s)
-
-
-def _finite_drain_grace(value: object) -> float:
-    """Convert a numeric grace and reject values that cannot bound a wait."""
-    if not isinstance(value, int | float):
-        msg = "BoundedDelivery drain_grace_s must be a finite number or None"
-        raise TypeError(msg)
-    try:
-        grace = float(value)
-    except OverflowError as exc:
-        msg = "BoundedDelivery drain_grace_s must be finite"
-        raise ValueError(msg) from exc
-    if not math.isfinite(grace) or grace < 0:
-        msg = "BoundedDelivery drain_grace_s must be finite and non-negative"
-        raise ValueError(msg)
-    return grace
+    pool: _WorkerPool
+    operation_lock: threading.Lock | None = None
+    queue: cabc.Callable[[int, _DeliveryReport], _DeliveryQueue] = _DeliveryQueue
+    writer: type[_DeliveryWriter] = _DeliveryWriter
+    settlement: cabc.Callable[[], _DeliverySettlement] = _DeliverySettlement
 
 
 @dc.dataclass(slots=True, init=False)
 class _DeliveryWorker:
-    """One run-owned daemon worker with a bounded shared stream queue."""
+    """Serialize admission and operations for one run-owned daemon.
 
-    destinations: dict[EchoStream, _DeliveryDestination]
+    The same condition must order thread start, FIFO publication and the last
+    abandonment check. Capacity decisions, loss arithmetic and deadline policy
+    live in the injected queue, report and settlement collaborators. The
+    operation lock serializes sink entry without holding that condition.
+    """
+
     max_queued_bytes: int
-    _queue: collections.deque[_DeliveryItem]
+    _queue: _DeliveryQueue
+    _report: _DeliveryReport
     _condition: threading.Condition
-    _thread: threading.Thread
-    _operation_lock: threading.Lock
-    _queued_bytes: int
-    _active_item: _DeliveryItem | None
-    _closing: bool
-    _abandoned: bool
-    _disabled: bool
-    _failures: list[_DeliveryFailure]
-    _undelivered_by_target: list[_UndeliveredBytes]
-    _close_result: _DeliveryCloseResult | None
-    _diagnostics_reported: bool
+    _lease: _WorkerLease
+    _writer: _DeliveryWriter
+    _settlement: _DeliverySettlement
+    _opening_pending: bool
+    _startup: cabc.Callable[[], bool] | None
 
     def __init__(
         self,
-        destinations: dict[EchoStream, _DeliveryDestination],
+        destinations: cabc.Mapping[EchoStream, _DeliveryDestination],
         max_queued_bytes: int,
+        *,
+        resources: _DeliveryResources | None = None,
+        startup: cabc.Callable[[], bool] | None = None,
     ) -> None:
-        """Start one daemon worker for the resolved per-stream destinations."""
-        self.destinations = dict(destinations)
+        """Prepare the routes without reserving or starting a thread."""
+        if resources is None:
+            resources = _DeliveryResources(_DELIVERY_POOL)
         self.max_queued_bytes = max_queued_bytes
-        self._queue = collections.deque()
+        self._report = _DeliveryReport()
+        self._queue = resources.queue(max_queued_bytes, self._report)
         self._condition = threading.Condition(threading.Lock())
-        self._operation_lock = threading.Lock()
-        self._queued_bytes = 0
-        self._active_item = None
-        self._closing = False
-        self._abandoned = False
-        self._disabled = False
-        self._failures = []
-        self._undelivered_by_target = []
-        self._close_result = None
-        self._diagnostics_reported = False
-        self._thread = threading.Thread(
-            target=self._run,
-            name="cuprum-output-delivery",
-            daemon=True,
+        self._writer = resources.writer(
+            dict(destinations),
+            self._queue,
+            self._condition,
+            resources.operation_lock or threading.Lock(),
         )
-        self._thread.start()
+        self._settlement = resources.settlement()
+        self._opening_pending = startup is not None
+        self._startup = startup
+        self._lease = _WorkerLease(resources.pool)
+
+    @property
+    def destinations(self) -> dict[EchoStream, _DeliveryDestination]:
+        """The routes selected for this run."""
+        return self._writer.destinations
+
+    def adopt_opening(
+        self, routes: dict[EchoStream, _DeliveryDestination] | None
+    ) -> None:
+        """Record a claimed opening even when the adapter declined a session."""
+        with self._condition:
+            self._opening_pending = False
+            if routes is not None:
+                self._writer.destinations = routes
+                self._settlement.adopt_session()
+
+    def begin_drain(self, grace: float) -> tuple[futures.Future[None] | None, float]:
+        """Stop admission and hand the asynchronous waiter its remaining time."""
+        with self._condition:
+            self._queue.closing = True
+            self._condition.notify_all()
+            completion = self._settlement.completion if self.has_worker else None
+        return completion, self._settlement.start_or_consume(grace)
+
+    @property
+    def has_worker(self) -> bool:
+        """Distinguish queue refusal from missing worker capacity."""
+        return self._lease.thread is not None
+
+    def start(self) -> None:
+        """Admit the worker before opening or retaining queued work."""
+        with self._condition:
+            if not self._queue.closing:
+                self._lease.start_once(self._run, self._queue.usage)
 
     @property
     def queued_bytes(self) -> int:
         """The number of retained payload bytes awaiting delivery."""
         with self._condition:
-            return self._queued_bytes
+            return self._queue.source_bytes
 
     @property
     def failures(self) -> tuple[_DeliveryFailure, ...]:
         """The destination failures recorded by the worker."""
         with self._condition:
-            return tuple(self._failures)
+            return tuple(self._report.failures)
 
     @property
     def undelivered_bytes(self) -> tuple[_UndeliveredBytes, ...]:
         """The accumulated unconfirmed output grouped by stream drain."""
         with self._condition:
-            return self._undelivered_snapshot()
+            return tuple(self._report.losses)
 
-    def enqueue(
+    def admit_and_enqueue(
         self,
         stream: EchoStream,
         payload: _DeliveryPayload,
         *,
         flush: bool,
         diagnostics: _RelayDiagnostics | None = None,
-    ) -> int:
-        """Queue one write without blocking and return bytes rejected by load."""
-        byte_count = payload.source_bytes
-        if byte_count == 0 and not payload.value:
-            return 0
-        with self._condition:
-            if self._disabled or self._closing:
-                self._add_undelivered(stream, byte_count, diagnostics)
-                return 0
-            if self._queued_bytes + byte_count > self.max_queued_bytes:
-                return byte_count
-            self._queue.append(
-                _DeliveryItem(stream, payload, flush, diagnostics),
+    ) -> _DeliveryOffer:
+        """Start lazily and report the exact outcome of this offer."""
+        if not payload.has_work():
+            return _ACCEPTED
+        try:
+            self.start()
+        except _DeliveryCapacityError:
+            return _DeliveryOffer(
+                payload.loss_bytes, EchoErrorCategory.CAPACITY_EXHAUSTED
             )
-            self._queued_bytes += byte_count
+        with self._condition:
+            refused = self._queue.enqueue(
+                _DeliveryItem(stream, payload, flush, diagnostics)
+            )
+            if refused is not None:
+                return _DeliveryOffer(refused, EchoErrorCategory.DROPPED)
             self._condition.notify()
-        return 0
+            return _ACCEPTED
+
+    def require_settlement(self) -> _DeliverySettlement:
+        """Require a session owner before scheduling its finalizer."""
+        if not self._settlement.owns_session:
+            msg = "bounded session has no settlement owner"
+            raise RuntimeError(msg)
+        return self._settlement
+
+    def require_thread(self) -> threading.Thread:
+        """Require a started thread for the synchronous drain join."""
+        owner = self._lease.thread
+        if owner is None:
+            msg = "delivery worker has not started"
+            raise RuntimeError(msg)
+        return owner
 
     def close(self, grace: float = _DELIVERY_DRAIN_GRACE_S) -> _DeliveryCloseResult:
         """Drain for at most *grace*, then abandon a still-blocked daemon."""
         with self._condition:
-            if self._close_result is not None:
-                return self._close_result
-            self._closing = True
+            if self._report.result is not None:
+                return self._report.result
+            self._queue.closing = True
             self._condition.notify_all()
-        self._thread.join(grace)
+        if self.has_worker:
+            self._settlement.wait_drain(self.require_thread(), grace)
         with self._condition:
-            worker_stopped_early = self._active_item is not None
-            if self._thread.is_alive() or worker_stopped_early:
-                self._abandoned = True
-                if self._active_item is not None:
-                    self._add_undelivered(
-                        self._active_item.stream,
-                        self._active_item.payload.source_bytes,
-                        self._active_item.diagnostics,
-                    )
-                    self._active_item = None
-            self._discard_queued()
-            self._condition.notify_all()
-            self._close_result = _DeliveryCloseResult(
-                failures=tuple(self._failures),
-                undelivered_bytes=self._undelivered_snapshot(),
-            )
-            return self._close_result
+            opening = self.has_worker and self._opening_pending
+            return self._writer.settle_locked(opening=opening)
 
     def take_close_result(self) -> _DeliveryCloseResult | None:
         """Return close diagnostics once, after close has completed."""
         with self._condition:
-            if self._close_result is None or self._diagnostics_reported:
-                return None
-            self._diagnostics_reported = True
-            return self._close_result
+            return self._report.take()
 
     def _run(self) -> None:
         """Write queued items in FIFO order until close or permanent failure."""
-        while (item := self._next_item()) is not None:
-            try:
-                self._deliver(item)
-            except BaseException:  # ruff: ignore[blind-except] - contain sink exits.
-                with self._condition:
-                    if self._abandoned:
-                        return
-                    self._failures.append(
-                        _DeliveryFailure(
-                            stream=item.stream,
-                            diagnostics=item.diagnostics,
-                        ),
-                    )
-                    self._disabled = True
-                    self._active_item = None
-                    self._discard_queued()
-                    self._condition.notify_all()
-                return
-            with self._condition:
-                self._active_item = None
-                # An in-flight write may finish after close reports it as UNDELIVERED.
-                if self._abandoned:
-                    return
-                self._condition.notify_all()
-
-    def _next_item(self) -> _DeliveryItem | None:
-        """Take the next FIFO item or stop after a drained close."""
+        # start holds the condition through publication. A launcher that raised
+        # after launch must leave neither an orphan nor a second startup owner.
         with self._condition:
-            while not self._queue and not self._closing:
-                self._condition.wait()
-            if self._abandoned or not self._queue:
-                return None
-            item = self._queue.popleft()
-            self._queued_bytes -= item.payload.source_bytes
-            self._active_item = item
-            return item
-
-    def _deliver(self, item: _DeliveryItem) -> None:
-        """Perform one blocking destination write and its optional flush."""
-        destination = self.destinations[item.stream]
-        with self._operation_lock:
-            with self._condition:
-                if self._abandoned:
-                    return
-            if item.payload.value:
-                if isinstance(item.payload.value, bytes):
-                    target = getattr(destination, "buffer", destination)
-                    typ.cast("typ.BinaryIO", target).write(item.payload.value)
-                else:
-                    typ.cast("typ.IO[str]", destination).write(item.payload.value)
-            if item.flush:
-                destination.flush()
-
-    def _discard_queued(self) -> None:
-        """Forget every pending item and account for its bytes as undelivered."""
-        while self._queue:
-            item = self._queue.popleft()
-            self._add_undelivered(
-                item.stream,
-                item.payload.source_bytes,
-                item.diagnostics,
-            )
-        self._queued_bytes = 0
-
-    def _add_undelivered(
-        self,
-        stream: EchoStream,
-        byte_count: int,
-        diagnostics: _RelayDiagnostics | None,
-    ) -> None:
-        """Accumulate unconfirmed bytes for the stream that produced them."""
-        if byte_count == 0:
-            return
-        for index, entry in enumerate(self._undelivered_by_target):
-            if entry.stream is stream and entry.diagnostics is diagnostics:
-                self._undelivered_by_target[index] = dc.replace(
-                    entry,
-                    byte_count=entry.byte_count + byte_count,
-                )
+            if not self._lease.owns_current_thread():
                 return
-        self._undelivered_by_target.append(
-            _UndeliveredBytes(stream, byte_count, diagnostics),
-        )
-
-    def _undelivered_snapshot(self) -> tuple[_UndeliveredBytes, ...]:
-        """Return stable queue order for result and event emission."""
-        return tuple(self._undelivered_by_target)
-
-
-def _new_delivery_worker(
-    delivery: BoundedDelivery,
-    stdout_destination: _DeliveryDestination,
-    stderr_destination: _DeliveryDestination,
-    *,
-    operation_lock: threading.Lock | None = None,
-) -> _DeliveryWorker:
-    """Build the shared worker from enabled options and resolved sinks.
-
-    Command and pipeline setup own destination resolution, disabled-option
-    handling, and setup-failure cleanup. This helper centralizes only the
-    worker's common stream mapping and byte-capacity construction.
-
-    Returns
-    -------
-    _DeliveryWorker
-        The run-owned worker configured for the resolved stream destinations.
-    """
-    worker = _DeliveryWorker(
-        destinations={
-            EchoStream.STDOUT: stdout_destination,
-            EchoStream.STDERR: stderr_destination,
-        },
-        max_queued_bytes=delivery.max_queued_bytes,
-    )
-    if operation_lock is not None:
-        # The worker has no queued writes until setup returns, so the run's
-        # bracket can safely supply the lock shared with session finalization.
-        worker._operation_lock = operation_lock
-    return worker
+        try:
+            if self._startup is None or self._startup():
+                self._startup = None
+                self._writer.run()
+        finally:
+            with self._condition:
+                self._opening_pending = False
+            self._startup = None
+            self._settlement.finish_drain()
+            self._report.warn_on_exit(abandoned=self._queue.usage.abandoned)

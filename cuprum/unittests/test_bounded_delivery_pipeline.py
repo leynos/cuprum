@@ -8,7 +8,6 @@ import typing as typ
 
 import pytest
 
-import cuprum._bounded_delivery as bounded_delivery
 from cuprum import ScopeConfig, scoped, sh
 from cuprum.echo_events import EchoErrorCategory, EchoStream, RelayFallback
 from cuprum.sh import (
@@ -19,11 +18,11 @@ from cuprum.sh import (
     RunOutputOptions,
     SafeCmd,
 )
+from cuprum.unittests._bounded_delivery_idle_support import _observe_queue
 from tests.helpers.catalogue import python_catalogue
 
 if typ.TYPE_CHECKING:
-    from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
-    from cuprum._stream_drain_state import _RelayDiagnostics
+    from cuprum._delivery_payload import _DeliveryItem
     from cuprum.program import Program
 
 
@@ -77,34 +76,14 @@ def test_pipeline_sink_writes_follow_actual_enqueue_order(
     program, pipeline, _producer = _pipeline()
     sink = io.StringIO()
     queued_values: list[str] = []
-    original_enqueue = bounded_delivery._DeliveryWorker.enqueue
 
-    def record_enqueue(
-        worker: _DeliveryWorker,
-        stream: EchoStream,
-        payload: _DeliveryPayload,
-        *,
-        flush: bool,
-        diagnostics: _RelayDiagnostics | None = None,
-    ) -> int:
-        """Record accepted values in the exact order they enter the FIFO."""
-        dropped = original_enqueue(
-            worker,
-            stream,
-            payload,
-            flush=flush,
-            diagnostics=diagnostics,
-        )
-        if dropped != 0:
-            return dropped
-        if not isinstance(payload.value, str):
-            return dropped
-        if not payload.value:
-            return dropped
-        queued_values.append(payload.value)
-        return dropped
+    def record_enqueue(item: _DeliveryItem) -> None:
+        """Record accepted text in the exact order it enters the FIFO."""
+        value = item.payload.value
+        if isinstance(value, str) and value:
+            queued_values.append(value)
 
-    monkeypatch.setattr(bounded_delivery._DeliveryWorker, "enqueue", record_enqueue)
+    _observe_queue(monkeypatch, record_enqueue)
 
     with scoped(ScopeConfig(allowlist=frozenset([program]))):
         result = _run_pipeline(

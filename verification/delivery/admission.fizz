@@ -1,0 +1,68 @@
+---
+deadlock_detection: false
+options:
+  max_actions: 200
+---
+# Three independently repeating runs contend for two interpreter permits.
+FAULT = "none"
+
+role Run:
+    action Init:
+        self.phase = "idle"
+        self.charged = False
+        self.abandoned = False
+
+    atomic action Reserve:
+        require self.phase == "idle"
+        require sum([int(r.charged) for r in runs]) < 2
+        self.charged = True
+        self.phase = "reserved"
+
+    atomic action FailedStart:
+        require self.phase == "reserved"
+        self.charged = False
+        self.phase = "exited"
+
+    atomic fair action Start:
+        require self.phase == "reserved"
+        self.phase = "live"
+
+    atomic action Abandon:
+        require self.phase == "live"
+        self.abandoned = True
+        if FAULT == "early":
+            self.charged = False
+
+    atomic action ActualExit:
+        require self.phase == "live"
+        self.phase = "terminated"
+
+    atomic fair action Reap:
+        require self.phase == "terminated"
+        self.charged = False
+        self.phase = "exited"
+
+    atomic action Recycle:
+        require self.phase == "exited"
+        self.abandoned = False
+        self.phase = "idle"
+
+action Init:
+    runs = []
+    for i in range(3):
+        runs.append(Run())
+
+always assertion Conservation:
+    return all([r.charged for r in runs if r.phase in ["reserved", "live", "terminated"]])
+
+always assertion Capacity:
+    return sum([int(r.charged) for r in runs]) <= 2
+
+always eventually assertion Reclamation0:
+    return runs[0].phase != "terminated"
+
+always eventually assertion Reclamation1:
+    return runs[1].phase != "terminated"
+
+always eventually assertion Reclamation2:
+    return runs[2].phase != "terminated"

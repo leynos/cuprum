@@ -48,26 +48,24 @@ def test_generated_lines_reach_the_hook_with_the_drawn_payload(case: _Case) -> N
     assert not problems, "\n".join(problems)
 
 
-def test_each_class_the_property_labels_is_reachable() -> None:
-    """Every class the property labels can be drawn, so no label is empty.
-
-    ``hypothesis.find`` searches for one witness of each shape rather than
-    trusting that an unlabelled run happened to cover it.
-    """
-    labels = (
+@pytest.mark.parametrize(
+    "label",
+    [
         "empty-line",
         "no-trailing-newline",
         "split-inside-line",
         "split-multibyte",
         "callback-awaitable",
+    ],
+)
+def test_each_class_the_property_labels_is_reachable(label: str) -> None:
+    """Give each independent witness search the same watchdog under coverage."""
+    found = find(
+        property_inputs._case(),
+        lambda case: label in property_inputs.classify(case),
+        settings=settings(max_examples=300, deadline=None),
     )
-    for label in labels:
-        found = find(
-            property_inputs._case(),
-            lambda case, label=label: label in property_inputs.classify(case),
-            settings=settings(max_examples=300, deadline=None),
-        )
-        assert found is not None, f"the {label!r} class was not reachable"
+    assert found is not None, f"the {label!r} class was not reachable"
 
 
 _NEGATIVE = _Case(

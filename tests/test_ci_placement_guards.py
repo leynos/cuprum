@@ -28,6 +28,7 @@ ESTATE_WORKFLOWS = frozenset({
     "ci.yml",
     "coverage-main.yml",
     "delayed-pr-comment.yml",
+    "delivery-model.yml",
     "dependabot-automerge.yml",
     "loom.yml",
     "macos-lifecycle.yml",

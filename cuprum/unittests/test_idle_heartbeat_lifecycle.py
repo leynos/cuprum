@@ -169,7 +169,7 @@ def test_silent_diagnostic_destination_disables_the_channel_once(
     with caplog.at_level("WARNING", logger="cuprum.idle"):
         result = asyncio.run(
             command.run(
-                output=RunOutputOptions(idle_after=0.08),
+                output=RunOutputOptions(idle_after=0.08, delivery=None),
                 context=ExecutionContext(
                     stderr_sink=typ.cast("typ.IO[str]", _UnwritableSink()),
                 ),

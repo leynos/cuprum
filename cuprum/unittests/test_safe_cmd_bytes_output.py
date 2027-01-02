@@ -263,7 +263,7 @@ def test_capture_survives_a_text_only_sink_encode_failure(bytes_cmd: SafeCmd) ->
     result = _run_bytes_async(
         bytes_cmd,
         {
-            "output": RunOutputOptions(echo=True),
+            "output": RunOutputOptions(echo=True, delivery=None),
             "context": ExecutionContext(
                 stdout_sink=typ.cast("typ.IO[str]", sink),
                 stderr_sink=typ.cast("typ.IO[str]", sink),

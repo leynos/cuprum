@@ -106,8 +106,14 @@ def _build_stream_config(
     _StreamConfig
         The stream configuration for the run's stdout drain.
     """
-    stdout_sink = _resolve_stream_sink(
-        execution.sink_session, execution.ctx.stdout_sink, sys.stdout
+    stdout_sink = (
+        typ.cast(
+            "typ.IO[str]", execution.delivery_worker.destinations[EchoStream.STDOUT]
+        )
+        if execution.delivery_worker is not None
+        else _resolve_stream_sink(
+            execution.sink_session, execution.ctx.stdout_sink, sys.stdout
+        )
     )
     read_size = _current_read_size()
     if live is not None:
@@ -163,8 +169,14 @@ def _resolve_stream_configs(
         The stdout and stderr configurations, in that order, ready to be
         drained and to have their accumulators cleaned up.
     """
-    stderr_sink = _resolve_stream_sink(
-        execution.sink_session, execution.ctx.stderr_sink, sys.stderr
+    stderr_sink = (
+        typ.cast(
+            "typ.IO[str]", execution.delivery_worker.destinations[EchoStream.STDERR]
+        )
+        if execution.delivery_worker is not None
+        else _resolve_stream_sink(
+            execution.sink_session, execution.ctx.stderr_sink, sys.stderr
+        )
     )
     stderr_config = dc.replace(
         stdout_config,

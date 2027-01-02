@@ -1,0 +1,198 @@
+---
+deadlock_detection: false
+options:
+  max_actions: 200
+---
+# One role is one run generation. Sink-return actions are deliberately unfair.
+FAULT = "none"
+CAPACITY = 2
+
+role Run:
+    action Init:
+        self.phase = "idle"
+        self.charged = False
+        self.opened = 0
+        self.closed = 0
+        self.has_session = False
+        self.queue = []
+        self.active = -1
+        self.terminal = False
+        self.abandoned = False
+        self.budget = -1
+        self.previous = 2
+        self.loss = [0, 0]
+        self.generation = False
+        self.bad_delivery = False
+        self.bad_spawn = False
+
+    atomic action Reserve:
+        require self.phase == "idle"
+        require sum([int(r.charged) for r in runs]) < CAPACITY
+        self.charged = True
+        self.phase = "reserved"
+
+    atomic action StartFailure:
+        require self.phase == "reserved"
+        self.charged = False
+        self.phase = "exited"
+
+    atomic fair action Start:
+        require self.phase == "reserved"
+        self.phase = "opening"
+        self.opened += 1
+
+    atomic action OpenReturn:
+        require self.phase == "opening"
+        self.phase = "opened"
+        self.has_session = True
+
+    atomic action Decline:
+        require self.phase == "opening"
+        self.phase = "opened"
+
+    atomic action OpenFailure:
+        require self.phase == "opening"
+        self.phase = "closed"
+
+    atomic fair action AuthorizeSpawn:
+        require self.phase == "opened" and not self.terminal
+        self.bad_spawn = self.terminal
+        self.phase = "ready"
+
+    atomic fair action RetireLateOpening:
+        require self.phase == "opened" and self.terminal
+        self.phase = "ready"
+
+    atomic action Enqueue:
+        require self.phase in ["ready", "binding_write", "writing", "written", "binding_flush", "flushing"] and not self.terminal
+        stream = oneof [0, 1]
+        if len(self.queue) < 2:
+            self.queue.append(stream)
+        else:
+            self.loss[stream] = min(3, self.loss[stream] + 1)
+
+    atomic fair action BindWrite:
+        require self.phase == "ready" and not self.abandoned
+        require len(self.queue) > 0
+        self.active = self.queue.pop(0)
+        self.phase = "binding_write"
+
+    atomic action EnterWrite:
+        require self.phase == "binding_write"
+        if self.abandoned:
+            self.active = -1
+            self.phase = "ready"
+        else:
+            self.bad_delivery = self.abandoned
+            self.phase = "writing"
+
+    atomic action WriteReturn:
+        require self.phase == "writing"
+        self.phase = "written"
+
+    atomic fair action BindFlush:
+        require self.phase == "written"
+        if self.abandoned:
+            self.active = -1
+            self.phase = "ready"
+        else:
+            self.phase = "binding_flush"
+
+    atomic action EnterFlush:
+        require self.phase == "binding_flush"
+        if self.abandoned:
+            self.active = -1
+            self.phase = "ready"
+        else:
+            self.bad_delivery = self.abandoned
+            self.phase = "flushing"
+
+    atomic action FlushReturn:
+        require self.phase == "flushing"
+        self.active = -1
+        self.phase = "ready"
+
+    atomic fair action Terminal:
+        require self.charged and not self.terminal
+        self.terminal = True
+        self.budget = 2
+
+    atomic fair action Tick:
+        require self.terminal and self.budget > 0
+        self.previous = self.budget
+        self.budget -= 1
+
+    atomic fair action Abandon:
+        require self.terminal and self.budget == 0 and not self.abandoned
+        self.abandoned = True
+        for stream in self.queue:
+            self.loss[stream] = min(3, self.loss[stream] + 1)
+        self.queue = []
+        if FAULT == "early":
+            self.charged = False
+
+    atomic fair action EnterClose:
+        require self.terminal and self.phase == "ready"
+        require len(self.queue) == 0
+        self.phase = "closing"
+        if self.has_session:
+            self.closed += 1
+        if FAULT == "double":
+            self.closed += 1
+
+    atomic action CloseReturn:
+        require self.phase == "closing"
+        self.phase = "closed"
+
+    atomic fair action Exit:
+        require self.phase == "closed"
+        self.phase = "exited"
+        self.charged = False
+
+    atomic action Recycle:
+        require self.phase == "exited"
+        self.phase = "idle"
+        self.opened = 0
+        self.closed = 0
+        self.has_session = False
+        self.terminal = False
+        self.abandoned = False
+        self.budget = -1
+        self.previous = 2
+        self.loss = [0, 0]
+        self.generation = not self.generation
+
+action Init:
+    runs = []
+    for i in range(1):
+        runs.append(Run())
+
+always assertion Ownership:
+    for r in runs:
+        if r.phase not in ["idle", "exited"] and not r.charged:
+            return False
+    return sum([int(r.charged) for r in runs]) <= CAPACITY
+
+always assertion NoLateSpawn:
+    return all([not r.bad_spawn for r in runs])
+
+always assertion SingleFinalization:
+    return all([r.closed <= 1 and r.opened <= 1 for r in runs])
+
+always assertion Retention:
+    return all([len(r.queue) <= 2 and r.active in [-1, 0, 1] for r in runs])
+
+always assertion Deadline:
+    return all([r.budget <= r.previous for r in runs])
+
+always assertion Diagnostics:
+    return all([len(r.loss) == 2 and max(r.loss) <= 3 for r in runs])
+
+always eventually assertion SettlementProgress:
+    return all([not r.terminal or r.abandoned or r.phase == "exited" for r in runs])
+
+always assertion NoNewDeliveryAfterAbandon:
+    return all([not r.bad_delivery for r in runs])
+
+always eventually assertion FinalizationProgress:
+    return all([r.phase not in ["closed", "written", "opened"] for r in runs])

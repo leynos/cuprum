@@ -81,6 +81,7 @@ with scoped(ScopeConfig(allowlist=catalogue.allowlist)):
         "-c", _CHILD, sys.argv[1]
     ).run_sync(
         output=RunOutputOptions(
+            delivery=None,
             capture=True,
             echo_stdout=True,
             broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT,

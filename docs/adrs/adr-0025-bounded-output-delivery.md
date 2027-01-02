@@ -4,6 +4,8 @@
 
 Accepted on 2026-10-12.
 
+Superseded by [ADR-0040](adr-0040-default-bounded-presentation-delivery.md).
+
 ## Date
 
 2026-10-12.
@@ -163,3 +165,10 @@ forcibly stop a running thread. See the
   over guaranteed presentation of every output byte.
 - The default drain grace is 0.25 seconds; callers with a known destination
   latency may select a different finite grace.
+
+## Addendum on 2026-12-21
+
+[ADR-0040](adr-0040-default-bounded-presentation-delivery.md) supersedes this
+decision. It makes bounded delivery the default and extends worker ownership to
+the entire sink lifecycle, from opening through finalization. Explicit
+`delivery=None` retains inline presentation.

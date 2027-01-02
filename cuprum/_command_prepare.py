@@ -20,6 +20,7 @@ would close the cycle.
 from __future__ import annotations
 
 import dataclasses as dc
+import sys
 import typing as typ
 
 from cuprum._execution_tracking import _ExecutionTracking
@@ -74,8 +75,8 @@ async def _prepare_owned_command(
     sink_bracket = _SinkBracket.open(
         output.sink,
         _command_session_start(cmd),
-        bounded_delivery=delivery is not None,
-        delivery_grace_s=None if delivery is None else delivery.drain_grace_s,
+        stderr=sys.stderr,
+        delivery=delivery,
     )
     tracking = _ExecutionTracking(
         execution_hooks=_collect_hooks(current_context()),

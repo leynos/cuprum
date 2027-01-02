@@ -8,6 +8,15 @@ _Applications upgrading from 0.2.0-beta3 should follow
 <!-- markdownlint-disable-next-line MD024 -->
 ### Added
 
+- **Bounded presentation by default:** omitted `RunOutputOptions.delivery` now
+  selects a 256 KiB queue with one 50 ms settlement allowance across worker
+  drain and sink close. Set `delivery=None` to retain inline callbacks, caller
+  thread affinity and immediate sink errors. Concurrent batches can select
+  `ConcurrentConfig(delivery=None)` too. Capture remains independent of
+  presentation loss. See the [migration guide](docs/v0-2-0-migration-guide.md)
+  and [ADR-040](docs/adrs/adr-0040-default-bounded-presentation-delivery.md)
+  ([#826](https://github.com/leynos/cuprum/issues/826)).
+
 - **Structured idle observation:** Register synchronous observers with
   `cuprum.idle_observation.observe_idle` to receive immutable `IdleEvent`
   records for due heartbeats. The `IdleMetricsHook` and `IdleTracingHook`

@@ -35,6 +35,7 @@ from cuprum.sinks._github_actions_lease_log import (
     _retired,
     _Transition,
 )
+from cuprum.sinks._github_actions_lease_state import _DestinationLease
 
 # The adapter owns the workflow-command syntax and hands complete blocks to
 # this coordinator, which only decides when each block may be published.
@@ -47,32 +48,6 @@ type _WriteFrames = cabc.Callable[[_FrameBlock], None]
 # responsive. A grouped close instead waits for the publication to finish, so
 # its holder share is never abandoned.
 _LEASE_ACQUIRE_TIMEOUT_S = 1.0
-
-
-class _DestinationLease:
-    """The shared lease state for one output destination object."""
-
-    __slots__ = (
-        "deferred",
-        "destination",
-        "holders",
-        "lock",
-        "retired",
-        "state_lock",
-        "token",
-    )
-
-    def __init__(self, destination: typ.IO[str]) -> None:
-        """Record the destination and start an unheld lease."""
-        self.destination = destination
-        # Serializes frame publication for this destination.
-        self.lock = threading.Lock()
-        # Guards the deferred queue and the retired flag; held only briefly.
-        self.state_lock = threading.Lock()
-        self.token = ""
-        self.holders = 0
-        self.deferred: list[_FrameBlock] = []
-        self.retired = False
 
 
 def _state(entry: _DestinationLease, operation: str) -> _Transition:
@@ -183,8 +158,8 @@ class _StopCommandLeases:
         closing: _FrameBlock,
         annotation: _FrameBlock | None,
         write: _WriteFrames,
-    ) -> None:
-        """Release one grouped holder, publishing frames on the final close."""
+    ) -> threading.Event | None:
+        """Release a holder and return settlement ownership for its annotation."""
         entry = self._release_entry(destination)
         event: _Transition | None = None
         retired: _Transition | None = None
@@ -209,6 +184,7 @@ class _StopCommandLeases:
         finally:
             entry.lock.release()
         self._finish((event, retired), failure)
+        return entry.settled if annotation is not None else None
 
     def _finish(
         self,
@@ -291,6 +267,7 @@ class _StopCommandLeases:
                 error,
                 dropped=len(entry.deferred),
             )
+            entry.deferred.clear()
         self._remove(entry)
         return failure
 
@@ -300,8 +277,8 @@ class _StopCommandLeases:
         *,
         annotation: _FrameBlock,
         write: _WriteFrames,
-    ) -> None:
-        """Queue an annotation and drain it when the destination is idle."""
+    ) -> threading.Event:
+        """Queue an annotation and return its lease settlement notification."""
         while True:
             entry = self._entry_for(destination)
             with entry.state_lock:
@@ -312,12 +289,12 @@ class _StopCommandLeases:
                 holders = entry.holders
             self._observer.record(queued)
             if holders:
-                return
+                return entry.settled
             if not self._acquire_annotation_lock(entry):
                 with entry.state_lock:
                     deferred = _state(entry, "defer")
                 self._observer.record(deferred)
-                return
+                return entry.settled
             outcome: _Transition | None = None
             failure: _Failure | None = None
             try:
@@ -332,7 +309,7 @@ class _StopCommandLeases:
             finally:
                 entry.lock.release()
             self._finish((outcome,), failure)
-            return
+            return entry.settled
 
     def _acquire_annotation_lock(self, entry: _DestinationLease) -> bool:
         """Acquire the destination lock, recording contention before waiting."""
@@ -390,6 +367,7 @@ class _StopCommandLeases:
         with self._lock:
             if self._entries.get(id(entry.destination)) is entry:
                 del self._entries[id(entry.destination)]
+        entry.settled.set()
 
 
 _LEASES = _StopCommandLeases()

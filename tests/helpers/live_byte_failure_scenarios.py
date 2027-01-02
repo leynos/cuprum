@@ -65,7 +65,7 @@ async def live_failure_stops_held_child() -> None:
         "time.sleep(30)\n"
     )
     handle = await _PYTHON("-c", code).start_bytes(
-        output=RunOutputOptions(echo=True),
+        output=RunOutputOptions(echo=True, delivery=None),
         context=ExecutionContext(
             stdout_sink=_FailingSink(),
             cancel_grace=0.2,

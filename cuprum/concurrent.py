@@ -233,6 +233,7 @@ async def run_concurrent(
             echo=cfg.echo,
             echo_stdout=cfg.echo_stdout,
             echo_stderr=cfg.echo_stderr,
+            delivery=cfg.delivery,
         ),
         context=cfg.context,
     )

@@ -291,16 +291,7 @@ async def _collect_pipeline_inputs(
     config: _PipelineRunConfig,
 ) -> _PipelineStageResultInputs:
     """Await pipeline completion and collect outputs, mapping timeouts."""
-    timeout = config.timeout
-    observations = spawn.stages.observations
-    monotonic_clock = (
-        observations[0].monotonic_clock if observations else time.monotonic
-    )
-    timeout_deadline: float | None = None
-    if timeout is not None:
-        timeout_deadline = monotonic_clock() + timeout
-    deadline = _PipelineDeadline(timeout_deadline, monotonic_clock)
-
+    deadline = _collection_deadline(spawn, config.timeout)
     pipe_tasks = _create_pipe_tasks(
         spawn.processes,
         observations=spawn.stages.observations,
@@ -348,8 +339,8 @@ async def _collect_pipeline_inputs(
     # unrelated error.
     gathered = await _gather_pipeline_outputs(
         spawn,
-        deadline=timeout_deadline,
-        monotonic_clock=monotonic_clock,
+        deadline=deadline.at,
+        monotonic_clock=deadline.monotonic_clock,
     )
     if not gathered.finished:
         await _report_pipeline_expiry(
@@ -372,3 +363,15 @@ async def _collect_pipeline_inputs(
         final_stdout=final_stdout,
         relay_fallbacks_by_stage=_stage_relay_fallbacks(spawn),
     )
+
+
+def _collection_deadline(
+    spawn: _PipelineSpawnResult, timeout: float | None
+) -> _PipelineDeadline:
+    """Reuse stage one's pre-opening timestamp for bounded execution."""
+    observations = spawn.stages.observations
+    clock = observations[0].monotonic_clock if observations else time.monotonic
+    if timeout is None:
+        return _PipelineDeadline(None, clock)
+    start = spawn.presentation_started_at
+    return _PipelineDeadline((clock() if start is None else start) + timeout, clock)

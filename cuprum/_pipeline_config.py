@@ -275,10 +275,8 @@ def _prepare_pipeline_config(
     sink_bracket = _SinkBracket.open(
         output.sink,
         sinks.SessionStart(label="pipeline", argv=()),
-        bounded_delivery=output.delivery is not None,
-        delivery_grace_s=(
-            None if output.delivery is None else output.delivery.drain_grace_s
-        ),
+        stderr=sys.stderr,
+        delivery=output.delivery,
     )
     delivery_worker: _DeliveryWorker | None = None
     try:
