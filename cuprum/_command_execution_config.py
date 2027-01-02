@@ -82,10 +82,7 @@ def _build_subprocess_execution(
         state,
         sink_bracket,
     )
-    _reject_contested_stdin(
-        state.output.stdin,
-        has_source=state.stdin_data is not None,
-    )
+    _reject_contested_stdin(state.output.stdin, has_source=state.stdin_data is not None)
     _reject_contested_captures(state)
     capture_stdout, capture_stderr = state.output.resolved_capture
     delivery = state.output.delivery
@@ -101,13 +98,14 @@ def _build_subprocess_execution(
     )
     try:
         relay_diagnostics, idle_delivery = _build_delivery_diagnostics(delivery_worker)
+        echo_stdout, echo_stderr = state.output.resolved_echo
         return _SubprocessExecution(
             cmd=cmd,
             ctx=state.context,
             capture_stdout=capture_stdout,
             capture_stderr=capture_stderr,
-            echo_stdout=state.output.resolved_echo[0],
-            echo_stderr=state.output.resolved_echo[1],
+            echo_stdout=echo_stdout,
+            echo_stderr=echo_stderr,
             max_echo_line_bytes=state.output.max_echo_line_bytes,
             max_line_chars=state.output.max_line_chars,
             broken_pipe_policy=state.output.resolved_broken_pipe_policy,
@@ -116,14 +114,12 @@ def _build_subprocess_execution(
             observation=observation,
             stdio=_resolve_stdio(state.stdin_data, state.output),
             on_line=state.output.on_line,
+            callback_scope=state.callback_scope,
             capture_bytes=state.capture_bytes,
             live_streams=state.live_streams,
             process_group=state.context.resolved_process_group,
             idle=_build_command_idle_monitor(
-                cmd,
-                state,
-                stderr_destination,
-                idle_delivery,
+                cmd, state, stderr_destination, idle_delivery
             ),
             delivery_worker=delivery_worker,
             delivery_grace_s=None if delivery is None else delivery.drain_grace_s,

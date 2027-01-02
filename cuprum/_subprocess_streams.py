@@ -46,6 +46,7 @@ from cuprum._live_task_outcomes import (
     _publish_consumer_outcome,
     _publish_writer_failure,
 )
+from cuprum._stream_cancellation import _reader_cancelled
 from cuprum._stream_config import (
     # Re-exported under this module's names as well as imported for use: all
     # three once lived here, and callers still reach the sink resolver and the
@@ -104,7 +105,9 @@ def _create_stream_callback(
             pid=pid,
             on_line=execution.on_line,
             started_at=execution.started_at,
+            cancelled=_reader_cancelled,
         ),
+        callback_scope=execution.callback_scope,
     )
 
 

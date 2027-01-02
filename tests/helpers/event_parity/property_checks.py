@@ -247,6 +247,7 @@ def run_case(case: _Case, fault: str | None = None) -> RunResult:
                 pid=case.pid,
                 on_line=_on_line_for(case, delivered),
                 started_at=0.0,
+                cancelled=lambda: False,
             ),
         )
         if callback is None:

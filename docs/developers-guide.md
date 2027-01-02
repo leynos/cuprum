@@ -10727,6 +10727,79 @@ completed `CommandResult` through `LineStream.result`. The
 carry the stream name, decoded text without its terminator, and monotonic
 seconds measured from the subprocess start; per-stream order is preserved.
 
+For synchronous text runs, keep awaitable line hooks on a private loop.
+Preserve any event loop already installed on the caller's thread. Check for
+reader cancellation before invoking another hook. Keep this policy out of
+shared drain settlement, where an asynchronous caller owns the event loop.
+
+Build the shutdown policy at the public synchronous entry point. Pass it through
+`_SyncRunOptions` to `_run_sync`. Check for a running loop before constructing
+the coroutine. Select the private loop only for a synchronous text run with a
+line hook. Both byte entry points use `_run_bytes_sync` to supply the byte
+method names without registering a text callback strategy.
+
+Command and pipeline text entry points share the execution helpers in
+`cuprum/sh/_text_run.py`. Keep the caller's hook in `RunOutputOptions.on_line`.
+Pass `callback_scope` separately from `_TextRunRequest`. For a synchronous
+callback run, `_run_with_sync_callbacks` supplies the scope to the factory. The
+command passes ownership through `_ExecutionState` to `_SubprocessExecution`.
+The pipeline passes it through `_PipelineMode` to `_PipelineRunConfig`. Both
+stream builders pass it to the line handler. Asynchronous runs pass no scope.
+
+Supply the reader cancellation query when composing line callbacks. The gate
+can then be tested without an event loop. Report a skipped hook once per scope
+and send late callback failures to the same injected reporter as the shutdown
+outcomes.
+
+At shutdown, take a snapshot of the private loop's remaining tasks, including
+work spawned by hooks. Skip cancellation for tasks already handling a request
+so they can finish cooperative cleanup. Use one monotonic deadline for task
+settlement and asynchronous generator finalization. Observe the deadline
+without waiting for stalled work to acknowledge cancellation. Report the
+outcomes through the reporter supplied by `_ShutdownPolicy`. The observation
+module publishes unowned failures to the loop exception handler and writes the
+structured diagnostics for skipped hooks and shutdown outcomes. Recognize both
+spellings of CPython's executor join warning for the applicable allowance and
+propagate unrelated warnings.
+
+Shutdown warnings describe the private loop. A pipeline can have several stage
+execution IDs, and a task left on the loop may belong to none of them. The loop
+closes after the command coroutine finishes, when a stage may already have
+published its terminal `settled` event. Keep these warnings independent of
+stage IDs and stage observation hooks. Dispatching an asynchronous hook here
+could also create new work on the loop being closed.
+
+On Python 3.12.0 to 3.12.2, `_join_legacy_executor` bounds the await before the
+executor join. Those versions apply the join timeout only after the await
+finishes. Passing zero to the final join keeps shutdown within the same
+allowance. The shutdown future can complete just before the joining thread
+exits. If the warning from that zero-time join becomes an exception, preserve
+the command result. Other warnings retain their normal handling. Later versions
+enforce the timeout on the await themselves. Those versions can return normally
+after a timeout warning. Observe the allowance with a private-loop timer and
+cancel it after the join so the expiry record is independent of the caller's
+warning filters.
+
+During shutdown, `_retrieve_callback` owns late callback failures. Pass the
+settled tasks, abandonment count and unowned failures back to the shutdown
+sequence. Report unowned failures to the loop exception handler. A nested task
+can propagate the same exception object to its parent callback. Compare
+exceptions by identity so that only the callback reports that failure and
+independent failures with matching messages remain visible.
+
+Use `run_isolated_sync_probe` from
+`cuprum/unittests/_sync_callback_probe_support.py` for line-hook regressions
+that can block synchronous loop shutdown. The helper runs a fixed test script
+in a separate process group with an external deadline. The script owns its
+children and must verify cleanup before reporting success. The helper stops the
+group if the script exceeds its deadline.
+
+For partial capture tests, use `retained_stdout_writer` in the same helper. The
+command queues its stdout descriptor on a private Unix datagram socket. The
+queue keeps the writer open through timeout without creating an orphan. The
+probe receives the descriptor after timeout and verifies its release after the
+fixture closes.
+
 The two observation channels have separate payloads and responsibilities. The
 line callback path delivers `LineEvent` values. `sh.observe()` delivers
 structured `ExecEvent` lifecycle and output records, including the existing

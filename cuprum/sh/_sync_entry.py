@@ -1,8 +1,9 @@
 """Guarded execution for the synchronous command entry points.
 
 ``SafeCmd.run_sync``, ``SafeCmd.run_bytes_sync``, ``Pipeline.run_sync``, and
-``Pipeline.run_bytes_sync`` all drive their asynchronous twin with
-``asyncio.run``. That function refuses to start a loop while another loop is
+``Pipeline.run_bytes_sync`` drive their asynchronous twin on a private
+loop. Text runs with line hooks bound task shutdown. Other runs use
+``asyncio.run``. It refuses to start a loop while another loop is
 running in the same thread, and the ``RuntimeError`` it raises neither names the
 Cuprum method nor points at the asynchronous alternative. This module fronts
 that refusal with a documented, typed error, and does so before the coroutine is
@@ -13,10 +14,17 @@ warning.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
+import sys
 import typing as typ
+
+from cuprum._sync_callback_loop import _run_with_sync_callbacks, _ShutdownPolicy
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum._sync_callbacks import _CallbackScope
+
 
 __all__ = ["RunningEventLoopError"]
 
@@ -51,44 +59,72 @@ class RunningEventLoopError(RuntimeError):
         self.async_alternative = async_alternative
 
 
-def _run_sync[T](
-    coroutine_factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
-    *,
-    entry_point: str,
-    async_alternative: str,
-) -> T:
-    """Run a coroutine factory to completion unless a loop is already running.
+def _current_shutdown_policy() -> _ShutdownPolicy:
+    """Sample interpreter version at the synchronous execution boundary."""
+    return _ShutdownPolicy(tuple(sys.version_info[:3]))
 
-    ``asyncio.run`` is called only when the current thread has no running loop.
-    The factory is not called on the refusing path, so no coroutine is created
-    only to be discarded.
 
-    Parameters
-    ----------
-    coroutine_factory : collections.abc.Callable[
-        [], collections.abc.Coroutine[Any, Any, T]
-    ]
-        Builds the coroutine to run. It is called at most once.
-    entry_point : str
-        The synchronous method name reported in the error.
-    async_alternative : str
-        The asynchronous method name reported in the error.
+@dc.dataclass(frozen=True, slots=True)
+class _SyncRunOptions[T]:
+    """Explicit policy and optional scoped strategy for a synchronous call."""
 
-    Returns
-    -------
-    T
-        The coroutine's result.
+    entry_point: str
+    async_alternative: str
+    shutdown_policy: _ShutdownPolicy
+    scoped_factory: (
+        cabc.Callable[[_CallbackScope], cabc.Coroutine[typ.Any, typ.Any, T]] | None
+    ) = None
+
+
+def _require_no_running_loop(options: _SyncRunOptions[typ.Any]) -> None:
+    """Refuse nested synchronous execution before creating a coroutine.
 
     Raises
     ------
     RunningEventLoopError
-        If an event loop is already running in the calling thread.
+        If this thread already has a running event loop.
     """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coroutine_factory())
+        return
     raise RunningEventLoopError(
-        entry_point=entry_point,
-        async_alternative=async_alternative,
+        entry_point=options.entry_point, async_alternative=options.async_alternative
+    )
+
+
+def _execute_sync_strategy[T](
+    factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
+    options: _SyncRunOptions[T],
+) -> T:
+    """Execute the explicitly selected plain or callback-owning strategy."""
+    if options.scoped_factory is not None:
+        return _run_with_sync_callbacks(
+            options.scoped_factory, policy=options.shutdown_policy
+        )
+    return asyncio.run(factory())
+
+
+def _run_sync[T](
+    coroutine_factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
+    options: _SyncRunOptions[T],
+) -> T:
+    """Guard synchronous execution and dispatch using caller-supplied policy."""
+    _require_no_running_loop(options)
+    return _execute_sync_strategy(coroutine_factory, options)
+
+
+def _run_bytes_sync[T](
+    factory: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, T]],
+    *,
+    policy: _ShutdownPolicy,
+) -> T:
+    """Run either byte entry point without a text callback strategy."""
+    return _run_sync(
+        factory,
+        _SyncRunOptions(
+            entry_point="run_bytes_sync()",
+            async_alternative="run_bytes()",
+            shutdown_policy=policy,
+        ),
     )

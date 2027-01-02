@@ -72,6 +72,7 @@ def _line_context(
         on_line=typ.cast("typ.Any", on_line),
         started_at=0.0,
         monotonic_clock=lambda: 1.0,
+        cancelled=lambda: False,
     )
 
 
@@ -148,6 +149,7 @@ def test_deferred_line_keeps_its_decode_time_stamp(
             on_line=stamped.append,
             started_at=0.0,
             monotonic_clock=clock,
+            cancelled=lambda: False,
         )
         emit = _compose_line_callbacks(observation, context)
         assert emit is not None

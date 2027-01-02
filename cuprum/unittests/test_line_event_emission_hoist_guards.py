@@ -85,7 +85,13 @@ def _emit_one_line(
     """Drive one line through the composed callback and return the event."""
     callback = _compose_line_callbacks(
         observation,
-        _LineEmissionContext(stream="stdout", pid=4242, on_line=None, started_at=0.0),
+        _LineEmissionContext(
+            stream="stdout",
+            pid=4242,
+            on_line=None,
+            started_at=0.0,
+            cancelled=lambda: False,
+        ),
     )
     assert callback is not None, "an observing fixture must compose a callback"
     before = len(captured)

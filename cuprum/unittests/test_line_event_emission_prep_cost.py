@@ -108,6 +108,7 @@ class _PipelineConfigStub:
     """
 
     on_line = None
+    callback_scope = None
     capture = True
     consumes_stdout = True
     consumes_stderr = True

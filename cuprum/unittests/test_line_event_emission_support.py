@@ -134,6 +134,7 @@ class _ExecutionStub:
         """Bind the observation the callback composes against."""
         self.observation = observation
         self.on_line = on_line
+        self.callback_scope = None
         self.started_at = 0.0
 
 

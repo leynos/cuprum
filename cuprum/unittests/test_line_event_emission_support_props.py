@@ -318,7 +318,13 @@ def _emitter(
     """Compose a line callback, asserting the observing path was taken."""
     callback = _compose_line_callbacks(
         observation,
-        _LineEmissionContext(stream=stream, pid=pid, on_line=None, started_at=0.0),
+        _LineEmissionContext(
+            stream=stream,
+            pid=pid,
+            on_line=None,
+            started_at=0.0,
+            cancelled=lambda: False,
+        ),
     )
     assert callback is not None, "an observe hook must produce a callback"
     return callback
