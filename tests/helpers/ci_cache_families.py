@@ -54,7 +54,7 @@ CACHE_KEYS_ACTION = "./.github/actions/cache-keys"
 #: and an optimized or instrumented object serves no unoptimized build. The
 #: modern-stable family additionally names its exact Rust version.
 KEY_SCOPES: typ.Final[cabc.Mapping[str, tuple[str, ...]]] = {
-    "CARGO_CACHE_KEY": (),
+    "REGISTRY_CACHE_KEY": (),
     "TOOL_CACHE_KEY": ("python-version",),
     "SCCACHE_CACHE_KEY": ("python-version", "compiler-shape"),
 }

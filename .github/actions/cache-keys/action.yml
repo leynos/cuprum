@@ -108,8 +108,9 @@ runs:
         fi
         sccache_prefix="sccache-${image_scope}-py${PYTHON_VERSION}-${COMPILER_SHAPE}${compiler_version_scope}-"
         {
-          printf 'CARGO_CACHE_PREFIX=cargo-%s-\n' "${scope}"
-          printf 'CARGO_CACHE_KEY=cargo-%s-%s\n' "${scope}" "${CARGO_HASH}"
+          # Not a `CARGO_` name: sccache hashes those into every Rust compile key.
+          printf 'REGISTRY_CACHE_PREFIX=cargo-%s-\n' "${scope}"
+          printf 'REGISTRY_CACHE_KEY=cargo-%s-%s\n' "${scope}" "${CARGO_HASH}"
           printf 'TOOL_CACHE_PREFIX=%s\n' "${tool_prefix}"
           printf 'TOOL_CACHE_KEY=%s%s\n' "${tool_prefix}" "${TOOL_HASH}"
           printf 'SCCACHE_CACHE_PREFIX=%s\n' "${sccache_prefix}"

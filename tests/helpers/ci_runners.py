@@ -279,7 +279,7 @@ CACHE_WRITERS: typ.Final[cabc.Mapping[str, tuple[tuple[str, str], ...]]] = {
     # `extension-tests` runs on the hosted pool and writes the `github-hosted`
     # lane's registry; `lint-test` renders the `self-hosted` lane on its owned
     # arm and writes that one. Each archive has one owner.
-    "CARGO_CACHE_KEY": (("ci.yml", "extension-tests"), ("ci.yml", "lint-test")),
+    "REGISTRY_CACHE_KEY": (("ci.yml", "extension-tests"), ("ci.yml", "lint-test")),
     # The compiler cache is written by whichever job actually compiles, and
     # each compile shape is its own family. See CACHE_FAMILY_WRITERS: this
     # mapping only says which jobs hold a save step, not which archive each
@@ -326,8 +326,8 @@ CACHE_WRITERS: typ.Final[cabc.Mapping[str, tuple[tuple[str, str], ...]]] = {
 CACHE_FAMILY_WRITERS: typ.Final[
     cabc.Mapping[tuple[str, str, tuple[str, ...]], tuple[str, str]]
 ] = {
-    ("CARGO_CACHE_KEY", "self-hosted", ()): ("ci.yml", "lint-test"),
-    ("CARGO_CACHE_KEY", "github-hosted", ()): ("ci.yml", "extension-tests"),
+    ("REGISTRY_CACHE_KEY", "self-hosted", ()): ("ci.yml", "lint-test"),
+    ("REGISTRY_CACHE_KEY", "github-hosted", ()): ("ci.yml", "extension-tests"),
     ("TOOL_CACHE_KEY", "self-hosted", ("3.12",)): (
         "coverage-main.yml",
         "coverage-upload",

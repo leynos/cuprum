@@ -64,7 +64,7 @@ def test_modern_stable_renders_a_version_scoped_compiler_family(
     assert completed.exported["SCCACHE_CACHE_KEY"] == f"{prefix}42", (
         "the save key must extend the scoped prefix with the run identifier"
     )
-    assert completed.exported["CARGO_CACHE_KEY"] == (
+    assert completed.exported["REGISTRY_CACHE_KEY"] == (
         f"cargo-{RUNNER_SCOPE}-cargo-hash"
     ), "the Cargo registry family must stay independent of the build shape"
     assert completed.exported["TOOL_CACHE_KEY"] == (

@@ -45,7 +45,7 @@ if typ.TYPE_CHECKING:
 
 KEY_RENDERER_SOURCE = ROOT / ".github" / "actions" / "cache-keys" / "action.yml"
 SCCACHE_ACTION_SOURCE = ROOT / ".github" / "actions" / "setup-sccache" / "action.yml"
-KEY_FAMILIES = ("CARGO_CACHE_KEY", "TOOL_CACHE_KEY", "SCCACHE_CACHE_KEY")
+KEY_FAMILIES = ("REGISTRY_CACHE_KEY", "TOOL_CACHE_KEY", "SCCACHE_CACHE_KEY")
 #: Steps that can invoke the compiler. The report must come after the last of
 #: them, or the statistics describe a window that ends before the work they
 #: claim to measure. Some entries also match steps that compile nothing, such

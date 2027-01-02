@@ -124,7 +124,7 @@ jobs:
           ubuntu-release: ${{ env.UBUNTU_RELEASE }}
           compiler-shape: lint
 
-      # Every `CARGO_CACHE_KEY` and `SCCACHE_CACHE_KEY` family carries
+      # Every `REGISTRY_CACHE_KEY` and `SCCACHE_CACHE_KEY` family carries
       # `runner.environment`, so the owned arm and the fork arm cannot restore
       # each other's entries even though they share a family name. Nothing
       # writes the fork arm's scope of those two families: their saves require
@@ -139,8 +139,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Start the compiler-cache restore timer
         if: always()
@@ -176,7 +176,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| sccache | %s | %s |\n' \
               "${SCCACHE_CACHE_KEY}" "${SCCACHE_CACHE_HIT:-false}"
           } >> "${GITHUB_STEP_SUMMARY}"
@@ -415,7 +415,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
 
       - name: Save the compiler cache
         # The `lint` build shape is produced by no other job, so this remains
@@ -552,8 +552,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Restore the installed tools
         id: tool-cache
@@ -605,7 +605,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| tools | %s | %s |\n' \
               "${TOOL_CACHE_KEY}" "${TOOL_CACHE_HIT:-false}"
             printf '| sccache | %s | %s |\n' \
@@ -975,8 +975,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Restore the installed tools
         id: tool-cache
@@ -1030,7 +1030,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| tools | %s | %s |\n' \
               "${TOOL_CACHE_KEY}" "${TOOL_CACHE_HIT:-false}"
             printf '| sccache | %s | %s |\n' \
@@ -1160,7 +1160,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
 
       - name: Start the compiler-cache save timer
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -1266,8 +1266,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Restore the installed tools
         id: tool-cache
@@ -1304,7 +1304,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| tools | %s | %s |\n' \
               "${TOOL_CACHE_KEY}" "${TOOL_CACHE_HIT:-false}"
             printf '| modern stable sccache | %s | %s |\n' \
@@ -1600,8 +1600,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Restore the installed tools
         id: tool-cache
@@ -1632,7 +1632,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| tools | %s | %s |\n' \
               "${TOOL_CACHE_KEY}" "${TOOL_CACHE_HIT:-false}"
           } >> "${GITHUB_STEP_SUMMARY}"
@@ -2087,8 +2087,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Restore the compiler cache
         id: sccache-dir
@@ -2110,7 +2110,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| sccache | %s | %s |\n' \
               "${SCCACHE_CACHE_KEY}" "${SCCACHE_CACHE_HIT:-false}"
           } >> "${GITHUB_STEP_SUMMARY}"
@@ -2235,8 +2235,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Restore the installed tools
         id: tool-cache
@@ -2276,7 +2276,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| tools | %s | %s |\n' \
               "${TOOL_CACHE_KEY}" "${TOOL_CACHE_HIT:-false}"
             printf '| sccache | %s | %s |\n' \
