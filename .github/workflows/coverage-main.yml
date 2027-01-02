@@ -107,8 +107,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
 
       - name: Restore the installed tools
         id: tool-cache
@@ -146,7 +146,7 @@ jobs:
             printf '### Cache observations\n\n'
             printf '| cache | key | hit |\n| --- | --- | --- |\n'
             printf '| registry | %s | %s |\n' \
-              "${CARGO_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
+              "${REGISTRY_CACHE_KEY}" "${CARGO_CACHE_HIT:-false}"
             printf '| tools | %s | %s |\n' \
               "${TOOL_CACHE_KEY}" "${TOOL_CACHE_HIT:-false}"
           } >> "${GITHUB_STEP_SUMMARY}"

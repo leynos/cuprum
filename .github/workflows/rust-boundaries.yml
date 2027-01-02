@@ -61,8 +61,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
       - name: Install supported project toolchain
         run: rustup toolchain install 1.88.0 --profile minimal --component clippy
       - name: Restore the Linux boundary compiler cache
@@ -131,8 +131,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.13'
@@ -231,8 +231,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ env.CARGO_CACHE_KEY }}
-          restore-keys: ${{ env.CARGO_CACHE_PREFIX }}
+          key: ${{ env.REGISTRY_CACHE_KEY }}
+          restore-keys: ${{ env.REGISTRY_CACHE_PREFIX }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: '3.13'
