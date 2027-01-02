@@ -408,7 +408,7 @@ keyword. Synchronous commands can return before all line hook cleanup finishes.
 | Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
 | Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
 | Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
-| Review if enabled  | [Synchronous line hook shutdown](#synchronous-line-hook-shutdown)                                           | returns an awaitable from `on_line` or runs work in the default executor                                    |
+| Review if enabled  | [Synchronous line hook shutdown](#synchronous-line-hook-shutdown)                                           | uses `on_line` with awaitables, executor work or a `run()` override or patch                                |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 
@@ -419,6 +419,13 @@ cancellation could keep `run_sync()` waiting after the command timed out. In
 beta4, `run_sync()` can raise `TimeoutExpired` with that work unfinished. Keep
 line hooks synchronous. A hook that blocks the event-loop thread still prevents
 the timeout from running.
+
+If an override or patch intercepts text runs through `run()`, also override or
+patch `run_sync()`. With `RunOutputOptions.on_line` set, commands and pipelines
+now call the shared text runner directly from `run_sync()`, bypassing `run()`.
+Without a line hook, `run_sync()` still delegates to `run()`. To verify the
+change, run a command and a pipeline with and without a line hook and check
+which method records each call. See [Timeouts](users-guide.md#timeouts).
 
 Callback tasks and asynchronous generator finalizers share 250 ms for shutdown.
 The default executor has a separate 250 ms allowance. Cancelling an
